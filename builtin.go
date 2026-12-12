@@ -1,0 +1,482 @@
+package render
+
+import (
+	"errors"
+
+	"github.com/go-gl/mathgl/mgl32"
+
+	"github.com/trogonengine/core/contracts/gfx"
+)
+
+// errBuiltinFailed is returned when a built-in pipeline does not build:
+// the renderer's own WGSL failed on this device.
+var errBuiltinFailed = errors.New("render: a built-in pipeline failed to build; see the log")
+
+// batchObjects returns a batch's material and mesh; ok is false when
+// either was destroyed since the packet was extracted (skipped, as a stale
+// handle is, §5.2).
+func (r *Renderer) batchObjects(b batch) (*material, *mesh, bool) {
+	m, ok := r.material(b.material)
+	if !ok {
+		return nil, nil, false
+	}
+	msh, ok := r.meshes.Get(meshHandle(b.mesh))
+	if !ok {
+		return nil, nil, false
+	}
+	return m, msh, true
+}
+
+// drawMode is how drawBatch draws the instances the cull pass culled.
+type drawMode uint8
+
+const (
+	drawDirect drawMode = iota // every triangle of the batch's level
+	drawCulled                 // the meshlets the view's cull kept
+	drawLate                   // only those the late phase added (and nothing else)
+)
+
+// drawBatch binds a batch's buffers and draws it. Culled instances are
+// drawn with their compacted indices, one indirect draw each.
+func (r *Renderer) drawBatch(b batch, m *mesh, mode drawMode) {
+	c := &r.cmds
+	culled := mode != drawDirect && b.job >= 0 && r.cull.active
+	if mode == drawLate && !culled {
+		return // drawn by the first phase
+	}
+	if m.joints != 0 {
+		c.SetBindGroup(groupSkin, r.shared.skinGroup)
+	}
+	c.SetVertexBuffer(0, m.vbuf, 0)
+	if culled {
+		base := uint32(b.job)
+		if mode == drawLate {
+			base += r.cull.nJobs
+		}
+		c.SetIndexBuffer(r.cull.out, gfx.IndexUint32, 0)
+		switch {
+		case r.cull.multiDraw:
+			c.SetVertexBuffer(1, r.instBuf, 0)
+			c.MultiDrawIndexedIndirect(r.cull.args, uint64(base)*20, b.count)
+		case r.cull.firstInstance:
+			c.SetVertexBuffer(1, r.instBuf, 0)
+			for k := range b.count {
+				c.DrawIndexedIndirect(r.cull.args, uint64(base+k)*20)
+			}
+		default: // the instance buffer bound at each instance
+			for k := range b.count {
+				c.SetVertexBuffer(1, r.instBuf, uint64(b.first+k)*instanceStride)
+				c.DrawIndexedIndirect(r.cull.args, uint64(base+k)*20)
+			}
+		}
+		return
+	}
+	r.drawRange(b, m, r.instBuf)
+}
+
+func (r *Renderer) drawRange(b batch, m *mesh, buf gfx.BufferID) {
+	c := &r.cmds
+	c.SetVertexBuffer(1, buf, uint64(b.first)*instanceStride)
+	c.SetIndexBuffer(m.ibuf, gfx.IndexUint32, 0)
+	s := batchRange(b, m)
+	c.DrawIndexed(s.Count+b.extraIndices, b.count, s.First, 0, 0)
+}
+
+func batchRange(b batch, m *mesh) gfx.IndexRange {
+	s := m.submeshes[b.submesh]
+	if int(b.lod) < len(m.levels) {
+		l := m.levels[b.lod]
+		s = gfx.IndexRange{First: l.first, Count: l.count}
+	}
+	return s
+}
+
+// drawCasters draws the shadow casters of a shadow map whose view and
+// projection is vp with the depth-only shadow programs; the frame and
+// shadow-pass groups are bound by the caller. An instance whose bounding
+// sphere is outside the map's sides or beyond its far plane can be left out
+// (the near plane is not tested: casters between the light and the map
+// may be clamped onto it).
+func (r *Renderer) drawCasters(vp mgl32.Mat4) {
+	planes := casterPlanes(vp)
+	c := &r.cmds
+	var bound gfx.PipelineID
+	for _, b := range r.depthBatches {
+		m, msh, ok := r.batchObjects(b)
+		if !ok || m.noCast {
+			continue
+		}
+		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask)))
+		if !ok {
+			r.stats.SkippedDraws++
+			continue
+		}
+		// Keep the gap policy unchanged. Clip at most 256 extra
+		// triangles between visible casters within a run. Leading and
+		// trailing gaps are always culled.
+		limit := uint32(768) / max(1, batchRange(b, msh).Count)
+		runs := r.casters.runs[:0]
+		var submitted, gap uint32
+		for k := range b.count {
+			if !planes.inside(r.spheres[r.order[b.first+k]]) {
+				gap++
+				continue
+			}
+			if gap > limit || len(runs) == 0 {
+				runs = append(runs, casterRun{first: b.first + k})
+				gap = 0
+			}
+			runs[len(runs)-1].count += gap + 1
+			submitted += gap + 1
+			gap = 0
+		}
+		r.casters.runs = runs
+		r.stats.CulledCasters += uint64(b.count-submitted) * (1 + uint64(b.extraParts))
+		if submitted == 0 {
+			continue
+		}
+		if pipe != bound {
+			c.SetPipeline(pipe)
+			bound = pipe
+		}
+		c.SetBindGroup(2, m.group)
+		if msh.joints != 0 {
+			c.SetBindGroup(groupSkin, r.shared.skinGroup)
+		}
+		c.SetVertexBuffer(0, msh.vbuf, 0)
+		if len(runs) > 1 {
+			if first, ok := r.compactCasters(submitted); ok {
+				b.first, b.count = first, submitted
+				r.drawRange(b, msh, r.casters.buf)
+				continue
+			}
+		}
+		for _, run := range runs {
+			b.first, b.count = run.first, run.count
+			r.drawRange(b, msh, r.instBuf)
+		}
+	}
+}
+
+type casterFrustum [5]struct {
+	normal         mgl32.Vec3
+	offset, length float32
+}
+
+// casterPlanes returns the side and far planes of a reverse-Z view and
+// projection, inside where dot(xyz, p) + w >= 0.
+func casterPlanes(m mgl32.Mat4) casterFrustum {
+	r0, r1, r2, r3 := m.Row(0), m.Row(1), m.Row(2), m.Row(3)
+	// Keep the original plane coefficients for the boundary comparison.
+	// Their lengths are constant across all instances in this shadow pass.
+	var planes casterFrustum
+	for i, p := range [5]mgl32.Vec4{r3.Add(r0), r3.Sub(r0), r3.Add(r1), r3.Sub(r1), r2} {
+		planes[i].normal = p.Vec3()
+		planes[i].offset = p[3]
+		planes[i].length = planes[i].normal.Len()
+	}
+	return planes
+}
+
+// inside is false when the sphere (xyz centre, w radius) is wholly
+// outside one of the planes.
+func (planes *casterFrustum) inside(s mgl32.Vec4) bool {
+	center := s.Vec3()
+	for i := range planes {
+		p := &planes[i]
+		if p.normal.Dot(center)+p.offset < -s[3]*p.length {
+			return false
+		}
+	}
+	return true
+}
+
+// drawDepth draws every batch with the depth program key(mask) returns.
+// A batch whose pipeline is not built yet is left out.
+// Casting leaves out the materials that cast no shadows.
+func (r *Renderer) drawDepth(key func(mask bool) gfx.PipelineKey, casting bool, mode drawMode) {
+	c := &r.cmds
+	var bound gfx.PipelineID
+	for _, b := range r.depthBatches {
+		if mode == drawLate && (b.job < 0 || !r.cull.active) {
+			continue
+		}
+		m, msh, ok := r.batchObjects(b)
+		if !ok || casting && m.noCast {
+			continue
+		}
+		pipe, ok, _ := r.readyFor(msh.key(key(m.mask)), b.mirrored)
+		if !ok {
+			r.stats.SkippedDraws++
+			continue
+		}
+		if pipe != bound {
+			c.SetPipeline(pipe)
+			bound = pipe
+		}
+		c.SetBindGroup(2, m.group)
+		r.drawBatch(b, msh, mode)
+	}
+}
+
+// shadowPass renders the sun's cascades and the shadowed spot lights of
+// the view into the shadow atlas (decision 0017, option A).
+type shadowPass struct{ r *Renderer }
+
+func (shadowPass) Name() string     { return "shadows" }
+func (shadowPass) OwnTargets() bool { return true }
+
+func (p shadowPass) Encode(ctx *gfx.PassContext) error {
+	r, t := p.r, p.r.cur
+	if len(r.batches) == 0 {
+		return nil
+	}
+	write := func(layer int) error {
+		var sp gpuShadowPass
+		sp.ViewProj = t.shadowVP[layer]
+		sp.Encode(r.smallData[:gpuShadowPassSize])
+		if err := r.dev.WriteBuffer(t.shadowU[layer], 0, r.smallData[:gpuShadowPassSize]); err != nil {
+			return err
+		}
+		c := ctx.Cmds
+		c.BeginPass(gfx.RenderPassDesc{HasDepth: true,
+			Depth: gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}})
+		c.SetBindGroup(0, ctx.FrameGroup)
+		c.SetBindGroup(1, t.shadowG[layer])
+		r.drawCasters(t.shadowVP[layer])
+		c.EndPass()
+		return nil
+	}
+	for k := range t.cascades {
+		if err := write(k); err != nil {
+			return err
+		}
+	}
+	for k := range t.slots {
+		if err := write(r.cascades() + k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// depthPrepass fills the view's depth before ambient occlusion and the
+// opaque pass, which then tests for equal depth without writing. With
+// occlusion culling it draws in two phases: what the view drew last
+// frame, then what the depth pyramid of that shows is visible too.
+type depthPrepass struct{ r *Renderer }
+
+func (depthPrepass) Name() string     { return "depth-prepass" }
+func (depthPrepass) OwnTargets() bool { return true }
+
+func (p depthPrepass) Encode(ctx *gfx.PassContext) error {
+	r, t := p.r, p.r.cur
+	c := ctx.Cmds
+	c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Width: ctx.Width, Height: ctx.Height,
+		Depth: gfx.DepthAttachment{Target: ctx.DepthTarget, Load: ctx.DepthLoad, Clear: gfx.DepthClearReverseZ}})
+	c.SetBindGroup(0, ctx.FrameGroup)
+	c.SetBindGroup(1, t.litGroup)
+	r.drawDepth(depthKey, false, drawCulled)
+	c.EndPass()
+	ctx.DepthLoad = gfx.LoadKeep
+	if !r.cull.active || !t.occ.on {
+		t.occ.valid = false
+		return nil
+	}
+	r.encodeOcclusion(ctx, t)
+	c.BeginPass(gfx.RenderPassDesc{Label: "depth-prepass.late", HasDepth: true, Width: ctx.Width, Height: ctx.Height,
+		Depth: gfx.DepthAttachment{Target: ctx.DepthTarget, Load: gfx.LoadKeep}})
+	c.SetBindGroup(0, ctx.FrameGroup)
+	c.SetBindGroup(1, t.litGroup)
+	r.drawDepth(depthKey, false, drawLate)
+	c.EndPass()
+	return nil
+}
+
+// ssaoPass computes screen-space ambient occlusion from the prepass depth
+// (decision 0017, option A).
+type ssaoPass struct{ r *Renderer }
+
+func (ssaoPass) Name() string     { return "ssao" }
+func (ssaoPass) OwnTargets() bool { return true }
+
+func (p ssaoPass) Encode(ctx *gfx.PassContext) error {
+	r, t := p.r, p.r.cur
+	if !t.aoOn || t.rtOn {
+		return nil
+	}
+	pipe, ok, failed := r.ready(fullscreenKey(ssaoShader, 0, aoFormat))
+	if failed {
+		return errBuiltinFailed
+	}
+	c := ctx.Cmds
+	c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: t.ao, Clear: gfx.Color{R: 1, G: 1, B: 1, A: 1}},
+		Width: ctx.Width, Height: ctx.Height})
+	if ok {
+		c.SetPipeline(pipe)
+		c.SetBindGroup(0, ctx.FrameGroup)
+		c.SetBindGroup(1, t.aoGroup)
+		c.Draw(3, 1, 0, 0)
+	}
+	c.EndPass()
+	return nil
+}
+
+// opaquePass draws the packet's instances, batched by mesh and material,
+// with their materials' shaders. It is registered at [gfx.PassOpaque].
+// A material whose shader failed to build draws with the error material;
+// one whose pipeline is still building is left out of the frame.
+type opaquePass struct{ r *Renderer }
+
+func (opaquePass) Name() string { return "opaque" }
+
+func (p opaquePass) Encode(ctx *gfx.PassContext) error {
+	r, t := p.r, p.r.cur
+	if len(r.batches) == 0 {
+		return nil
+	}
+	c := ctx.Cmds
+	c.SetBindGroup(0, ctx.FrameGroup)
+	c.SetBindGroup(1, t.litGroup)
+	var bound gfx.PipelineID
+	for _, b := range r.batches {
+		m, msh, ok := r.batchObjects(b)
+		if !ok {
+			continue
+		}
+		pipe, ok, failed := r.readyFor(r.sceneKey(msh.key(m.lit), true), b.mirrored)
+		if failed {
+			if pipe, ok, _ = r.readyFor(r.sceneKey(errorKey(false), true), b.mirrored); ok {
+				r.stats.Shaders.ErrorDraws++
+			}
+		}
+		if !ok {
+			r.stats.SkippedDraws++
+			continue
+		}
+		if pipe != bound {
+			c.SetPipeline(pipe)
+			bound = pipe
+		}
+		c.SetBindGroup(2, m.group)
+		r.drawBatch(b, msh, drawCulled)
+	}
+	return nil
+}
+
+// skyPass draws the sky behind the scene when the packet has one.
+type skyPass struct{ r *Renderer }
+
+func (skyPass) Name() string     { return "sky" }
+func (skyPass) OwnTargets() bool { return true }
+
+func (p skyPass) Encode(ctx *gfx.PassContext) error {
+	r, t := p.r, p.r.cur
+	if !r.shared.envReady || ctx.Packet.Environment.IBL == nil && ctx.Packet.Environment.Sky == (gfx.Sky{}) {
+		return nil
+	}
+	pipe, ok, failed := r.ready(r.sceneKey(skyKey(), false))
+	if failed {
+		return errBuiltinFailed
+	}
+	if !ok {
+		return nil
+	}
+	c := ctx.Cmds
+	c.BeginPass(r.viewPass(ctx))
+	c.SetPipeline(pipe)
+	c.SetBindGroup(0, ctx.FrameGroup)
+	c.SetBindGroup(1, t.litGroup)
+	c.Draw(3, 1, 0, 0)
+	c.EndPass()
+	ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
+	return nil
+}
+
+// bloomPass builds the view's bloom chain from its HDR image: down to
+// ever smaller levels, then back up, each level added into the next
+// larger. Tone mapping mixes level 0 in.
+type bloomPass struct{ r *Renderer }
+
+func (bloomPass) Name() string     { return "bloom" }
+func (bloomPass) OwnTargets() bool { return true }
+
+func (p bloomPass) Encode(ctx *gfx.PassContext) error {
+	r, t := p.r, p.r.cur
+	if !t.bloomOn {
+		return nil
+	}
+	first, ok1, f1 := r.ready(bloomDownKey(true))
+	down, ok2, f2 := r.ready(bloomDownKey(false))
+	up, ok3, f3 := r.ready(bloomUpKey())
+	if f1 || f2 || f3 {
+		return errBuiltinFailed
+	}
+	c := ctx.Cmds
+	if !ok1 || !ok2 || !ok3 {
+		// Not built yet: a black level 0 adds nothing.
+		c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: t.bloom[0], Load: gfx.LoadClear}})
+		c.EndPass()
+		return nil
+	}
+	// The levels the view's size has, each drawn at its size inside the
+	// bucket-sized texture.
+	for i := range t.bloomN {
+		sz := t.bloomUsed[i]
+		c.BeginPass(gfx.RenderPassDesc{Label: "bloom.down", Color: gfx.ColorAttachment{Target: t.bloom[i], Load: gfx.LoadClear},
+			Width: sz[0], Height: sz[1]})
+		if i == 0 {
+			c.SetPipeline(first)
+		} else {
+			c.SetPipeline(down)
+		}
+		c.SetBindGroup(0, ctx.FrameGroup)
+		c.SetBindGroup(1, t.bloomDown[i])
+		c.Draw(3, 1, 0, 0)
+		c.EndPass()
+	}
+	for i := t.bloomN - 1; i >= 1; i-- {
+		sz := t.bloomUsed[i-1]
+		c.BeginPass(gfx.RenderPassDesc{Label: "bloom.up", Color: gfx.ColorAttachment{Target: t.bloom[i-1], Load: gfx.LoadKeep},
+			Width: sz[0], Height: sz[1]})
+		c.SetPipeline(up)
+		c.SetBindGroup(0, ctx.FrameGroup)
+		c.SetBindGroup(1, t.bloomUp[i])
+		c.Draw(3, 1, 0, 0)
+		c.EndPass()
+	}
+	return nil
+}
+
+// tonemapPass maps the HDR image to the view's output: exposure, then
+// ACES (Narkowicz's fit), sRGB-encoded in the shader when the output
+// format does not do it.
+type tonemapPass struct{ r *Renderer }
+
+func (tonemapPass) Name() string     { return "tonemap" }
+func (tonemapPass) OwnTargets() bool { return true }
+
+func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
+	r, t := p.r, p.r.cur
+	pipe, ok, failed := r.ready(tonemapKey(t.outFormat))
+	if failed {
+		return errBuiltinFailed
+	}
+	if !ok {
+		return nil // the output is cleared instead; the frame is incomplete
+	}
+	c := ctx.Cmds
+	c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: ctx.Color, Load: gfx.LoadClear, Clear: ctx.ClearColor},
+		Width: ctx.Width, Height: ctx.Height})
+	c.SetPipeline(pipe)
+	c.SetBindGroup(0, ctx.FrameGroup)
+	if t.surface && r.hud.scale > 0 {
+		c.SetBindGroup(1, t.hudGroup)
+	} else {
+		c.SetBindGroup(1, t.postGroup)
+	}
+	c.Draw(3, 1, 0, 0)
+	c.EndPass()
+	ctx.ColorLoad = gfx.LoadKeep
+	return nil
+}

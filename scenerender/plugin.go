@@ -1,0 +1,600 @@
+// Package scenerender draws a world: it is the bridge between the world
+// store, the asset registry and the renderer (blueprint §3 stage 4, §6).
+//
+// Each frame, after transform propagation and before render.publish, it
+// reads one world's gfx.mesh_instance and gfx.light components with their
+// world.global_transform and appends instances and lights to the back
+// frame packet. The mesh and material assets those components name are
+// requested from the asset registry, uploaded to the renderer when they
+// arrive, and uploaded again when they hot-reload. An instance whose mesh
+// is not uploaded yet, or failed to load, is not drawn. Each submesh of a
+// mesh is drawn with the instance's material if it names one, and with the
+// mesh's own material for that submesh otherwise.
+//
+// The first gfx.camera (in storage order) becomes the packet's view, and
+// the first gfx.sun its sun. Where the view draws is configuration: into
+// the window's swapchain image, or offscreen at a fixed size. A world
+// without a camera adds no view: the composition root, or an agent API
+// capture, says where to look.
+//
+// The plugin also installs a [gfx.SceneExtractor], so an agent API capture
+// can draw any world, not only the one drawn each frame.
+//
+// Config.Shaders binds shader programs to WGSL assets (§6 shader hot
+// reload): each time a bound asset loads or reloads (a save of the file or
+// of one of its #includes re-bakes it), the program's source is replaced
+// with the asset's. Where the renderer can (gfx.BackgroundShaderReloader),
+// the program's variants and pipelines are rebuilt on its background
+// builder and swapped in at the start of a later frame, so no frame waits
+// on the compile. A source that does not compile keeps the last good
+// pipelines; the error is logged once with the asset file and line, and
+// reported by ShaderStatus.
+//
+// When the renderer is rebuilt (a new gfx.Renderer resource), every upload
+// is made again on the new one from the loaded assets.
+//
+// A frame that ran no tick skips extraction, and draws the last packet
+// again, when nothing the last extraction read has changed (blueprint
+// §15.1): the world drawn (same world, same epoch, store change counter
+// unchanged, see world.Store.Changes), the uploads (no asset loading, none
+// reloaded), the renderer, the view's size, and on a play world the
+// frame's alpha, unless nothing drawn moved between the last two ticks.
+// See gfx.Packets.Extract.
+//
+// On a play world, every entity is drawn between its pose at the previous
+// tick and its current world.global_transform, blended by the frame's
+// alpha (blueprint §3 "Render interpolation"), so motion is smooth at any
+// frame rate. The world store says where an entity has nothing to blend
+// from (new, loaded, reparented, teleported): it is then drawn where it
+// is. An entity spawned since the last tick has no world pose yet, so it is
+// not drawn until that tick places it (drawing it would show it at the
+// origin for a frame or two). Edit worlds, which do not tick, and agent
+// API captures draw the current pose.
+//
+// Once a frame the plugin also reports the renderer's live GPU memory
+// into the asset plugin's [assets.VRAM] account, so the asset loader's
+// mip dropping sees what the renderer holds (see reportVRAM).
+//
+// Not yet: freeing uploads no instance uses any more (they stay until
+// shutdown).
+package scenerender
+
+import (
+	"cmp"
+	"image"
+	"log/slog"
+	"math"
+	"uuid"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core"
+	"github.com/trogonengine/core/contracts/assets"
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/core/contracts/platform"
+	"github.com/trogonengine/core/contracts/world"
+)
+
+// ID is the plugin's ID.
+const ID = "scenerender"
+
+// SystemExtract is the PostUpdate system that fills the frame packet.
+const SystemExtract = "scenerender.extract"
+
+// Config configures the [Plugin].
+type Config struct {
+	// World names the world to draw. Empty draws the first live world, in
+	// creation order.
+	World string
+	// Surface makes the camera draw into the window's swapchain image,
+	// sized from the platform.Window resource. Otherwise it draws offscreen
+	// at Width by Height; a zero size adds no view.
+	Surface bool
+	// Panel optionally restricts the surface view to a physical pixel
+	// rectangle within the framebuffer. Called on the app thread.
+	Panel         func(width, height int) image.Rectangle
+	Width, Height uint32
+	// Log receives load and upload errors, once per asset; nil means
+	// slog.Default().
+	Log *slog.Logger
+	// Shaders binds shader programs, by name, to the WGSL assets that
+	// hot-reload them. Each program must be registered with the renderer
+	// (gfx.Renderer.RegisterShader) before its asset loads: the binding
+	// replaces its source, it does not register it.
+	Shaders map[string]assets.GUID
+	// OnPendingChanged requests a redraw when the number of instances
+	// awaiting uploads changes. Runs on the host thread after extraction.
+	OnPendingChanged func()
+}
+
+// Plugin draws a world through the renderer. It requires the world store,
+// the renderer and the asset registry.
+type Plugin struct {
+	core.BasePlugin
+	cfg Config
+	log *slog.Logger
+
+	app   *core.App
+	reg   assets.Registry
+	r     gfx.Renderer
+	scope assets.ScopeID
+
+	vram      assets.VRAM     // nil without one
+	vramLive  gfx.MemoryBytes // the renderer's memory as last reported
+	vramFrame uint64          // the frame of the last report
+
+	meshes    map[uuid.UUID]*meshEntry
+	materials map[uuid.UUID]*materialEntry
+	textures  map[assets.GUID]*textureEntry
+	shaders   []*shaderEntry // Config.Shaders, by program name
+
+	// Per-frame state, kept here so a frame allocates nothing. The
+	// world's store and views are borrowed: draw sets them and clears
+	// them before it returns.
+	frame       uint64 // the last frame a world was drawn in
+	packet      *gfx.FramePacket
+	store       world.Store                                               //god3:borrowed
+	inst        world.View[gfx.MeshInstance, *gfx.MeshInstance]           //god3:borrowed
+	lights      world.View[gfx.SceneLight, *gfx.SceneLight]               //god3:borrowed
+	cameras     world.View[gfx.Camera, *gfx.Camera]                       //god3:borrowed
+	suns        world.View[gfx.Sun, *gfx.Sun]                             //god3:borrowed
+	global      world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
+	withMesh    []core.ComponentID
+	withLight   []core.ComponentID
+	withCamera  []core.ComponentID
+	withSun     []core.ComponentID
+	visitMesh   func(world.Entity) bool
+	visitLight  func(world.Entity) bool
+	visitCamera func(world.Entity) bool
+	visitSun    func(world.Entity) bool
+	viewRect    image.Rectangle // the camera's physical rectangle this frame
+	alpha       float32         // the blend from previous to current; 1 draws current
+	play        bool            // a play world: draw only what a tick has placed
+	blended     world.GlobalTransform
+	pending     int  // instances left out this frame: an asset still loading
+	moving      bool // an entity drawn has a previous pose unlike its current one
+	last        lastFrame
+	extracted   uint64
+	textureID   func(assets.GUID) gfx.TextureID
+	desc        gfx.MaterialDesc // scratch for updateMaterial
+}
+
+// lastFrame is what the last frame's extraction read, for the change
+// source that lets a zero-tick frame skip extraction.
+type lastFrame struct {
+	w              *core.World // nil: nothing was drawn
+	epoch, changes uint64
+	pending        int
+	viewRect       image.Rectangle
+	play, moving   bool
+	alpha          float32
+}
+
+// New returns the plugin.
+func New(cfg Config) *Plugin {
+	p := &Plugin{
+		cfg:        cfg,
+		meshes:     map[uuid.UUID]*meshEntry{},
+		materials:  map[uuid.UUID]*materialEntry{},
+		textures:   map[assets.GUID]*textureEntry{},
+		withMesh:   []core.ComponentID{gfx.MeshInstanceComponentID, world.GlobalTransformComponentID},
+		withLight:  []core.ComponentID{gfx.SceneLightComponentID, world.GlobalTransformComponentID},
+		withCamera: []core.ComponentID{gfx.CameraComponentID, world.GlobalTransformComponentID},
+		withSun:    []core.ComponentID{gfx.SunComponentID, world.GlobalTransformComponentID},
+	}
+	p.visitMesh = p.drawMesh
+	p.visitLight = p.drawLight
+	p.visitCamera = p.drawCamera
+	p.visitSun = p.drawSun
+	p.textureID = p.uploadedTexture
+	return p
+}
+
+// ID implements [core.Plugin].
+func (*Plugin) ID() string { return ID }
+
+// Requires implements [core.Plugin].
+func (*Plugin) Requires() []core.Capability {
+	return []core.Capability{world.Capability, gfx.CapRenderer, assets.CapAssets}
+}
+
+// Build registers the components and the extraction system.
+func (p *Plugin) Build(app *core.App) error {
+	p.log = p.cfg.Log
+	if p.log == nil {
+		p.log = slog.Default()
+	}
+	if err := world.Register(app,
+		world.Define[gfx.MeshInstance](gfx.DefaultMeshInstance()),
+		world.Define[gfx.SceneLight](gfx.DefaultSceneLight()),
+		world.Define[gfx.Camera](gfx.DefaultCamera()),
+		world.Define[gfx.Sun](gfx.DefaultSun()),
+	); err != nil {
+		return err
+	}
+	app.SetResource[gfx.SceneExtractor](p)
+	systems, ok := app.Resource[world.Systems]()
+	if !ok {
+		return core.Codef(core.CodeInternal, "scenerender: no world.Systems resource")
+	}
+	return systems.AddSystem(core.PostUpdate, world.System{
+		Decl: core.System{
+			Name:   SystemExtract,
+			After:  []string{"world.propagate_edit"},
+			Before: []string{"render.publish"},
+			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
+				core.T[world.GlobalTransform]()),
+			ReadsRes:  core.Types(core.T[platform.Window]()),
+			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
+		},
+		Derived: true, // it writes no world state, so it runs on edit worlds too
+		Run:     p.extract,
+	})
+}
+
+// Init takes the registry and renderer and opens the plugin's asset scope.
+func (p *Plugin) Init(app *core.App) error {
+	p.app = app
+	p.reg = app.MustResource[assets.Registry]()
+	p.r = app.MustResource[gfx.Renderer]()
+	p.vram, _ = app.Resource[assets.VRAM]()
+	s, err := p.reg.NewScope(ID)
+	if err != nil {
+		return err
+	}
+	p.scope = s
+	if err := p.bindShaders(); err != nil {
+		return err
+	}
+	if pk, ok := app.Resource[*gfx.Packets](); ok {
+		pk.AddChangeSource(p.changed)
+	}
+	return nil
+}
+
+// SetWorld selects a different viewport source between frames and
+// invalidates the previous extraction, even if both stores are idle.
+func (p *Plugin) SetWorld(name string) {
+	if p.cfg.World != name {
+		p.cfg.World = name
+		p.last = lastFrame{}
+	}
+}
+
+// Extractions returns how many frames the plugin filled a packet in.
+func (p *Plugin) Extractions() uint64 { return p.extracted }
+
+// changed is the plugin's change source (see gfx.Packets.Extract): it
+// reports whether the world drawn last frame, or anything else the
+// extraction read, has changed since. It brings the uploads up to date
+// first: a load that finished or a hot reload is a change.
+func (p *Plugin) changed(t core.FrameTime) bool {
+	l := &p.last
+	if l.w == nil || !l.w.Alive() || l.w.Epoch() != l.epoch || l.pending > 0 {
+		return true
+	}
+	if s, ok := world.StoreOf(l.w); !ok || s.Changes() != l.changes {
+		return true
+	}
+	if r, ok := p.app.Resource[gfx.Renderer](); !ok || r != p.r {
+		return true
+	}
+	if p.refresh() {
+		return true
+	}
+	if p.bounds(p.app.Resource[platform.Window]()) != l.viewRect {
+		return true
+	}
+	return l.play && l.moving && t.Alpha != l.alpha
+}
+
+// bounds returns the physical rectangle of the view this frame.
+func (p *Plugin) bounds(win platform.Window, ok bool) image.Rectangle {
+	if !p.cfg.Surface {
+		return image.Rect(0, 0, int(p.cfg.Width), int(p.cfg.Height))
+	}
+	if !ok || win == nil {
+		return image.Rectangle{}
+	}
+	w, h := win.FramebufferSize()
+	if w <= 0 || h <= 0 {
+		return image.Rectangle{}
+	}
+	frame := image.Rect(0, 0, w, h)
+	if p.cfg.Panel != nil {
+		return p.cfg.Panel(w, h).Intersect(frame)
+	}
+	return frame
+}
+
+// Shutdown frees every upload and releases the asset scope. It runs before
+// the renderer's, which the plugin requires.
+func (p *Plugin) Shutdown(*core.App) error {
+	p.reportVRAM(nil)
+	for _, e := range p.materials {
+		if e.id != 0 {
+			_ = p.r.DestroyMaterial(e.id)
+		}
+	}
+	for _, e := range p.meshes {
+		if e.id != 0 {
+			_ = p.r.DestroyMesh(e.id)
+		}
+	}
+	for _, e := range p.textures {
+		if e.id != 0 {
+			_ = p.r.DestroyTexture(e.id)
+		}
+	}
+	clear(p.materials)
+	clear(p.meshes)
+	clear(p.textures)
+	p.shaders = nil
+	if p.reg != nil {
+		return p.reg.ReleaseScope(p.scope)
+	}
+	return nil
+}
+
+// extract is the per-world system: it draws the configured world, or the
+// first world it sees in a frame.
+func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
+	frame := ctx.Time().Frame
+	if p.vramFrame != frame {
+		p.vramFrame = frame
+		r, _ := ctx.Resource[gfx.Renderer]()
+		p.reportVRAM(r)
+	}
+	pk := ctx.MustResource[*gfx.Packets]()
+	if !pk.Extract(ctx.Time()) {
+		return
+	}
+	if p.cfg.World != "" && w.Name() != p.cfg.World {
+		return
+	}
+	if p.cfg.World == "" && p.frame == frame {
+		return // an earlier world was drawn this frame
+	}
+	r, ok := ctx.Resource[gfx.Renderer]()
+	if !ok || r == nil {
+		return // a renderer being rebuilt after a lost device
+	}
+	p.frame = frame
+	p.alpha, p.play = 1, w.Mode() == core.WorldPlay
+	if p.play {
+		p.alpha = ctx.Time().Alpha
+	}
+	p.viewRect = p.bounds(ctx.Resource[platform.Window]())
+	p.draw(ctx, r, s, pk.Back())
+	p.extracted++
+	if p.pending != p.last.pending && p.cfg.OnPendingChanged != nil {
+		p.cfg.OnPendingChanged()
+	}
+	p.last = lastFrame{w: w, epoch: w.Epoch(), changes: s.Changes(), pending: p.pending,
+		viewRect: p.viewRect, play: p.play, moving: p.moving, alpha: p.alpha}
+}
+
+// ExtractWorld implements [gfx.SceneExtractor].
+func (p *Plugin) ExtractWorld(w *core.World, dst *gfx.FramePacket) (int, error) {
+	if p.app == nil {
+		return 0, core.Codef(core.CodeInternal, "scenerender: not started")
+	}
+	s, ok := world.StoreOf(w)
+	if !ok {
+		return 0, core.Codef(core.CodeNotFound, "scenerender: world %q has no store", w.Name())
+	}
+	r, ok := p.app.Resource[gfx.Renderer]()
+	if !ok || r == nil {
+		return 0, core.Codef(core.CodeInternal, "scenerender: no renderer")
+	}
+	p.viewRect = image.Rectangle{} // the caller adds its own view
+	p.alpha, p.play = 1, w.Mode() == core.WorldPlay
+	p.draw(nil, r, s, dst)
+	return p.pending, nil
+}
+
+// draw brings the uploads up to date and fills dst from s. ctx is nil
+// outside the frame's system.
+func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *gfx.FramePacket) {
+	if r != p.r {
+		p.renderer(r)
+	}
+	p.refresh()
+	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
+	p.inst = world.Read[gfx.MeshInstance](ctx, s)
+	p.lights = world.Read[gfx.SceneLight](ctx, s)
+	p.cameras = world.Read[gfx.Camera](ctx, s)
+	p.suns = world.Read[gfx.Sun](ctx, s)
+	p.global = world.Read[world.GlobalTransform](ctx, s)
+	if !p.viewRect.Empty() {
+		s.Each(p.withCamera, p.visitCamera)
+	}
+	s.Each(p.withSun, p.visitSun)
+	s.Each(p.withMesh, p.visitMesh)
+	s.Each(p.withLight, p.visitLight)
+	p.packet, p.store = nil, nil
+	p.inst, p.lights, p.cameras = world.View[gfx.MeshInstance, *gfx.MeshInstance]{}, world.View[gfx.SceneLight, *gfx.SceneLight]{}, world.View[gfx.Camera, *gfx.Camera]{}
+	p.suns, p.global = world.View[gfx.Sun, *gfx.Sun]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
+}
+
+// drawCamera adds the view of the first camera and stops.
+func (p *Plugin) drawCamera(e world.Entity) bool {
+	c := p.cameras.Get(e)
+	g := p.pose(e)
+	if g == nil || !finite3(g.Position) || !finite4(g.Rotation.V.Vec4(g.Rotation.W)) || g.Rotation.Len() == 0 {
+		return true // try the next camera
+	}
+	target := gfx.TargetOffscreen
+	if p.cfg.Surface {
+		target = gfx.TargetSurface
+		if p.cfg.Panel != nil {
+			target = gfx.TargetPanel
+		}
+	}
+	rect := p.viewRect
+	p.packet.Views = append(p.packet.Views, gfx.View{
+		Width: uint32(rect.Dx()), Height: uint32(rect.Dy()), Target: target,
+		X: uint32(rect.Min.X), Y: uint32(rect.Min.Y),
+		View:  viewMatrix(g),
+		Proj:  gfx.PerspectiveReverseZ(c.FovY, float32(rect.Dx())/float32(rect.Dy()), c.Near),
+		Clear: gfx.Color{R: float64(c.Clear[0]), G: float64(c.Clear[1]), B: float64(c.Clear[2]), A: float64(c.Clear[3])},
+	})
+	return false
+}
+
+// drawSun sets the packet's sun from the first gfx.sun and stops.
+func (p *Plugin) drawSun(e world.Entity) bool {
+	sun := p.suns.Get(e)
+	g := p.pose(e)
+	if g == nil || !finite4(g.Rotation.V.Vec4(g.Rotation.W)) || g.Rotation.Len() == 0 {
+		return true
+	}
+	p.packet.Sun = gfx.DirectionalLight{
+		Direction:      g.Rotation.Normalize().Rotate(mgl32.Vec3{0, 0, -1}),
+		Color:          sun.Color,
+		Ambient:        sun.Ambient,
+		Shadows:        sun.Shadows,
+		ShadowDistance: sun.ShadowDistance,
+	}
+	return false
+}
+
+// pose returns where to draw e this frame: its world.global_transform, or
+// on a play world the blend from its previous pose to that by the frame's
+// alpha, and nil for an entity on a play world that no tick has placed
+// yet. The result is valid until the next call.
+func (p *Plugin) pose(e world.Entity) *world.GlobalTransform {
+	g := p.global.Get(e)
+	if !p.play {
+		return g
+	}
+	prev, ok := p.store.Previous(e)
+	if !ok {
+		return nil
+	}
+	if prev != *g {
+		p.moving = true
+	}
+	if p.alpha >= 1 {
+		return g
+	}
+	p.blended = blend(&prev, g, max(p.alpha, 0))
+	return &p.blended
+}
+
+// blend returns a blended to b by t in [0, 1]: position and scale
+// linearly, rotation along the shorter arc (normalized lerp, close to
+// slerp for one tick's turn). It is the per-axis-scale form of
+// gfx.LerpPose.
+func blend(a, b *world.GlobalTransform, t float32) world.GlobalTransform {
+	qb := b.Rotation
+	if a.Rotation.Dot(qb) < 0 {
+		qb = qb.Scale(-1)
+	}
+	q := mgl32.Quat{
+		W: a.Rotation.W + (qb.W-a.Rotation.W)*t,
+		V: a.Rotation.V.Add(qb.V.Sub(a.Rotation.V).Mul(t)),
+	}
+	if l := q.Len(); l > 0 {
+		q = q.Scale(1 / l)
+	}
+	return world.GlobalTransform{
+		Position: a.Position.Add(b.Position.Sub(a.Position).Mul(t)),
+		Rotation: q,
+		Scale:    a.Scale.Add(b.Scale.Sub(a.Scale).Mul(t)),
+	}
+}
+
+// viewMatrix is the world-to-view matrix of a camera at g: the inverse of
+// its rotation and translation (scale is ignored).
+func viewMatrix(g *world.GlobalTransform) mgl32.Mat4 {
+	inv := g.Rotation.Normalize().Inverse()
+	t := inv.Rotate(g.Position.Mul(-1))
+	m := inv.Mat4()
+	m[12], m[13], m[14] = t[0], t[1], t[2]
+	return m
+}
+
+func (p *Plugin) drawMesh(e world.Entity) bool {
+	mi := p.inst.Get(e)
+	me := p.meshFor(mi.Mesh)
+	if me == nil || me.id == 0 {
+		if p.loadingMesh(mi.Mesh) {
+			p.pending++
+		}
+		return true
+	}
+	g := p.pose(e)
+	if g == nil {
+		return true // not placed yet
+	}
+	m, ok := modelMatrix(g)
+	if !ok {
+		return true // a non-finite transform is not drawn (§15)
+	}
+	// Every submesh, with the instance's material or else the mesh's own.
+	waiting := false
+	for i, own := range me.mats {
+		g := cmp.Or(mi.Material, own)
+		mat := p.materialFor(g)
+		waiting = waiting || (mat == 0 && p.loadingMaterial(g))
+		p.packet.Instances = append(p.packet.Instances, gfx.Instance{
+			Entity:    p.store.ID(e),
+			Mesh:      me.id,
+			Material:  mat,
+			Submesh:   uint32(i),
+			Transform: m,
+			Color:     mi.Color,
+		})
+	}
+	if waiting {
+		p.pending++
+	}
+	return true
+}
+
+func (p *Plugin) drawLight(e world.Entity) bool {
+	l := p.lights.Get(e)
+	g := p.pose(e)
+	if g == nil || !finite3(g.Position) || !finite4(g.Rotation.V.Vec4(g.Rotation.W)) {
+		return true
+	}
+	t := gfx.LightPoint
+	if l.Type == 1 {
+		t = gfx.LightSpot
+	}
+	p.packet.Lights = append(p.packet.Lights, gfx.Light{
+		Type:      t,
+		Position:  g.Position,
+		Direction: g.Rotation.Rotate(mgl32.Vec3{0, 0, -1}),
+		Color:     l.Color,
+		Intensity: l.Intensity,
+		Range:     l.Range,
+		Inner:     l.Inner,
+		Outer:     l.Outer,
+		Shadows:   l.Shadows,
+	})
+	return true
+}
+
+// modelMatrix returns the model-to-world matrix of a global transform:
+// scale, then rotate, then translate. It reports false for a non-finite
+// one.
+func modelMatrix(g *world.GlobalTransform) (mgl32.Mat4, bool) {
+	if !finite3(g.Position) || !finite3(g.Scale) || !finite4(g.Rotation.V.Vec4(g.Rotation.W)) {
+		return mgl32.Mat4{}, false
+	}
+	m := g.Rotation.Normalize().Mat4()
+	for c := range 3 {
+		for r := range 3 {
+			m[c*4+r] *= g.Scale[c]
+		}
+	}
+	m[12], m[13], m[14] = g.Position[0], g.Position[1], g.Position[2]
+	return m, true
+}
+
+func finite(x float32) bool { return !math.IsNaN(float64(x)) && !math.IsInf(float64(x), 0) }
+
+func finite3(v mgl32.Vec3) bool { return finite(v[0]) && finite(v[1]) && finite(v[2]) }
+
+func finite4(v mgl32.Vec4) bool { return finite3(v.Vec3()) && finite(v[3]) }

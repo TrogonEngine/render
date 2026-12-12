@@ -1,0 +1,20 @@
+// Bind group 1 of the opaque, sky and depth-prepass passes: shadows,
+// image-based lighting and ambient occlusion.
+@group(1) @binding(0) var shadow_map: texture_depth_2d_array;
+@group(1) @binding(1) var shadow_sampler: sampler_comparison;
+@group(1) @binding(2) var env_specular: texture_cube_array<f32>;
+@group(1) @binding(3) var env_irradiance: texture_cube_array<f32>;
+@group(1) @binding(4) var brdf_lut: texture_2d<f32>;
+@group(1) @binding(5) var ao_map: texture_2d<f32>;
+@group(1) @binding(6) var clamp_sampler: sampler;
+// Clustered lighting: the view's lights, each cluster's offset and count
+// in light_index, and the clusters' light indices.
+@group(1) @binding(7) var<storage, read> lights: array<Light>;
+@group(1) @binding(8) var<storage, read> clusters: array<vec2<u32>>;
+@group(1) @binding(9) var<storage, read> light_index: array<u32>;
+// Ray-traced mirror reflections (rgb, a 1 where a ray hit the scene), when
+// frame.soft.w is on.
+@group(1) @binding(10) var rt_reflections: texture_2d<f32>;
+// The irradiance volume's probes (frame.gi_*): four vec4s each, the rgb of
+// L1 spherical harmonics coefficients c0..c3 of E(n)/pi.
+@group(1) @binding(11) var<storage, read> gi_probes: array<vec4<f32>>;

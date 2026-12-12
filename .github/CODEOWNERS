@@ -1,0 +1,22 @@
+# Code owners (docs/blueprint/15-edge-cases.md, section 15.10, and
+# 10-agent-api.md, "Agent-written code"). A pull request that changes one of
+# these paths needs an owner's approval once branch protection requires a
+# review from code owners. Later lines take precedence over earlier ones.
+
+# Golden images and golden files: a change needs a human image-diff review.
+/testdata/golden/          @cssbruno
+*.golden                   @cssbruno
+
+# Schema locks: a component layout change is a save-format change.
+schema.lock                @cssbruno
+
+# PGO profiles come only from the nightly PGO job.
+default.pgo                @cssbruno
+*.pgo                      @cssbruno
+
+# Guard files agents may not change: tools (lint allowlists included), the
+# architecture tests, and this file with the rest of the CI configuration.
+/tools/                    @cssbruno
+/arch_test.go              @cssbruno
+/arch_*_test.go            @cssbruno
+/.github/                  @cssbruno

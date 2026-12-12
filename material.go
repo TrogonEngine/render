@@ -1,0 +1,300 @@
+package render
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/go-gl/mathgl/mgl32"
+
+	"github.com/trogonengine/core"
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/bc"
+)
+
+// material is a material's GPU side: its uniform and group-2 bind group,
+// and the pipeline keys it draws with.
+type material struct {
+	uniform gfx.BufferID
+	group   gfx.BindGroupID
+	mask    bool            // alpha-tested: the masked depth and shadow programs
+	noCast  bool            // left out of shadow maps
+	base    mgl32.Vec4      // base colour, for ray-traced reflections
+	rough   float32         // roughness, for ray-traced reflections
+	lit     gfx.PipelineKey // opaque pass
+	capture gfx.PipelineKey // room-probe capture
+}
+
+func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }
+
+func (m *material) free(r *Renderer) {
+	r.Defer(m.group.Resource())
+	r.Defer(m.uniform.Resource())
+	m.group, m.uniform = 0, 0
+}
+
+// keys returns every pipeline key the material can draw with.
+func (m *material) keys() []gfx.PipelineKey {
+	return []gfx.PipelineKey{m.lit, m.capture, depthKey(m.mask), shadowKey(m.mask)}
+}
+
+// defaultMaterialDesc is material 0: white, dielectric, roughness 0.6,
+// tinted by each instance's colour.
+func defaultMaterialDesc() gfx.MaterialDesc {
+	return gfx.MaterialDesc{Label: "default", Params: gfx.MaterialParams{
+		BaseColor: mgl32.Vec4{1, 1, 1, 1}, Roughness: 0.6,
+	}}
+}
+
+func (r *Renderer) createDefaultMaterial() error {
+	d := defaultMaterialDesc()
+	m, err := r.makeMaterial(&d)
+	if err != nil {
+		return err
+	}
+	r.defMat = m
+	return nil
+}
+
+// material returns the material of id: material 0 is the default. ok is
+// false for a destroyed material.
+func (r *Renderer) material(id gfx.MaterialID) (*material, bool) {
+	if id == 0 {
+		return &r.defMat, true
+	}
+	return r.materials.Get(materialHandle(id))
+}
+
+// CreateMaterial implements [gfx.Renderer]. The material's pipelines are
+// queued for the background builder; until they are built, draws with it
+// are left out and the frame is not settled.
+func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
+	if r.closed {
+		return 0, gfx.ErrClosed
+	}
+	m, err := r.makeMaterial(d)
+	if err != nil {
+		return 0, err
+	}
+	r.cache.Request(m.keys()...)
+	if r.msaa() {
+		r.requestSamples(m.lit)
+	}
+	return gfx.MaterialID(r.materials.Insert(m)), nil
+}
+
+func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
+	shader := d.Shader
+	if shader == "" {
+		shader = LitShader
+	}
+	names := slices.Clone(d.Features)
+	// The renderer adds the features the textures and alpha mode imply,
+	// when the program has them.
+	if d.Textures.Normal != 0 {
+		names = append(names, "NORMAL_MAP")
+	}
+	if d.Alpha == gfx.AlphaMask {
+		names = append(names, "ALPHA_MASK")
+	}
+	features, err := r.cache.features(shader, names[:len(d.Features)])
+	if err != nil {
+		return material{}, fmt.Errorf("render: material %q: %w", d.Label, err)
+	}
+	for _, n := range names[len(d.Features):] {
+		if f, err := r.cache.features(shader, []string{n}); err == nil {
+			features |= f
+		}
+	}
+	t := d.Textures
+	s := &r.shared
+	mb := materialBindings{
+		BaseColorTex: pick(t.BaseColor, s.white), MetalRoughTex: pick(t.MetallicRoughness, s.whiteLinear),
+		NormalTex: pick(t.Normal, s.flatNormal), OcclusionTex: pick(t.Occlusion, s.whiteLinear),
+		EmissiveTex: pick(t.Emissive, s.white), MaterialSampler: s.matSampler,
+	}
+	for _, id := range []gfx.TextureID{t.BaseColor, t.MetallicRoughness, t.Normal, t.Occlusion, t.Emissive} {
+		if _, ok := r.textures[id]; id != 0 && !ok {
+			return material{}, fmt.Errorf("%w: material %q: texture %x", gfx.ErrInvalidHandle, d.Label, uint64(id))
+		}
+	}
+	p := d.Params
+	u := gpuMaterial{
+		BaseColor: p.BaseColor,
+		Emissive:  p.Emissive.Vec4(0),
+		Params:    mgl32.Vec4{p.Metallic, p.Roughness, orOne(p.NormalScale), orOne(p.Occlusion)},
+		Alpha:     mgl32.Vec4{p.AlphaCutoff, 0, 0, 0},
+	}
+	// A BC5 normal has no Z channel, including after software decode.
+	if d.NormalXY {
+		u.Alpha[1] = 2
+	} else if r.textures[t.Normal] == gfx.FormatBC5RGUnorm {
+		u.Alpha[1] = 1
+	}
+	if u.Alpha[0] == 0 {
+		u.Alpha[0] = 0.5
+	}
+	var data [gpuMaterialSize]byte
+	u.Encode(data[:])
+	m := material{mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness,
+		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
+	if m.uniform, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: d.Label + ".material", Size: gpuMaterialSize,
+		Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
+		return material{}, err
+	}
+	mb.Material = m.uniform
+	if err = r.dev.WriteBuffer(m.uniform, 0, data[:]); err == nil {
+		m.group, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: d.Label + ".material", Layout: r.lay.material,
+			Entries: mb.entries()})
+	}
+	if err != nil {
+		_ = r.dev.Release(m.uniform.Resource())
+		return material{}, err
+	}
+	return m, nil
+}
+
+func pick(id, def gfx.TextureID) gfx.TextureID {
+	if id != 0 {
+		return id
+	}
+	return def
+}
+
+func orOne(v float32) float32 {
+	if v == 0 {
+		return 1
+	}
+	return v
+}
+
+// DestroyMaterial implements [gfx.Renderer].
+func (r *Renderer) DestroyMaterial(id gfx.MaterialID) error {
+	m, ok := r.materials.Get(materialHandle(id))
+	if !ok || id == 0 {
+		return fmt.Errorf("%w: material %x", gfx.ErrInvalidHandle, uint64(id))
+	}
+	m.free(r)
+	r.materials.Remove(materialHandle(id))
+	return nil
+}
+
+// UploadTexture implements [gfx.Renderer]. Block-compressed data is
+// decoded to RGBA8 when the device has no BC support (decision 0003).
+// Larger than the device's MaxTextureDimension2D, over the VRAM budget, or
+// when the device cannot allocate the texture, the top mip levels are
+// dropped, down to one level; a texture with no level within the device's
+// size limit is refused with [gfx.ErrUnsupported] (§15.12).
+func (r *Renderer) UploadTexture(t *gfx.TextureData) (gfx.TextureID, error) {
+	if r.closed {
+		return 0, gfx.ErrClosed
+	}
+	f := t.Format
+	switch {
+	case t.Width == 0 || t.Height == 0 || len(t.Mips) == 0:
+		return 0, fmt.Errorf("render: texture %q: size %dx%d, %d levels", t.Label, t.Width, t.Height, len(t.Mips))
+	case f == gfx.FormatUndefined || f >= gfx.NumTextureFormats || f.IsDepth():
+		return 0, fmt.Errorf("render: texture %q: format %s cannot be uploaded", t.Label, f)
+	case len(t.Mips) > int(gfx.MipCount(t.Width, t.Height)):
+		return 0, fmt.Errorf("render: texture %q: %d levels for %dx%d", t.Label, len(t.Mips), t.Width, t.Height)
+	case f.IsCompressed() && (t.Width%4 != 0 || t.Height%4 != 0):
+		return 0, fmt.Errorf("render: texture %q: %s needs a size in whole 4x4 blocks, not %dx%d", t.Label, f, t.Width, t.Height)
+	}
+	for i, m := range t.Mips {
+		if want := gfx.LevelBytes(f, t.Width, t.Height, uint32(i)); uint64(len(m)) != want {
+			return 0, fmt.Errorf("render: texture %q: level %d has %d bytes, want %d", t.Label, i, len(m), want)
+		}
+	}
+	mips := t.Mips
+	if f.IsCompressed() && !r.dev.Caps().Features.Has(gfx.FeatureTextureCompressionBC) {
+		mips = make([][]byte, len(t.Mips))
+		for i, m := range t.Mips {
+			w, h := gfx.MipSize(t.Width, t.Height, uint32(i))
+			d, err := bc.Decode(f, w, h, m)
+			if err != nil {
+				return 0, fmt.Errorf("render: texture %q: level %d: %w", t.Label, i, err)
+			}
+			mips[i] = d
+		}
+		f = bc.DecodedFormat(f)
+	}
+	// Drop top levels while larger than the device allows, then while over
+	// the budget; a compressed base stays in whole blocks.
+	first := 0
+	canDrop := func() bool {
+		if first+1 >= len(mips) {
+			return false
+		}
+		w, h := gfx.MipSize(t.Width, t.Height, uint32(first+1))
+		return !f.IsCompressed() || (w%4 == 0 && h%4 == 0)
+	}
+	if limit := r.dev.Caps().Limits.MaxTextureDimension2D; limit > 0 {
+		for w, h := t.Width, t.Height; uint64(max(w, h)) > limit; w, h = gfx.MipSize(t.Width, t.Height, uint32(first)) {
+			if !canDrop() {
+				return 0, fmt.Errorf("render: texture %q: %dx%d with %d levels has none within the device's %d texels: %w",
+					t.Label, t.Width, t.Height, len(mips), limit, gfx.ErrUnsupported)
+			}
+			first++
+		}
+		if first > 0 {
+			r.log.Warn("render: texture over the device's size limit; dropping its top mip levels",
+				"texture", t.Label, "width", t.Width, "height", t.Height, "limit", limit, "dropped", first)
+		}
+	}
+	stats := r.dev.Stats()
+	if budget := r.textureBudget(stats); budget > 0 {
+		used := stats.Memory.Total()
+		available := budget - min(used, budget)
+		// Account for untagged driver allocations against the heap only.
+		if stats.HeapBudget != 0 {
+			available = min(available, stats.HeapBudget-min(stats.HeapUsage, stats.HeapBudget))
+		}
+		for canDrop() && levelsBytes(mips[first:]) > available {
+			first++
+		}
+		if levelsBytes(mips[first:]) > available {
+			r.stats.Memory.OverBudget++
+		}
+	}
+	for {
+		w, h := gfx.MipSize(t.Width, t.Height, uint32(first))
+		id, err := r.dev.CreateTexture(&gfx.TextureDesc{Label: t.Label, Width: w, Height: h, Format: f,
+			Usage: gfx.TextureSampled | gfx.TextureCopyDst, MipLevels: uint32(len(mips) - first), Tag: gfx.MemTexture})
+		if err != nil {
+			if canDrop() && !errors.Is(err, gfx.ErrClosed) {
+				r.log.Warn("render: texture allocation failed; dropping a mip level", "texture", t.Label, "err", err)
+				first++
+				continue
+			}
+			return 0, fmt.Errorf("render: texture %q: %w", t.Label, err)
+		}
+		r.stats.Memory.DroppedMips += uint64(first) + uint64(t.OmittedMips)
+		for i, m := range mips[first:] {
+			if err := r.dev.WriteTexture(id, uint32(i), 0, m); err != nil {
+				_ = r.dev.Release(id.Resource())
+				return 0, fmt.Errorf("render: texture %q: level %d: %w", t.Label, first+i, err)
+			}
+		}
+		r.textures[id] = t.Format
+		return id, nil
+	}
+}
+
+func levelsBytes(mips [][]byte) uint64 {
+	var n uint64
+	for _, m := range mips {
+		n += uint64(len(m))
+	}
+	return n
+}
+
+// DestroyTexture implements [gfx.Renderer]. Destroy the materials that use
+// the texture first.
+func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
+	if _, ok := r.textures[id]; !ok {
+		return fmt.Errorf("%w: texture %x", gfx.ErrInvalidHandle, uint64(id))
+	}
+	delete(r.textures, id)
+	r.Defer(id.Resource())
+	return nil
+}

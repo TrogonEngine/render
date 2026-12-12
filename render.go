@@ -1,0 +1,1179 @@
+// Package render is the engine renderer (§6): an ordered pass list, a
+// pipeline cache, deferred deletion of GPU objects, reverse-Z depth and
+// offscreen views read back as pixels, and the built-in passes of M2:
+// cascaded and spot shadow maps, a depth prepass, screen-space ambient
+// occlusion, metallic-roughness PBR into a linear HDR target, image-based
+// lighting from a procedural sky and box-projected room probes, the sky,
+// and ACES tone mapping.
+//
+// It renders on any [gfx.Device]. The device comes from a backend plugin
+// (plugins/render/wgpu or plugins/render/null) through the [gfx.CapDevice]
+// capability, so the backend is chosen in the composition root and this
+// package never imports it. The renderer consumes a [gfx.FramePacket]; it
+// never reads the world.
+//
+// The GPU structs and bind-group layouts in gpu_gen.go are generated from
+// the WGSL in shaders/ by tools/gpugen (go generate); a test fails when
+// they drift.
+package render
+
+import (
+	"cmp"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"slices"
+
+	"github.com/go-gl/mathgl/mgl32"
+
+	"github.com/trogonengine/core"
+	"github.com/trogonengine/core/contracts/gfx"
+)
+
+// DefaultFramesInFlight is how many frames the GPU may work on before the
+// renderer waits. Stage A renders in the simulation's loop, so two is
+// enough; pipelined rendering would raise it to three (§5.2).
+const DefaultFramesInFlight = 2
+
+// DefaultDeferredBytes is the default bound on the memory waiting in
+// deferred deletion: a few frames of 4K render targets.
+const DefaultDeferredBytes = 512 << 20
+
+// Defaults of [Config].
+const (
+	DefaultShadowSize = 1024
+	DefaultCascades   = 3
+	DefaultProbeSize  = 64
+	// MaxProbes is how many room probes can exist at once; a packet
+	// places at most this many.
+	MaxProbes = 8
+	// MaxLights is how many point and spot lights a view shades: the
+	// brightest at the camera, binned into clusters so each pixel shades
+	// only the lights that reach it (decision 0006, option A).
+	MaxLights = 256
+	// MaxShadowSlots is how many shadow maps a view has for its point and
+	// spot lights: a shadowed spot takes one, a shadowed point light six
+	// (one per cube face). A light that does not fit is drawn unshadowed.
+	MaxShadowSlots = 12
+	maxCascades    = 4
+)
+
+// Config configures a Renderer.
+type Config struct {
+	// ResolutionScale scales scene passes only. Zero aliases native (1).
+	// Half and three-quarter sizes round up to whole pixels.
+	ResolutionScale float32
+	FramesInFlight  int // 0 means DefaultFramesInFlight
+	// DeferredBytes bounds the memory waiting in deferred deletion: past
+	// it, a frame waits for the GPU to free the oldest objects first. 0
+	// means DefaultDeferredBytes.
+	DeferredBytes uint64
+	ColorFormat   gfx.TextureFormat // offscreen view outputs; 0 means RGBA8Unorm
+	MaxVariants   int               // per shader; 0 means DefaultMaxVariants
+	Logger        *slog.Logger      // nil means slog.Default()
+	// NoBuiltinPasses leaves out the built-in passes: registered passes
+	// then draw straight onto each view's output and depth, as in M1.
+	NoBuiltinPasses bool
+	// NoOpaquePass is the M1 name of NoBuiltinPasses.
+	NoOpaquePass bool
+	// ShadowSize is the side of each shadow map in texels; 0 means
+	// DefaultShadowSize.
+	ShadowSize uint32
+	// Cascades is the number of sun shadow cascades, 1 to 4; 0 means
+	// DefaultCascades.
+	Cascades int
+	// ProbeSize is the side of the environment and room-probe cube faces;
+	// 0 means DefaultProbeSize.
+	ProbeSize uint32
+	// VRAMBudget is the VRAM budget in bytes, counting everything the
+	// renderer allocated (RenderStats.Memory). Zero disables the user cap.
+	// The device heap limit, when reported, still applies. Texture
+	// uploads over it drop their top mip levels (§6 streaming budget).
+	VRAMBudget uint64
+	// Include resolves #include names that are not the renderer's own
+	// WGSL files.
+	Include IncludeFunc
+	// NoOcclusionCulling turns off occlusion culling of meshlets against
+	// the view's depth pyramid; frustum and normal-cone culling stay.
+	NoOcclusionCulling bool
+	// TargetBucket is the size step, in pixels, that a view's render
+	// targets are allocated in (see targets.go): 0 means
+	// DefaultTargetBucket, 1 sizes them to the view exactly.
+	TargetBucket uint32
+	// NoBackgroundPrewarm leaves the built-in passes' pipelines to be
+	// built when first drawn, inside that frame. By default New queues
+	// them for the background builder (§15.18: the first mesh drawn must
+	// not compile the depth and PBR pipelines in a frame); until they are
+	// built, what needs them is left out and the frame is not settled.
+	// PrewarmBuiltins builds them at once either way.
+	NoBackgroundPrewarm bool
+}
+
+type mesh struct {
+	joints     uint32
+	vbuf, ibuf gfx.BufferID
+	submeshes  []gfx.IndexRange // at least one
+	// levels are the mesh's levels of detail, level 0 the full mesh;
+	// empty without LODs or meshlets.
+	levels []meshLevel
+	center mgl32.Vec3 // bounding sphere, for level selection and shadow culling
+	radius float32
+}
+
+func meshHandle(id gfx.MeshID) core.Handle[mesh] { return core.Handle[mesh](id) }
+
+type batch struct {
+	extraIndices, extraParts uint32 // adjacent opaque parts, depth and shadows only
+	mesh                     gfx.MeshID
+	material                 gfx.MaterialID
+	submesh                  uint32
+	lod                      uint8
+	mirrored                 bool // the instances' transforms have a negative determinant
+	first, count             uint32
+	job                      int32 // the first cull job of its instances, or -1
+}
+
+// Renderer implements [gfx.Renderer]. Its methods are called from one
+// goroutine (the render thread), except Pipelines().Request.
+type Renderer struct {
+	autoScale   bool
+	fourSamples bool
+	jointData   []byte
+	cull        cullState // cluster culling
+	quadOrder   []quadDepth
+	instLOD     []uint8      // each instance's level this frame
+	mirror      []bool       // each instance's transform mirrors (negative determinant) this frame
+	spheres     []mgl32.Vec4 // each instance's world bounding sphere this frame
+	rt          rtScene      // ray tracing
+	gi          giState      // the irradiance volume
+	dev         gfx.Device
+	cfg         Config
+	log         *slog.Logger
+	cache       *pipelineCache
+	builtins    bool
+
+	passes   passList
+	deletion deletionQueue
+	inFrame  bool
+	closed   bool
+
+	lay       layouts
+	meshes    core.Arena[mesh]
+	materials core.Arena[material]
+	defMat    material
+	textures  map[gfx.TextureID]gfx.TextureFormat // original formats, even after BC fallback
+	probes    core.Arena[probe]
+	views     []viewTargets
+	lod       lodViews // level selection over every view, per frame
+	hud       surfaceHUD
+	shared    shared
+	cur       *viewTargets // the view being encoded
+
+	surf      gfx.SurfaceDevice // nil when the device cannot draw to a window
+	frameSurf struct {
+		acquired, ok bool
+		tex          gfx.SurfaceTexture
+	}
+
+	instBuf                    gfx.BufferID
+	instCap                    uint32 // instances
+	instLowFrames, instLowPeak uint32
+	instData                   []byte
+	order                      []int32
+	batches                    []batch
+	depthBatches               []batch
+	casters                    casterStream
+
+	cmds      gfx.CommandList
+	ctx       gfx.PassContext
+	frame     gpuFrame
+	frameData [gpuFrameSize]byte
+	smallData [gpuEnvPassSize]byte
+	lightSel  lightSelection
+	inflight  []gfx.SubmissionIndex
+	last      gfx.SubmissionIndex
+	stats     gfx.RenderStats
+
+	// Settling (§6 render.settled).
+	revision   uint64 // newest packet revision drawn
+	drawn      bool   // a frame has been submitted
+	incomplete bool   // the frame being drawn left something out
+	lastIncomp bool   // the last submitted frame did
+}
+
+var _ gfx.Renderer = (*Renderer)(nil)
+
+// New creates a renderer on dev. The renderer does not own dev: Close
+// frees what the renderer created, and the device plugin closes the device.
+func New(dev gfx.Device, cfg Config) (*Renderer, error) {
+	if cfg.DeferredBytes == 0 {
+		cfg.DeferredBytes = DefaultDeferredBytes
+	}
+	if cfg.FramesInFlight <= 0 {
+		cfg.FramesInFlight = DefaultFramesInFlight
+	}
+	if cfg.ColorFormat == gfx.FormatUndefined {
+		cfg.ColorFormat = gfx.FormatRGBA8Unorm
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.ShadowSize == 0 {
+		cfg.ShadowSize = DefaultShadowSize
+	}
+	if cfg.Cascades <= 0 {
+		cfg.Cascades = DefaultCascades
+	}
+	cfg.Cascades = min(cfg.Cascades, maxCascades)
+	if cfg.ProbeSize == 0 {
+		cfg.ProbeSize = DefaultProbeSize
+	}
+	autoScale := cfg.ResolutionScale == 0
+	switch cfg.ResolutionScale {
+	case 0:
+		cfg.ResolutionScale = 1
+	case .5, .75, 1:
+	default:
+		return nil, fmt.Errorf("render: resolution scale must be 0.5, 0.75 or 1")
+	}
+	if cfg.ResolutionScale != 1 && (cfg.NoBuiltinPasses || cfg.NoOpaquePass) {
+		return nil, fmt.Errorf("render: resolution scaling requires the built-in tone mapper")
+	}
+	if cfg.TargetBucket == 0 {
+		cfg.TargetBucket = DefaultTargetBucket
+	}
+	r := &Renderer{autoScale: autoScale, dev: dev, cfg: cfg, log: cfg.Logger, textures: make(map[gfx.TextureID]gfx.TextureFormat)}
+	r.builtins = !cfg.NoBuiltinPasses && !cfg.NoOpaquePass
+	r.surf, _ = dev.(gfx.SurfaceDevice)
+	r.cache = newPipelineCache(dev, r.log, cfg.MaxVariants, cfg.Include)
+	if err := r.init(); err != nil {
+		return nil, errors.Join(err, r.Close())
+	}
+	if r.builtins && !cfg.NoBackgroundPrewarm {
+		r.cache.Request(r.BuiltinKeys()...)
+	}
+	return r, nil
+}
+
+func (r *Renderer) init() error {
+	if err := r.lay.create(r.dev); err != nil {
+		return fmt.Errorf("render: layouts: %w", err)
+	}
+	for _, b := range builtinPrograms() {
+		text, ok := builtinFile(b.file)
+		if !ok {
+			return fmt.Errorf("render: built-in shader %s is missing", b.file)
+		}
+		p := &gfx.ShaderProgram{Name: b.name, WGSL: text, Features: b.features,
+			VertexEntry: b.vertex, FragmentEntry: b.fragment, BindGroupLayouts: b.groups(&r.lay)}
+		if b.name == quadShader {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{quadLayout()}
+		} else if b.mesh {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{programLayout(b.name)}
+		}
+		if b.mesh && b.name != errorShader {
+			if err := r.registerSkin(*p); err != nil {
+				return err
+			}
+		}
+		if err := r.cache.register(p); err != nil {
+			return err
+		}
+	}
+	if err := r.createShared(); err != nil {
+		return fmt.Errorf("render: %w", err)
+	}
+	if r.builtins {
+		for _, e := range []struct {
+			order gfx.PassOrder
+			pass  gfx.Pass
+		}{
+			{gfx.PassShadow, shadowPass{r}},
+			{passDepth, depthPrepass{r}},
+			{passAO, ssaoPass{r}},
+			{passRT, rtPass{r}},
+			{passCull, cullPass{r}},
+			{gfx.PassOpaque, opaquePass{r}},
+			{gfx.PassSky, skyPass{r}},
+			{gfx.PassTransparent, quadPass{r}},
+			{gfx.PassPost, bloomPass{r}},
+			{gfx.PassPost, tonemapPass{r}},
+		} {
+			if err := r.passes.add(e.order, e.pass); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Orders of the built-in passes between the shadow and opaque slots.
+const (
+	passDepth gfx.PassOrder = 180
+	passAO    gfx.PassOrder = 190
+	passRT    gfx.PassOrder = 191
+	passCull  gfx.PassOrder = 170
+)
+
+// Caps implements [gfx.Renderer].
+func (r *Renderer) Caps() gfx.Caps { return r.dev.Caps() }
+
+// Device implements [gfx.Renderer].
+func (r *Renderer) Device() gfx.Device { return r.dev }
+
+// FrameLayout implements [gfx.Renderer]. Its uniform is the Frame struct
+// of shaders/types.wgsl; a pass's shader can #include "frame.wgsl".
+func (r *Renderer) FrameLayout() gfx.BindGroupLayoutID { return r.lay.frame }
+
+// RegisterPass implements [gfx.Renderer].
+func (r *Renderer) RegisterPass(order gfx.PassOrder, p gfx.Pass) error {
+	if r.inFrame {
+		return errors.New("render: RegisterPass inside a frame")
+	}
+	if r.sceneScale() != 1 && order >= gfx.PassPost {
+		if pass, ok := p.(gfx.TargetPass); !ok || !pass.OwnTargets() {
+			return fmt.Errorf("render: native post passes cannot attach scaled scene depth")
+		}
+	}
+	return r.passes.add(order, p)
+}
+
+// PassNames returns the registered passes in execution order.
+func (r *Renderer) PassNames() []string { return r.passes.names() }
+
+// RegisterShader implements [gfx.Renderer]. The WGSL may #include the
+// renderer's files (frame.wgsl, lit_pass.wgsl, material.wgsl, mesh.wgsl,
+// pbr.wgsl, ...) and files [Config.Include] resolves.
+func (r *Renderer) RegisterShader(p *gfx.ShaderProgram) error { return r.cache.register(p) }
+
+// MaterialProgram returns a material shader program for RegisterShader:
+// the given WGSL with the built-in material bind groups (frame, lit pass,
+// material) and the mesh vertex layout. The WGSL usually includes
+// frame.wgsl, lit_pass.wgsl, material.wgsl and mesh.wgsl, and has entry
+// points vs_main and fs_main. Materials name it in MaterialDesc.Shader.
+func (r *Renderer) MaterialProgram(name, wgsl string, features ...string) *gfx.ShaderProgram {
+	return &gfx.ShaderProgram{
+		Name: name, WGSL: wgsl, Features: features, VertexEntry: "vs_main", FragmentEntry: "fs_main",
+		BindGroupLayouts: []gfx.BindGroupLayoutID{r.lay.frame, r.lay.litPass, r.lay.material},
+		VertexLayouts:    [][]gfx.VertexBufferLayout{meshVertexLayout()},
+	}
+}
+
+// Pipelines implements [gfx.Renderer].
+func (r *Renderer) Pipelines() gfx.PipelineCache { return r.cache }
+
+// BuiltinKeys returns the pipeline keys of the built-in passes and the
+// default material for offscreen views (output format Config.ColorFormat)
+// and outputs of the given formats (window surfaces).
+func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
+	keys := []gfx.PipelineKey{
+		depthKey(false), depthKey(true), shadowKey(false), shadowKey(true),
+		fullscreenKey(ssaoShader, 0, aoFormat), r.defMat.lit, r.defMat.capture, skyKey(), quadKey(),
+		fullscreenKey(envSkyShader, 0, hdrFormat), fullscreenKey(envSpecShader, 0, hdrFormat),
+		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
+		tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
+		fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat),
+	}
+	for _, k := range keys {
+		switch k.Shader {
+		case depthShader, depthMaskShader, shadowShader, shadowMask, LitShader:
+			keys = append(keys, skinKey(k))
+		}
+	}
+	if r.msaa() {
+		keys = append(keys, r.msKeys()...)
+	}
+	for _, f := range outputs {
+		for _, k := range []gfx.PipelineKey{tonemapKey(f), blitKey(f)} {
+			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	return keys
+}
+
+// PrewarmBuiltins builds the pipelines of the built-in passes and the
+// default material now, for offscreen views and for outputs of the given
+// formats (pass a window surface's format). Those New queued for the
+// background builder and not yet started are built here instead.
+func (r *Renderer) PrewarmBuiltins(outputs ...gfx.TextureFormat) error {
+	return r.cache.Prewarm(r.BuiltinKeys(outputs...)...)
+}
+
+// CreateMesh implements [gfx.Renderer]. A MeshPosNormal mesh is widened to
+// the drawn layout here.
+func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
+	n := m.Format.Floats()
+	if len(m.Vertices) == 0 || len(m.Vertices)%n != 0 || len(m.Indices) == 0 {
+		return 0, fmt.Errorf("render: mesh %q: %d floats and %d indices", m.Label, len(m.Vertices), len(m.Indices))
+	}
+	verts := uint32(len(m.Vertices) / n)
+	for _, i := range m.Indices {
+		if i >= verts {
+			return 0, fmt.Errorf("render: mesh %q: index %d out of %d vertices", m.Label, i, verts)
+		}
+	}
+	if err := validateLevels(m, verts); err != nil {
+		return 0, err
+	}
+	subs := []gfx.IndexRange{{Count: uint32(len(m.Indices))}}
+	if len(m.Submeshes) > 0 {
+		subs = slices.Clone(m.Submeshes)
+	}
+	for k, s := range subs {
+		if s.Count == 0 || s.Count%3 != 0 || uint64(s.First)+uint64(s.Count) > uint64(len(m.Indices)) {
+			return 0, fmt.Errorf("render: mesh %q: submesh %d is indices %d+%d of %d", m.Label, k, s.First, s.Count, len(m.Indices))
+		}
+	}
+	vb := widenVertices(m)
+	all, levels := levelIndices(m)
+	ib := uint32Bytes(all)
+	var msh mesh
+	if len(m.Skin) > 0 {
+		if len(m.Skin) != int(verts) || len(levels) > 0 {
+			return 0, fmt.Errorf("render: invalid skin size or rigid LODs on %q", m.Label)
+		}
+		var err error
+		if vb, msh.joints, err = skinVertices(vb, m.Skin); err != nil {
+			return 0, err
+		}
+	}
+	msh.levels = levels
+	msh.center, msh.radius = boundingSphere(m)
+	var err error
+	if msh.vbuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)),
+		Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemMesh}); err != nil {
+		return 0, err
+	}
+	if msh.ibuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".indices", Size: uint64(len(ib)),
+		Usage: gfx.BufferIndex | gfx.BufferCopyDst, Tag: gfx.MemMesh}); err != nil {
+		_ = r.dev.Release(msh.vbuf.Resource())
+		return 0, err
+	}
+	if err = errors.Join(r.dev.WriteBuffer(msh.vbuf, 0, vb), r.dev.WriteBuffer(msh.ibuf, 0, ib)); err != nil {
+		_ = r.dev.Release(msh.vbuf.Resource())
+		_ = r.dev.Release(msh.ibuf.Resource())
+		return 0, err
+	}
+	msh.submeshes = subs
+	id := gfx.MeshID(r.meshes.Insert(msh))
+	if r.builtins && msh.joints == 0 {
+		r.rt.addMesh(id, m, r.log)
+		if len(m.Meshlets) > 0 || slices.ContainsFunc(m.LODs, func(l gfx.MeshLOD) bool { return len(l.Meshlets) > 0 }) {
+			r.cull.addMesh(id, m)
+		}
+	}
+	return id, nil
+}
+
+// widenVertices returns the mesh's vertices in the drawn layout (position,
+// normal, uv, tangent) as bytes.
+func widenVertices(m *gfx.MeshData) []byte {
+	if m.Format == gfx.MeshPosNormalUVTangent {
+		return floatBytes(m.Vertices)
+	}
+	n := len(m.Vertices) / gfx.MeshVertexFloats
+	out := make([]float32, 0, n*gfx.MeshFullVertexFloats)
+	for i := range n {
+		v := m.Vertices[i*gfx.MeshVertexFloats:][:gfx.MeshVertexFloats]
+		nrm := mgl32.Vec3{v[3], v[4], v[5]}
+		up := mgl32.Vec3{0, 1, 0}
+		if math.Abs(float64(nrm[1])) > 0.99*float64(nrm.Len()) {
+			up = mgl32.Vec3{1, 0, 0}
+		}
+		t := up.Cross(nrm)
+		if t.Len() > 0 {
+			t = t.Normalize()
+		}
+		out = append(out, v[0], v[1], v[2], v[3], v[4], v[5], 0, 0, t[0], t[1], t[2], 1)
+	}
+	return floatBytes(out)
+}
+
+// DestroyMesh implements [gfx.Renderer]. The buffers are freed once the
+// GPU has finished the frames that may draw them.
+func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
+	m, ok := r.meshes.Get(meshHandle(id))
+	if !ok {
+		return fmt.Errorf("%w: mesh %x", gfx.ErrInvalidHandle, uint64(id))
+	}
+	vb, ib := m.vbuf, m.ibuf
+	r.meshes.Remove(meshHandle(id))
+	r.rt.removeMesh(id)
+	r.cull.removeMesh(id)
+	r.Defer(vb.Resource())
+	r.Defer(ib.Resource())
+	return nil
+}
+
+// Defer implements [gfx.Renderer].
+func (r *Renderer) Defer(res gfx.Resource) {
+	if res.ID == 0 {
+		return
+	}
+	n := r.dev.Bytes(res)
+	if r.inFrame {
+		r.deletion.deferOpen(res, n)
+	} else {
+		r.deletion.deferAfter(res, n, r.last)
+	}
+}
+
+// boundDeferred waits for the GPU while the objects waiting in deferred
+// deletion hold more than Config.DeferredBytes, freeing the oldest as
+// their submissions complete (§15.11). Deletion normally waits only for
+// the frames in flight; a resize storm, which replaces every render
+// target each frame, could otherwise hold several frames' targets at
+// once.
+func (r *Renderer) boundDeferred() error {
+	for r.deletion.bytes > r.cfg.DeferredBytes {
+		idx, ok := r.deletion.oldest()
+		if !ok {
+			return nil // only this frame's objects: nothing to wait for
+		}
+		if err := r.dev.Wait(idx); err != nil {
+			return fmt.Errorf("render: wait for submission %d to free deferred objects: %w", idx, err)
+		}
+		r.stats.DeferredWaits++
+		r.deletion.collect(r.dev.Completed(), r.release, r.releaseFailed)
+	}
+	return nil
+}
+
+func (r *Renderer) release(res gfx.Resource) error { return r.dev.Release(res) }
+
+func (r *Renderer) releaseFailed(res gfx.Resource, err error) {
+	r.log.Error("render: deferred release failed", "resource", res.String(), "err", err)
+}
+
+// ReloadShader implements [gfx.Renderer]. It is the hot-reload path of §6:
+// every variant and pipeline of the program is rebuilt from the new WGSL
+// before any is replaced, so a bad edit keeps the last good shader.
+func (r *Renderer) ReloadShader(name, wgsl string) error {
+	if r.inFrame {
+		return errors.New("render: ReloadShader inside a frame")
+	}
+	if err := r.cache.reload(name, wgsl, r.Defer); err != nil {
+		r.stats.Shaders.ReloadFailures++
+		r.log.Error("render: shader reload failed; keeping the last good shader", "shader", name, "err", err)
+		return err
+	}
+	r.stats.Shaders.Reloads++
+	return nil
+}
+
+var _ gfx.BackgroundShaderReloader = (*Renderer)(nil)
+
+// RequestShaderReload implements [gfx.BackgroundShaderReloader]: the
+// reload is built on the pipeline cache's background builder, and applied
+// at the start of the first frame drawn after it is built (applyReloads).
+// It is safe from any goroutine.
+func (r *Renderer) RequestShaderReload(name, wgsl string) error {
+	return r.cache.requestReload(name, wgsl)
+}
+
+// ShaderReload implements [gfx.BackgroundShaderReloader]. It is safe from
+// any goroutine.
+func (r *Renderer) ShaderReload(name string) gfx.ShaderReload { return r.cache.reloadStatus(name) }
+
+// ApplyShaderReloads puts the background reloads built so far in use now,
+// as the start of a frame does. Call it between frames.
+func (r *Renderer) ApplyShaderReloads() error {
+	if r.inFrame {
+		return errors.New("render: ApplyShaderReloads inside a frame")
+	}
+	r.applyReloads()
+	return nil
+}
+
+// applyReloads is the safe point of background shader reloads: between
+// frames, on the render goroutine, it swaps in the reloads the background
+// builder finished, or records why they failed. The old variants and
+// pipelines are freed once the GPU is done with them.
+func (r *Renderer) applyReloads() {
+	for _, st := range r.cache.takeStaged() {
+		err := st.err
+		if err == nil {
+			err = r.cache.commitReload(st.b, r.Defer)
+		}
+		switch {
+		case errors.Is(err, errStaleReload):
+			// Queued again by finishReload.
+		case err != nil:
+			r.stats.Shaders.ReloadFailures++
+			r.log.Error("render: shader reload failed; keeping the last good shader", "shader", st.job.name, "err", err)
+		default:
+			r.stats.Shaders.Reloads++
+			r.stats.Shaders.BackgroundReloads++
+		}
+		r.cache.finishReload(st.job, err)
+	}
+}
+
+// Render implements [gfx.Renderer].
+func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
+	if r.closed {
+		return gfx.ErrClosed
+	}
+	r.ctx.Packet = nil
+	if err := r.throttle(); err != nil {
+		return err
+	}
+	r.deletion.collect(r.dev.Completed(), r.release, r.releaseFailed)
+	if err := r.boundDeferred(); err != nil {
+		return err
+	}
+	r.applyReloads()
+
+	r.inFrame = true
+	r.cache.inFrame.Store(true)
+	var captures environmentCaptures
+	defer func() {
+		captures.finish(r, err)
+		r.inFrame = false
+		r.cache.inFrame.Store(false)
+	}()
+
+	r.incomplete = false
+	r.stats.Lights = gfx.LightStats{}
+	if err := r.prepareInstances(p); err != nil {
+		return err
+	}
+	if r.builtins {
+		if err := r.prepareIrradiance(p); err != nil {
+			return fmt.Errorf("render: irradiance volume: %w", err)
+		}
+	}
+	if err := r.prepareCulling(p); err != nil {
+		return fmt.Errorf("render: cluster culling: %w", err)
+	}
+	if r.builtins {
+		r.prepareDepthBatches(p)
+	}
+	if err := r.prepareRayTracing(p); err != nil {
+		return fmt.Errorf("render: ray tracing: %w", err)
+	}
+	r.cmds.Reset()
+	r.casters.data = r.casters.data[:0]
+	r.frameSurf.acquired = false
+	if r.builtins {
+		if err := r.prepareEnvironment(p, &captures); err != nil {
+			return err
+		}
+	}
+	for i := range p.Views {
+		if err := r.encodeView(p, i); err != nil {
+			r.ctx.Packet = nil
+			return err
+		}
+	}
+	if len(r.cmds.Cmds) == 0 {
+		return nil // every view was skipped: nothing to submit
+	}
+	if len(r.casters.data) != 0 {
+		if err := r.dev.WriteBuffer(r.casters.buf, 0, r.casters.data); err != nil {
+			r.ctx.Packet = nil
+			return fmt.Errorf("render: compact shadow instances: %w", err)
+		}
+	}
+	idx, err := r.dev.Submit(&r.cmds)
+	if err != nil {
+		r.ctx.Packet = nil
+		return fmt.Errorf("render: submit frame %d: %w", p.Frame, err)
+	}
+	r.deletion.seal(idx)
+	r.last = idx
+	r.inflight = append(r.inflight, idx)
+	r.stats.Frames++
+	r.revision = max(r.revision, p.Revision)
+	r.drawn = true
+	r.lastIncomp = r.incomplete
+	for i := range r.cmds.Cmds {
+		if op := r.cmds.Cmds[i].Op; op == gfx.OpDraw || op == gfx.OpDrawIndexed || op == gfx.OpDrawIndirect || op == gfx.OpDrawIndexedIndirect {
+			r.stats.Draws++
+			r.stats.Instances += uint64(r.cmds.Cmds[i].Instances)
+		}
+	}
+	return nil
+}
+
+// Settled implements [gfx.Renderer].
+func (r *Renderer) Settled(revision uint64) gfx.Settle {
+	s := gfx.Settle{
+		Revision:         r.revision,
+		Incomplete:       r.lastIncomp,
+		PendingPipelines: r.cache.pendingCount(),
+		PendingProbes:    r.pendingProbes(),
+		GPUBusy:          r.last != 0 && r.dev.Completed() < r.last,
+	}
+	s.Settled = r.drawn && r.revision >= revision && !s.Incomplete &&
+		s.PendingPipelines == 0 && s.PendingProbes == 0 && !s.GPUBusy
+	return s
+}
+
+// throttle drops finished frames from the in-flight list and waits for the
+// oldest one while FramesInFlight frames are still on the GPU.
+func (r *Renderer) throttle() error {
+	done := r.dev.Completed()
+	n := 0
+	for n < len(r.inflight) && r.inflight[n] <= done {
+		n++
+	}
+	if len(r.inflight) > 0 && len(r.inflight)-n >= r.cfg.FramesInFlight {
+		oldest := r.inflight[n]
+		if err := r.dev.Wait(oldest); err != nil {
+			return fmt.Errorf("render: wait for submission %d: %w", oldest, err)
+		}
+		n++
+	}
+	r.inflight = r.inflight[:copy(r.inflight, r.inflight[n:])]
+	return nil
+}
+
+// Large rooms can leave a mostly empty vertex buffer after unloading.
+// Require sustained low use, and size for the peak over the entire window
+// so a single sparse frame cannot trigger a grow/shrink cycle.
+const instanceTrimFrames = 60
+
+func (r *Renderer) resizeInstances(n uint32) error {
+	trim := n <= r.instCap
+	if trim {
+		// Keep small allocations. Above 3/8 use, the next power of two
+		// would leave less than a quarter of the buffer free or save nothing.
+		if r.instCap <= 1024 || n > r.instCap/8*3 {
+			r.instLowFrames, r.instLowPeak = 0, 0
+			return nil
+		}
+		r.instLowPeak = max(r.instLowPeak, n)
+		r.instLowFrames++
+		if r.instLowFrames < instanceTrimFrames {
+			return nil
+		}
+		n = r.instLowPeak
+	}
+	r.instLowFrames, r.instLowPeak = 0, 0
+	capacity := uint32(64)
+	for capacity < n {
+		capacity *= 2
+	}
+	buf, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "instances", Size: uint64(capacity) * instanceStride, Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemInstance})
+	if err != nil {
+		if trim {
+			return nil // The existing allocation still fits the frame.
+		}
+		return fmt.Errorf("render: instance buffer: %w", err)
+	}
+	if r.instBuf != 0 {
+		r.Defer(r.instBuf.Resource())
+	}
+	r.instBuf, r.instCap = buf, capacity
+	if trim {
+		r.instData = nil
+	}
+	return nil
+}
+
+// prepareInstances sorts the packet's instances by mesh and material,
+// packs them into the instance buffer with their room probe, and builds
+// the draw batches. Only buffer resizes allocate on the packing path.
+func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
+	r.stats.PoseSamples = len(p.Palettes)
+	if err := r.uploadJoints(p.Palettes); err != nil {
+		return err
+	}
+	r.order = r.order[:0]
+	r.instLOD = slices.Grow(r.instLOD[:0], len(p.Instances))[:len(p.Instances)]
+	r.mirror = slices.Grow(r.mirror[:0], len(p.Instances))[:len(p.Instances)]
+	r.spheres = slices.Grow(r.spheres[:0], len(p.Instances))[:len(p.Instances)]
+	r.lod.reset(p, r.views)
+	for i := range p.Instances {
+		if m, ok := r.meshes.Get(meshHandle(p.Instances[i].Mesh)); ok && int(p.Instances[i].Submesh) < len(m.submeshes) {
+			radius := m.radius
+			if m.joints != 0 {
+				if material, found := r.material(p.Instances[i].Material); found && material.lit.Shader != LitShader {
+					return fmt.Errorf("render: skinning requires the built-in PBR shader")
+				}
+				idx := p.Instances[i].Palette
+				if idx == 0 || uint64(idx) > uint64(len(p.Palettes)) || p.Palettes[idx-1].Count < m.joints {
+					return fmt.Errorf("render: missing or short palette %d", idx)
+				}
+				if idx > gfx.MaxPalettes {
+					continue
+				}
+				// A convex blend stays inside a sphere enclosing every
+				// transformed bind sphere. Include moving extremities when
+				// deciding which cascades can skip this caster.
+				for j := range m.joints {
+					joint := p.Palettes[idx-1].Matrices[j]
+					delta := joint.Mul4x1(m.center.Vec4(1)).Vec3().Sub(m.center)
+					radius = max(radius, delta.Len()+m.radius*maxScale(joint))
+				}
+			}
+			t := p.Instances[i].Transform
+			// A fully collapsed rigid model sends every vertex to one point.
+			// Leave custom vertex programs and even flat (one zero axis)
+			// transforms alone. Picking still uses the original packet index.
+			if m.joints == 0 && t[0] == 0 && [12]float32(t[:12]) == ([12]float32{}) {
+				if mat, ok := r.material(p.Instances[i].Material); ok && mat.lit.Shader == LitShader {
+					continue
+				}
+			}
+			r.order = append(r.order, int32(i))
+			r.instLOD[i] = r.lod.level(m, t)
+			r.mirror[i] = t.Mat3().Det() < 0
+			r.spheres[i] = t.Mul4x1(m.center.Vec4(1)).Vec3().Vec4(radius * maxScale(t))
+		}
+	}
+	inst := p.Instances
+	lod, mirror := r.instLOD, r.mirror
+	slices.SortFunc(r.order, func(a, b int32) int {
+		if c := cmp.Compare(inst[a].Mesh, inst[b].Mesh); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(inst[a].Submesh, inst[b].Submesh); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(lod[a], lod[b]); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(inst[a].Material, inst[b].Material); c != 0 {
+			return c
+		}
+		if mirror[a] != mirror[b] {
+			if mirror[b] {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a, b)
+	})
+	r.batches = r.batches[:0]
+	// Allow for power-of-two buffer growth and int-sized byte slices on wasm.
+	limit := min(math.MaxInt/instanceStride/2, 1<<30)
+	if len(r.order) > limit || len(p.Views) > 0 && len(p.Billboards) > (limit-len(r.order))/len(p.Views) {
+		return fmt.Errorf("render: instance buffer too large")
+	}
+	n := uint32(len(r.order) + len(p.Views)*len(p.Billboards))
+	if err := r.resizeInstances(n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return nil
+	}
+	need := int(n) * instanceStride
+	if cap(r.instData) < need {
+		r.instData = make([]byte, need, int(r.instCap)*instanceStride)
+	}
+	r.instData = r.instData[:need]
+	for j, i := range r.order {
+		in := &inst[i]
+		o := r.instData[j*instanceStride:]
+		putFloats(o, in.Transform[:])
+		putFloats(o[64:], in.Color[:])
+		binary.LittleEndian.PutUint32(o[80:], probeFor(p, in.Transform.Col(3).Vec3()))
+		putU32(o[88:], uint32(i)+1)
+		if in.Palette != 0 {
+			putU32(o[84:], (in.Palette-1)*gfx.MaxPaletteJoints)
+		}
+		l, mir := r.instLOD[i], r.mirror[i]
+		if k := len(r.batches) - 1; k >= 0 && r.batches[k].mesh == in.Mesh && r.batches[k].submesh == in.Submesh &&
+			r.batches[k].lod == l && r.batches[k].material == in.Material && r.batches[k].mirrored == mir {
+			r.batches[k].count++
+		} else {
+			r.batches = append(r.batches, batch{mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: l,
+				mirrored: mir, first: uint32(j), count: 1, job: -1})
+		}
+	}
+	r.packQuads(p)
+	return r.dev.WriteBuffer(r.instBuf, 0, r.instData)
+}
+
+// probeFor returns 1 + the index of the first placed probe whose box holds
+// pos, or 0 for the environment.
+func probeFor(p *gfx.FramePacket, pos mgl32.Vec3) uint32 {
+	for i := range min(len(p.Probes), MaxProbes) {
+		b := &p.Probes[i]
+		if pos[0] >= b.BoxMin[0] && pos[1] >= b.BoxMin[1] && pos[2] >= b.BoxMin[2] &&
+			pos[0] <= b.BoxMax[0] && pos[1] <= b.BoxMax[1] && pos[2] <= b.BoxMax[2] {
+			return uint32(i + 1)
+		}
+	}
+	return 0
+}
+
+// acquireSurface returns the window's swapchain image for this frame,
+// acquiring it on first use.
+func (r *Renderer) acquireSurface() (gfx.SurfaceTexture, bool, error) {
+	fs := &r.frameSurf
+	if !fs.acquired {
+		if r.surf == nil {
+			return gfx.SurfaceTexture{}, false, fmt.Errorf("%w: a surface view needs a device with a window surface", gfx.ErrUnsupported)
+		}
+		tex, ok, err := r.surf.AcquireSurface()
+		if err != nil {
+			return gfx.SurfaceTexture{}, false, fmt.Errorf("render: acquire surface: %w", err)
+		}
+		fs.acquired, fs.ok, fs.tex = true, ok, tex
+	}
+	return fs.tex, fs.ok, nil
+}
+
+// encodeView writes view i's frame uniform and records every pass. A
+// surface view with no swapchain image this frame is skipped, and so is a
+// view of zero width or height (a collapsed dock panel): its targets are
+// freed, so ReadView reports it as not rendered instead of returning an
+// older picture.
+func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
+	v := &p.Views[i]
+	var t *viewTargets
+	var err error
+	if v.Target == gfx.TargetSurface || v.Target == gfx.TargetPanel && v.Width > 0 && v.Height > 0 {
+		st, ok, err := r.acquireSurface()
+		if err != nil {
+			return err
+		}
+		if !ok {
+			r.stats.SkippedViews++
+			return nil
+		}
+		// A resize can race acquisition. Never stretch the old view or
+		// submit a viewport outside the acquired image.
+		if v.Target == gfx.TargetPanel && (v.X >= st.Width || v.Y >= st.Height ||
+			v.Width > st.Width-v.X || v.Height > st.Height-v.Y) {
+			// The overlay preserves the surface. Do not expose stale or
+			// undefined pixels behind it while waiting for the next layout.
+			r.cmds.BeginPass(gfx.RenderPassDesc{Label: "panel.clear", Color: gfx.ColorAttachment{Target: st.Texture, Load: gfx.LoadClear}})
+			r.cmds.EndPass()
+			r.stats.SkippedViews++
+			return nil
+		}
+		if t, err = r.surfaceTargets(i, st, v); err != nil {
+			return err
+		}
+		r.stats.SurfaceFrames++
+	} else if v.Width == 0 || v.Height == 0 {
+		if t := r.slot(i); t.out != 0 {
+			r.freeTargets(t, true)
+		}
+		r.stats.SkippedViews++
+		return nil
+	} else if t, err = r.viewTargets(i, v.Width, v.Height); err != nil {
+		return err
+	}
+	r.cur = t
+	r.stats.SceneSamples = 1
+	if t.msColor != 0 {
+		r.stats.SceneSamples = 4
+	}
+	r.stats.InternalWidth, r.stats.InternalHeight = t.w, t.h
+	r.stats.OutputWidth, r.stats.OutputHeight = t.nativeW, t.nativeH
+	r.fillViewFrame(p, v, t)
+	if err := r.dev.WriteBuffer(t.uniform, 0, r.frameData[:]); err != nil {
+		return err
+	}
+	if r.builtins {
+		if err := t.lb.upload(r.dev); err != nil {
+			return err
+		}
+	}
+
+	color, format := t.out, t.outFormat
+	if r.builtins {
+		color, format = t.hdr, hdrFormat
+	}
+	r.ctx = gfx.PassContext{Samples: 1,
+		Packet: p, View: v, ViewIndex: i, Cmds: &r.cmds, Pipelines: r.cache,
+		FrameGroup: t.frameGroup, ColorFormat: format, Depth: gfx.ReverseZDepth(true),
+		Width: t.w, Height: t.h, Color: color, DepthTarget: t.depth,
+		ColorLoad: gfx.LoadClear, DepthLoad: gfx.LoadClear, ClearColor: v.Clear,
+	}
+	ctx := &r.ctx
+	post := false
+	for k := range r.passes.entries {
+		e := &r.passes.entries[k]
+		// The single-sample prepass feeds SSAO and the depth pyramid.
+		// Opaque geometry writes fresh per-sample depth for sky and particles.
+		if e.order == gfx.PassOpaque && ctx.Samples == 1 && t.msColor != 0 {
+			ctx.Color, ctx.DepthTarget, ctx.DepthLoad, ctx.Samples = t.msColor, t.msDepth, gfx.LoadClear, 4
+		}
+		if r.builtins && !post && e.order >= gfx.PassPost {
+			if ctx.Samples > 1 {
+				// Resolve only the final HDR pass. Earlier passes load and
+				// store the multisample attachment without losing coverage.
+				for j := len(r.cmds.Passes) - 1; j >= 0; j-- {
+					pass := &r.cmds.Passes[j]
+					if pass.Color.Target == t.msColor {
+						pass.Color.Resolve = t.hdr
+						break
+					}
+				}
+				ctx.DepthTarget, ctx.Samples = t.depth, 1
+			}
+			post = true
+			ctx.Width, ctx.Height = t.nativeW, t.nativeH
+			ctx.Color, ctx.ColorFormat, ctx.ColorLoad = t.out, t.outFormat, gfx.LoadClear
+		}
+		if e.own {
+			if err := e.pass.Encode(ctx); err != nil {
+				return fmt.Errorf("render: pass %q, view %d: %w", e.pass.Name(), i, err)
+			}
+			continue
+		}
+		r.cmds.BeginPass(r.viewPass(ctx))
+		err := e.pass.Encode(ctx)
+		r.cmds.EndPass()
+		ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
+		if err != nil {
+			return fmt.Errorf("render: pass %q, view %d: %w", e.pass.Name(), i, err)
+		}
+	}
+	if ctx.ColorLoad == gfx.LoadClear && (!r.builtins || post) {
+		// No pass drew the output: still clear it (colour alone: it may be
+		// the swapchain image, of another size than the depth target).
+		r.cmds.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: ctx.Color, Clear: ctx.ClearColor}})
+		r.cmds.EndPass()
+	}
+	if t.swap != 0 {
+		return r.encodeBlit(t)
+	}
+	return nil
+}
+
+// viewPass is a render pass on the context's colour and depth targets.
+func (r *Renderer) viewPass(ctx *gfx.PassContext) gfx.RenderPassDesc {
+	return gfx.RenderPassDesc{
+		Color:    gfx.ColorAttachment{Target: ctx.Color, Load: ctx.ColorLoad, Clear: ctx.ClearColor},
+		HasDepth: true,
+		Depth:    gfx.DepthAttachment{Target: ctx.DepthTarget, Load: ctx.DepthLoad, Clear: gfx.DepthClearReverseZ},
+		Width:    ctx.Width, Height: ctx.Height, // the view's part of its bucket-sized targets
+	}
+}
+
+// ReadView implements [gfx.Renderer].
+func (r *Renderer) ReadView(i int, dst []byte) error {
+	if i < 0 || i >= len(r.views) || r.views[i].out == 0 {
+		return fmt.Errorf("render: view %d has not been rendered", i)
+	}
+	if r.views[i].surface {
+		return fmt.Errorf("%w: view %d draws to the window surface and cannot be read back", gfx.ErrUnsupported, i)
+	}
+	t := &r.views[i]
+	return gfx.ReadPixelsRegion(r.dev, t.out, t.outFormat, t.nativeW, t.nativeH, dst) // the view's part of its bucket-sized output
+}
+
+// TargetSize returns the size view i's render targets are allocated at:
+// the view's size rounded up to a size bucket, or larger while a shrink
+// is debounced (see targets.go). It is 0 by 0 for a view not drawn.
+func (r *Renderer) TargetSize(i int) (w, h uint32) {
+	if i < 0 || i >= len(r.views) {
+		return 0, 0
+	}
+	return r.views[i].bw, r.views[i].bh
+}
+
+// Stats implements [gfx.Renderer].
+func (r *Renderer) Stats() gfx.RenderStats {
+	s := r.stats
+	s.Passes = len(r.passes.entries)
+	s.FramesInFlight = r.cfg.FramesInFlight
+	s.DeferredPending = r.deletion.pending()
+	s.DeferredFreed = r.deletion.freed
+	s.DeferredBytes = r.deletion.bytes
+	s.Pipelines = r.cache.Stats()
+	s.Device = r.dev.Stats()
+	s.Memory.Live = s.Device.Memory
+	s.Memory.Total = s.Memory.Live.Total()
+	s.Memory.Budget = r.textureBudget(s.Device)
+	s.PendingBVHs, s.MeshBVHs = r.rt.bvh.stats()
+	return s
+}
+
+// Close implements [gfx.Renderer]. It waits for the GPU, then frees
+// everything the renderer created, deferred objects included.
+func (r *Renderer) Close() error {
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	var errs []error
+	if r.last != 0 {
+		errs = append(errs, r.dev.Wait(r.last))
+	}
+	errs = append(errs, r.cache.close(), r.rt.bvh.close())
+	var handles []core.Handle[mesh]
+	for h, m := range r.meshes.All() {
+		r.Defer(m.vbuf.Resource())
+		r.Defer(m.ibuf.Resource())
+		handles = append(handles, h)
+	}
+	for _, h := range handles {
+		r.meshes.Remove(h)
+	}
+	var mats []core.Handle[material]
+	for h, m := range r.materials.All() {
+		m.free(r)
+		mats = append(mats, h)
+	}
+	for _, h := range mats {
+		r.materials.Remove(h)
+	}
+	r.defMat.free(r)
+	for id := range r.textures {
+		r.Defer(id.Resource())
+	}
+	clear(r.textures)
+	for i := range r.views {
+		r.freeTargets(&r.views[i], false)
+	}
+	r.Defer(r.hud.texture.Resource())
+	r.shared.free(r)
+	r.rt.free(r)
+	r.gi.free(r)
+	r.cull.free(r)
+	if r.casters.buf != 0 {
+		r.Defer(r.casters.buf.Resource())
+		r.casters = casterStream{}
+	}
+	if r.instBuf != 0 {
+		r.Defer(r.instBuf.Resource())
+		r.instBuf, r.instCap = 0, 0
+		r.instLowFrames, r.instLowPeak = 0, 0
+	}
+	r.lay.release(r)
+	r.deletion.flush(r.release, func(res gfx.Resource, err error) {
+		errs = append(errs, fmt.Errorf("render: release %s: %w", res, err))
+	})
+	return errors.Join(errs...)
+}
+
+func putFloats(dst []byte, f []float32) {
+	for i, v := range f {
+		binary.LittleEndian.PutUint32(dst[i*4:], math.Float32bits(v))
+	}
+}
+
+func floatBytes(f []float32) []byte {
+	b := make([]byte, len(f)*4)
+	putFloats(b, f)
+	return b
+}
+
+func uint32Bytes(u []uint32) []byte {
+	b := make([]byte, len(u)*4)
+	for i, v := range u {
+		binary.LittleEndian.PutUint32(b[i*4:], v)
+	}
+	return b
+}
+
+// The tighter limit wins when a user cap and a device report coexist.
+func (r *Renderer) textureBudget(s gfx.DeviceStats) uint64 {
+	limit := r.cfg.VRAMBudget
+	if s.HeapBudget != 0 && (limit == 0 || s.HeapBudget < limit) {
+		return s.HeapBudget
+	}
+	return limit
+}

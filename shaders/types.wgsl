@@ -1,0 +1,143 @@
+// GPU-facing structs shared by the renderer's shaders. tools/gpugen reads
+// this file (and the binding files) and generates the matching Go structs
+// in gpu_gen.go; edit here, then run go generate in plugins/render.
+
+// A point or spot light. Its colour already includes the intensity.
+struct Light {
+    position_range: vec4<f32>, // xyz position, w range in metres
+    direction_type: vec4<f32>, // xyz spot direction, w 0 point / 1 spot
+    color_shadow: vec4<f32>,   // rgb colour, w shadow slot (-1: none)
+    cone: vec4<f32>,           // x cos(outer), y 1/(cos(inner)-cos(outer))
+};
+
+// A room probe placed for this frame. Layer is its cube in the
+// environment arrays (0 is the sky).
+struct Probe {
+    center_intensity: vec4<f32>, // xyz capture point, w intensity
+    box_min_layer: vec4<f32>,    // xyz box minimum, w cube layer
+    box_max: vec4<f32>,
+};
+
+// Per-camera data: bind group 0 of every pass.
+struct Frame {
+    view_proj: mat4x4<f32>,
+    view: mat4x4<f32>,
+    proj: mat4x4<f32>,
+    inv_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,      // xyz position, w 1 for a probe capture face
+    sun_dir: vec4<f32>,         // xyz direction light travels, w 1 if shadowed
+    sun_color: vec4<f32>,       // rgb colour
+    cascade_splits: vec4<f32>,  // view distance where each cascade ends
+    cascade_texel: vec4<f32>,   // world size of one shadow texel, per cascade
+    counts: vec4<u32>,          // lights, cascades, probes, first light-shadow layer
+    cluster: vec4<f32>,         // light cluster grid: tiles x, tiles y, depth slices
+    cluster_z: vec4<f32>,       // a view distance d is in slice log(d) * x + y, z enables game normal filtering
+    env: vec4<f32>,             // intensity, exposure, specular mip count - 1, AO map drawn
+    viewport: vec4<f32>,        // width, height, 1/width, 1/height
+    target_size: vec4<f32>,     // the view's render targets (size buckets, at least the viewport): width, height, 1/width, 1/height
+    shadow: vec4<f32>,          // 1/shadow size, depth bias, normal bias, spot bias
+    post: vec4<f32>,            // x bloom strength (0: off), y 1/bloom levels, zw the drawn size of the first bloom level
+    output_size: vec4<f32>,     // native width, height and reciprocals
+    hud: vec4<f32>,             // origin in pixels, inverse size (zero when hidden)
+    hud_opacity: f32,           // scales both colour and coverage after tone mapping
+    soft: vec4<f32>,            // x sun penumbra per metre (0: hard), y contact shadow length (0: off), z AO on, w ray tracing on
+    cascade_depth: vec4<f32>,   // metres per shadow-depth unit, per cascade
+    gi_min: vec4<f32>,          // irradiance volume: xyz box min, w 1 when there is one
+    gi_max: vec4<f32>,          // xyz box max
+    gi_res: vec4<u32>,          // probes along x, y, z
+    cascades: array<mat4x4<f32>, 4>,
+    // Shadow slots of point and spot lights: a spot takes one, a point
+    // light six (cube faces +X, -X, +Y, -Y, +Z, -Z).
+    slots: array<mat4x4<f32>, 12>,
+    slot_params: array<vec4<f32>, 12>, // x a, y b (distance = b / (depth + a)), z uv per unit of x/d, w light radius
+    probes: array<Probe, 8>,
+};
+
+// A material's parameters: bind group 2.
+struct Material {
+    base_color: vec4<f32>,
+    emissive: vec4<f32>,       // rgb, w unused
+    params: vec4<f32>,         // metallic, roughness, normal scale, occlusion strength
+    alpha: vec4<f32>,          // x alpha cutoff, y XY normal (1 in game presets, 2 in all views)
+};
+
+// A BVH node of the ray-traced scene: a box, and either two children
+// (count 0: left_or_first and left_or_first + 1) or a leaf of count
+// triangles (or instances) from left_or_first.
+struct BvhNode {
+    bmin: vec3<f32>,
+    left_or_first: u32,
+    bmax: vec3<f32>,
+    count: u32,
+};
+
+// An instance of the ray-traced scene: world to object (rows of a 3x4
+// matrix), where its mesh's BVH starts, and its colour for reflections.
+struct RtInstance {
+    inv0: vec4<f32>,
+    inv1: vec4<f32>,
+    inv2: vec4<f32>,
+    offsets: vec4<u32>, // x first node, y first triangle
+    albedo: vec4<f32>,
+};
+
+// A meshlet of the cluster-culling pass, in its mesh's object space.
+struct CullMeshlet {
+    sphere: vec4<f32>,      // centre, radius
+    cone: vec4<f32>,        // axis, cutoff (1: never culled)
+    apex: vec4<f32>,        // xyz apex
+    range: vec4<u32>,       // x first index (in its level), y index count
+};
+
+// One instance's cluster culling: its transform, its level's meshlets and
+// indices, and where its visible triangles go.
+struct CullJob {
+    transform: mat4x4<f32>,
+    meshlets: vec4<u32>,    // x first meshlet, y count, z first output index, w the level's first index
+    scale: vec4<f32>,       // x the transform's largest axis scale
+    visible: vec4<u32>,     // x the job's first word of occ_visible
+};
+
+// A view's depth pyramid (HZB) for occlusion culling: level 0 is half the
+// view's size, each next half the last (rounded up) down to 1x1; a texel
+// holds the farthest depth (the least, reverse Z) of the pixels it covers.
+struct HzbInfo {
+    levels: array<vec4<u32>, 16>, // x first texel in occ_hzb, y width, z height
+    params: vec4<u32>,            // x level count, y 1 when occ_visible holds last frame's, z 1 when occlusion culling is on
+    size: vec4<f32>,              // xy the view's size in pixels
+};
+
+// One step of the depth pyramid build: bind group 1 of cs_hzb.
+struct HzbStep {
+    src: vec4<u32>,         // x first texel, y width, z height, w 1 when the source is the depth texture
+    dst: vec4<u32>,         // x first texel, y width, z height
+};
+
+// One step of the bloom chain: bind group 1 of the bloom passes. A
+// level's texture is allocated for the view's size bucket and drawn in
+// its top-left part, so positions are in source texels, kept inside the
+// part drawn.
+struct BloomPass {
+    texel: vec4<f32>,          // xy 1/source texture size, zw source texels per output pixel
+    bounds: vec4<f32>,         // the drawn part of the source, inset half a texel: xy min, zw max
+};
+
+// One shadow-map layer: bind group 1 of the shadow pass.
+struct ShadowPass {
+    view_proj: mat4x4<f32>,
+};
+
+// Environment capture and filtering: bind group 0 of the env passes.
+struct EnvPass {
+    sky_zenith: vec4<f32>,
+    sky_horizon: vec4<f32>,
+    sky_ground: vec4<f32>,
+    params: vec4<f32>,         // x source size, y samples, z first layer
+    roughness: array<vec4<f32>, 16>, // x: roughness of each mip
+};
+
+// Position of the first pixel copied to the surface.
+struct BlitPass {
+    origin: vec4<f32>,
+};

@@ -1,0 +1,29 @@
+// Shadow-map casters (god3.shadow): depth only, from one light's view.
+// Feature key: ALPHA_MASK.
+#include "frame.wgsl"
+#include "shadow_pass.wgsl"
+#include "material.wgsl"
+#include "mesh.wgsl"
+
+struct ShadowOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(in: VSIn) -> ShadowOut {
+    var out: ShadowOut;
+    out.clip = shadow.view_proj * world_position(in);
+    out.uv = in.uv;
+    out.color = in.color;
+    return out;
+}
+
+@fragment
+fn fs_mask(in: ShadowOut) {
+    let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, in.uv).a;
+    if (a < material.alpha.x) {
+        discard;
+    }
+}

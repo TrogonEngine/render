@@ -1,0 +1,418 @@
+package render
+
+import (
+	"cmp"
+	"math"
+	"slices"
+
+	"github.com/go-gl/mathgl/mgl32"
+
+	"github.com/trogonengine/core/contracts/gfx"
+)
+
+// Shadow tuning. Biases are applied on the receiver side (pbr.wgsl): the
+// depth bias in shadow-map depth units, the normal offset in shadow-map
+// texels along the surface normal.
+const (
+	sunDepthBias    = 0.0015
+	spotDepthBias   = 0.00002
+	normalOffset    = 1.5
+	cascadeLambda   = 0.75 // practical split: log vs uniform
+	shadowBackoff   = 60   // metres of casters behind a cascade, towards the sun
+	defaultShadowTo = 40   // ShadowDistance 0
+	hysteresis      = 1.2  // score bonus of a light shaded last frame
+	spotNear        = 0.05
+	contactLength   = 0.25 // metres a contact shadow ray marches towards the sun
+)
+
+// lightSelection is the scratch of light selection, reused every frame.
+type lightSelection struct {
+	order  []int32
+	scores []float32
+}
+
+// effectiveRange returns a light's range: Range, or where its intensity
+// falls to 1% of a unit light.
+func effectiveRange(l *gfx.Light) float32 {
+	if l.Range > 0 {
+		return l.Range
+	}
+	m := max(l.Color[0], l.Color[1], l.Color[2])
+	return float32(math.Sqrt(float64(max(l.Intensity*m, 0) * 100)))
+}
+
+// selectLights orders the packet's lights for a viewer at eye, the
+// brightest there first, with a bonus for those picked last frame (picked
+// holds the frame each was last picked; frame is now), ties broken by
+// index; lights with no light are left out. The caller takes the first
+// MaxLights that reach its view.
+func (r *Renderer) selectLights(lights []gfx.Light, eye mgl32.Vec3, picked []uint64, frame uint64) []int32 {
+	s := &r.lightSel
+	s.order = s.order[:0]
+	if cap(s.scores) < len(lights) {
+		s.scores = make([]float32, len(lights))
+	}
+	s.scores = s.scores[:len(lights)]
+	for i := range lights {
+		l := &lights[i]
+		m := max(l.Color[0], l.Color[1], l.Color[2]) * l.Intensity
+		if m <= 0 {
+			continue
+		}
+		d := l.Position.Sub(eye).Len()
+		score := m / (1 + d*d)
+		if picked != nil && frame > 0 && picked[i] == frame-1 {
+			score *= hysteresis
+		}
+		s.scores[i] = score
+		s.order = append(s.order, int32(i))
+	}
+	slices.SortFunc(s.order, func(a, b int32) int {
+		if c := cmp.Compare(s.scores[b], s.scores[a]); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+	return s.order
+}
+
+// fillViewFrame fills the frame uniform of a view (r.frameData) and the
+// view's shadow casters.
+func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
+	f := &r.frame
+	*f = gpuFrame{}
+	r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
+	f.OutputSize = mgl32.Vec4{float32(t.nativeW), float32(t.nativeH), 1 / float32(t.nativeW), 1 / float32(t.nativeH)}
+	t.cascades, t.slots = 0, 0
+	// The AO pass draws ambient occlusion and the sun's contact shadows.
+	contact := f.Soft[1] > 0
+	t.aoOn = r.builtins && (!r.low() && !p.Environment.NoAO || contact)
+	if t.aoOn {
+		f.Env[3] = 1
+	}
+	if !r.low() && !p.Environment.NoAO {
+		f.Soft[2] = 1
+	}
+	if !r.builtins {
+		f.Encode(r.frameData[:])
+		return
+	}
+	// Ray tracing replaces SSAO, contact shadows and sun shadow maps: its
+	// resolve writes the AO map.
+	t.rtOn = r.rt.on
+	if t.rtOn {
+		f.Soft[1], f.Soft[3], f.Env[3] = 0, 1, 1
+		t.aoOn = true
+	}
+	if t.surface && r.hud.scale > 0 {
+		f.Hud = r.hud.rect(t.nativeW, t.nativeH)
+		f.HudOpacity = r.hud.opacity
+	}
+	r.fillIrradiance(p, f)
+	t.bloomOn = !p.Environment.NoBloom && t.bloomN > 0
+	if t.bloomOn {
+		s := p.Environment.Bloom
+		if s == 0 {
+			s = gfx.DefaultBloom
+		}
+		f.Post = mgl32.Vec4{min(max(s, 0), 1), 1 / float32(t.bloomN), float32(t.bloomUsed[0][0]), float32(t.bloomUsed[0][1])}
+	}
+	if r.sunShadows(p) && !t.rtOn {
+		r.fitCascades(p, v, t)
+	}
+	f.Counts[3] = uint32(r.cascades())
+
+	// Lights, with hysteresis per view.
+	t.frames++
+	if len(t.picked) < len(p.Lights) {
+		t.picked = append(t.picked, make([]uint64, len(p.Lights)-len(t.picked))...)
+	}
+	// The brightest lights that reach the view, up to MaxLights.
+	order := r.selectLights(p.Lights, f.CameraPos.Vec3(), t.picked, t.frames)
+	near := projNear(v.Proj)
+	lb := &t.lb
+	lb.reset()
+	n := 0
+	for _, i := range order {
+		l := &p.Lights[i]
+		span := lightSpan(l, v.View, v.Proj, near)
+		if span.empty() {
+			continue
+		}
+		if n == MaxLights {
+			r.stats.Lights.Overflow++
+			continue
+		}
+		n++
+		t.picked[i] = t.frames
+		slot := float32(-1)
+		if l.Shadows {
+			if need := slotsOf(l); t.slots+need <= r.shadowSlots() {
+				slot = float32(t.slots)
+				r.lightSlots(l, t)
+				r.stats.Lights.Shadowed++
+			} else {
+				r.stats.Lights.ShadowOverflow++
+			}
+		}
+		lb.add(l, slot, span)
+	}
+	r.stats.Lights.Lights += n
+	r.stats.Lights.ClusterOverflow += lb.fill()
+	f.Cluster, f.ClusterZ = clusterGrid()
+	// Game presets filter specular highlights. Preserve raw material
+	// roughness in the packet renderer for reference and asset previews.
+	if r.stats.Preset != "" {
+		f.ClusterZ[2] = 1
+	}
+	f.Counts[0] = uint32(n)
+	r.fillProbes(p)
+	f.Encode(r.frameData[:])
+}
+
+// fillCamera fills the camera, sun, environment and viewport of r.frame,
+// for a w by h view drawn in targets of tw by th.
+func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, tw, th uint32) {
+	f := &r.frame
+	f.View, f.Proj = view, proj
+	f.ViewProj = proj.Mul4(view)
+	f.InvProj = proj.Inv()
+	f.InvViewProj = f.ViewProj.Inv()
+	f.CameraPos = view.Inv().Col(3)
+	f.CameraPos[3] = 0
+	dir := p.Sun.Direction
+	if dir.Len() > 0 {
+		dir = dir.Normalize()
+	}
+	f.SunDir = dir.Vec4(0)
+	f.SunColor = p.Sun.Color.Vec4(p.Sun.Ambient)
+	f.Env = mgl32.Vec4{orOne(p.Environment.Intensity), orOne(p.Environment.Exposure), float32(r.envMips() - 1), 0}
+	f.Viewport = mgl32.Vec4{float32(w), float32(h), 1 / float32(w), 1 / float32(h)}
+	f.TargetSize = mgl32.Vec4{float32(tw), float32(th), 1 / float32(tw), 1 / float32(th)}
+	angle := p.Sun.Angle
+	if angle == 0 {
+		angle = gfx.DefaultSunAngle
+	}
+	f.Soft[0] = 2 * float32(math.Tan(float64(max(angle, 0))/2))
+	if !r.low() && !p.Environment.NoContactShadows && r.sunShadows(p) {
+		f.Soft[1] = contactLength
+	}
+	size := float32(r.cfg.ShadowSize)
+	f.Shadow = mgl32.Vec4{1 / size, sunDepthBias, normalOffset, spotDepthBias}
+}
+
+// fillProbes writes the packet's room probes into r.frame. A probe not
+// captured yet points at the sky with a box so large that the projection
+// changes nothing.
+func (r *Renderer) fillProbes(p *gfx.FramePacket) {
+	f := &r.frame
+	n := min(len(p.Probes), MaxProbes)
+	for i := range n {
+		pl := &p.Probes[i]
+		g := &f.Probes[i]
+		g.CenterIntensity = pl.Position.Vec4(orOne(pl.Intensity))
+		g.BoxMinLayer = pl.BoxMin.Vec4(0)
+		g.BoxMax = pl.BoxMax.Vec4(0)
+		if pr, ok := r.probes.Get(probeHandle(pl.Probe)); ok && pr.captured {
+			g.BoxMinLayer[3] = float32(pr.slot)
+		} else {
+			big := mgl32.Vec3{1e6, 1e6, 1e6}
+			g.BoxMinLayer = pl.Position.Sub(big).Vec4(0)
+			g.BoxMax = pl.Position.Add(big).Vec4(0)
+			g.CenterIntensity[3] = 1
+		}
+	}
+	f.Counts[2] = uint32(n)
+}
+
+func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
+	g.PositionRange = l.Position.Vec4(effectiveRange(l))
+	dir := l.Direction
+	if dir.Len() > 0 {
+		dir = dir.Normalize()
+	} else {
+		dir = mgl32.Vec3{0, -1, 0}
+	}
+	typ := float32(0)
+	if l.Type == gfx.LightSpot {
+		typ = 1
+	}
+	g.DirectionType = dir.Vec4(typ)
+	g.ColorShadow = l.Color.Mul(l.Intensity).Vec4(slot)
+	inner, outer := spotCone(l)
+	co, ci := float32(math.Cos(float64(outer))), float32(math.Cos(float64(inner)))
+	g.Cone = mgl32.Vec4{co, 1 / max(ci-co, 1e-4), 0, 0}
+}
+
+// spotCone returns a spot light's cone, defaults applied: an outer
+// half-angle of 45° and an inner one of 80% of it.
+func spotCone(l *gfx.Light) (inner, outer float32) {
+	outer = l.Outer
+	if outer <= 0 {
+		outer = math.Pi / 4
+	}
+	outer = min(outer, mgl32.DegToRad(85))
+	inner = l.Inner
+	if inner <= 0 || inner >= outer {
+		inner = outer * 0.8
+	}
+	return inner, outer
+}
+
+// perspectiveShadow returns a reverse-Z perspective shadow projection
+// from a light along dir with a field of view of fov, with a finite far
+// plane at the light's range: the matrix, the depth terms a and b
+// (distance = b / (depth + a)) and the focal length.
+func perspectiveShadow(l *gfx.Light, dir mgl32.Vec3, fov float32) (vp mgl32.Mat4, a, b, fl float32) {
+	view := mgl32.LookAtV(l.Position, l.Position.Add(dir), upFor(dir))
+	fl = float32(1 / math.Tan(float64(fov)/2))
+	n, fa := float32(spotNear), max(effectiveRange(l), spotNear*2)
+	a, b = n/(fa-n), n*fa/(fa-n)
+	proj := mgl32.Mat4{
+		fl, 0, 0, 0,
+		0, fl, 0, 0,
+		0, 0, a, -1,
+		0, 0, b, 0,
+	}
+	return proj.Mul4(view), a, b, fl
+}
+
+// slotsOf returns how many shadow slots a light's shadows take.
+func slotsOf(l *gfx.Light) int {
+	if l.Type == gfx.LightSpot {
+		return 1
+	}
+	return 6
+}
+
+// cubeDirs returns the faces of a point light's shadow, in the order the
+// shader's cube_face picks them.
+func cubeDirs() [6]mgl32.Vec3 {
+	return [6]mgl32.Vec3{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
+}
+
+// lightSlots fills the next shadow slots of the view with a light's
+// shadow projections: one for a spot, six cube faces for a point light.
+func (r *Renderer) lightSlots(l *gfx.Light, t *viewTargets) {
+	f := &r.frame
+	radius := l.Radius
+	if radius == 0 {
+		radius = gfx.DefaultLightRadius
+	}
+	add := func(dir mgl32.Vec3, fov float32) {
+		vp, a, b, fl := perspectiveShadow(l, dir, fov)
+		t.shadowVP[r.cascades()+t.slots] = vp
+		f.Slots[t.slots] = vp
+		f.SlotParams[t.slots] = mgl32.Vec4{a, b, fl / 2, max(radius, 0)}
+		t.slots++
+	}
+	if l.Type == gfx.LightSpot {
+		_, outer := spotCone(l)
+		dir := l.Direction
+		if dir.Len() == 0 {
+			dir = mgl32.Vec3{0, -1, 0}
+		}
+		add(dir.Normalize(), min(2*outer+mgl32.DegToRad(4), mgl32.DegToRad(170)))
+		return
+	}
+	// A little over 90 degrees, so the filter near a face's edge still
+	// reads that face.
+	for _, d := range cubeDirs() {
+		add(d, mgl32.DegToRad(96))
+	}
+}
+
+// upFor returns an up vector not parallel to dir.
+func upFor(dir mgl32.Vec3) mgl32.Vec3 {
+	if math.Abs(float64(dir[1])) > 0.99 {
+		return mgl32.Vec3{0, 0, 1}
+	}
+	return mgl32.Vec3{0, 1, 0}
+}
+
+func (r *Renderer) sunShadows(p *gfx.FramePacket) bool {
+	return r.builtins && p.Sun.Shadows && p.Sun.Direction.Len() > 0
+}
+
+// fitCascades splits the view's shadow distance into the sun's cascades
+// (practical split), fits each slice in a sphere, and snaps its shadow
+// projection to whole texels so shadows do not shimmer as the camera
+// moves.
+func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
+	f := &r.frame
+	n := r.cascades()
+	pr := v.Proj
+	near := float32(0.1)
+	if pr[11] == -1 && pr[10] == 0 && pr[14] > 0 { // PerspectiveReverseZ
+		near = pr[14]
+	}
+	far := p.Sun.ShadowDistance
+	if far <= 0 {
+		far = defaultShadowTo
+	}
+	far = max(far, near*2)
+	tanX, tanY := 1/pr[0], 1/pr[5]
+	invView := v.View.Inv()
+	dir := p.Sun.Direction.Normalize()
+	size := float32(r.cfg.ShadowSize)
+	prev := near
+	for c := range n {
+		x := float32(c+1) / float32(n)
+		uni := near + (far-near)*x
+		log := near * float32(math.Pow(float64(far/near), float64(x)))
+		split := cascadeLambda*log + (1-cascadeLambda)*uni
+		// The slice's corners in world space, and its bounding sphere.
+		var corners [8]mgl32.Vec3
+		var center mgl32.Vec3
+		for k := range 8 {
+			d := prev
+			if k >= 4 {
+				d = split
+			}
+			sx, sy := float32(k&1*2-1), float32(k>>1&1*2-1)
+			w := invView.Mul4x1(mgl32.Vec4{sx * tanX * d, sy * tanY * d, -d, 1})
+			corners[k] = w.Vec3()
+			center = center.Add(corners[k])
+		}
+		center = center.Mul(1.0 / 8)
+		radius := float32(0)
+		for _, cr := range corners {
+			radius = max(radius, cr.Sub(center).Len())
+		}
+		radius = float32(math.Ceil(float64(radius)*16)) / 16
+		vp := sunMatrix(center, dir, radius, size)
+		t.shadowVP[c] = vp
+		f.Cascades[c] = vp
+		f.CascadeSplits[c] = split
+		f.CascadeTexel[c] = 2 * radius / size
+		f.CascadeDepth[c] = 2*radius + shadowBackoff
+		prev = split
+	}
+	t.cascades = n
+	f.Counts[1] = uint32(n)
+	f.SunDir[3] = 1
+}
+
+// sunMatrix returns an orthographic reverse-Z shadow projection of the
+// sphere (center, radius) along dir, snapped to whole texels of a size by
+// size map.
+func sunMatrix(center, dir mgl32.Vec3, radius, size float32) mgl32.Mat4 {
+	eye := center.Sub(dir.Mul(radius + shadowBackoff))
+	view := mgl32.LookAtV(eye, center, upFor(dir))
+	depth := 2*radius + shadowBackoff // near 0, far depth
+	proj := mgl32.Mat4{
+		1 / radius, 0, 0, 0,
+		0, 1 / radius, 0, 0,
+		0, 0, 1 / depth, 0,
+		0, 0, 1, 1,
+	}
+	vp := proj.Mul4(view)
+	// Snap: move the projection so the world origin lands on a texel.
+	o := vp.Mul4x1(mgl32.Vec4{0, 0, 0, 1})
+	half := size / 2
+	dx := float32(math.Round(float64(o[0]*half)))/half - o[0]
+	dy := float32(math.Round(float64(o[1]*half)))/half - o[1]
+	vp[12] += dx
+	vp[13] += dy
+	return vp
+}

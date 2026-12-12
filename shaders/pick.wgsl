@@ -1,0 +1,36 @@
+// RGB holds the original packet index plus one. Zero is background.
+#include "frame.wgsl"
+#include "lit_pass.wgsl"
+#include "material.wgsl"
+#include "mesh.wgsl"
+
+struct PickOut {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) id: vec4<f32>,
+};
+
+@vertex
+fn vs_main(in: VSIn, @location(13) code: u32) -> PickOut {
+    var out: PickOut;
+    out.clip = clip_position(in);
+    out.uv = in.uv;
+    out.color = in.color;
+    out.id = vec4<f32>(f32(code & 255u), f32((code >> 8u) & 255u), f32((code >> 16u) & 255u), 255.0) / 255.0;
+    return out;
+}
+
+@fragment
+fn fs_main(in: PickOut) -> @location(0) vec4<f32> {
+    return in.id;
+}
+
+@fragment
+fn fs_mask(in: PickOut) -> @location(0) vec4<f32> {
+    let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, in.uv).a;
+    if (a < material.alpha.x) {
+        discard;
+    }
+    return in.id;
+}

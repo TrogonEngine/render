@@ -1,0 +1,13 @@
+#include "types.wgsl"
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+
+// target_uv returns the texture coordinates of the point p, in the view's
+// pixels, in a render target of the view, which is allocated for its size
+// bucket and drawn in its top-left frame.viewport.xy pixels. p is kept
+// half a texel inside that part, so bilinear taps never reach the unused
+// border; inside it this is what clamp-to-edge sampling of a target of
+// the view's exact size gives.
+fn target_uv(p: vec2<f32>) -> vec2<f32> {
+    return clamp(p, vec2<f32>(0.5), frame.viewport.xy - vec2<f32>(0.5)) * frame.target_size.zw;
+}
