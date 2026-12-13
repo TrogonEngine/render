@@ -14,6 +14,27 @@ import (
 	"github.com/trogonengine/render/wgpu"
 )
 
+func TestReferenceSampling(t *testing.T) {
+	for _, backend := range []gfx.Backend{gfx.BackendSoftware, gfx.BackendVulkan} {
+		for _, preset := range []string{"", "Low", "Default", "High"} {
+			original := AAOff
+			if backend == gfx.BackendVulkan && (preset == "Default" || preset == "High") {
+				original = AAMSAA4x
+			}
+			if got, err := resolveAA("", preset, backend); err != nil || got != original {
+				t.Fatal(backend, preset, "default", got, err)
+			}
+			automatic := AAFXAA
+			if original == AAMSAA4x {
+				automatic = AAMSAA4x
+			}
+			if got, err := resolveAA(AAAuto, preset, backend); err != nil || got != automatic {
+				t.Fatal(backend, preset, "auto", got, err)
+			}
+		}
+	}
+}
+
 func TestAntiAliasingPolicy(t *testing.T) {
 	r, dev := newRenderer(t, null.Config{}, Config{})
 	defer closeAll(t, r, dev)

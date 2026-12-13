@@ -19,10 +19,13 @@ const (
 func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAliasing, error) {
 	switch mode {
 	case "":
-		if preset == "" {
+		// Presets also control lighting and specular filtering. Existing
+		// packet clients use them to measure unfiltered single-sample
+		// output on Low and software. Reserve post AA for explicit opt-in.
+		if preset == "" || preset == "Low" || backend == gfx.BackendSoftware {
 			return AAOff, nil
 		}
-		fallthrough
+		return AAMSAA4x, nil
 	case AAAuto:
 		if preset == "" || preset == "Low" || backend == gfx.BackendSoftware {
 			return AAFXAA, nil

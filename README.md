@@ -39,8 +39,9 @@ the active filter. Explicit choices persist when the preset changes.
 | `AAMSAA4x` | Four geometry samples per pixel and a resolve into HDR. The software backend rejects this choice. |
 | `AAOff` | One sample per pixel with no edge filter. |
 
-The zero value follows the automatic policy once a preset is selected. It
-leaves unconfigured packets unfiltered to preserve existing reference images.
+The zero value preserves reference rendering. It uses MSAA 4× for Default
+and High on supported hardware and leaves all other views unfiltered.
+Use `AAAuto` to opt into filtering for single-sampled views as well.
 FXAA uses viewport-clamped samples, including at reduced resolution. It can
 soften high-contrast texture details. Neither mode uses temporal history.
 
