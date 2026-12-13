@@ -486,7 +486,7 @@ func (tonemapPass) OwnTargets() bool { return true }
 
 func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 	r, t := p.r, p.r.cur
-	pipe, ok, failed := r.ready(tonemapKey(t.outFormat))
+	pipe, ok, failed := r.ready(r.tonemapKey(t.outFormat))
 	if failed {
 		return errBuiltinFailed
 	}

@@ -62,6 +62,10 @@ const (
 
 // Config configures a Renderer.
 type Config struct {
+	// AntiAliasing overrides the preset. The zero value follows presets
+	// and preserves unfiltered packets when no preset has been selected.
+	// Explicit AAAuto also filters views without a preset using FXAA.
+	AntiAliasing AntiAliasing
 	// ResolutionScale scales scene passes only. Zero aliases native (1).
 	// Half and three-quarter sizes round up to whole pixels.
 	ResolutionScale float32
@@ -142,21 +146,21 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
-	autoScale   bool
-	fourSamples bool
-	jointData   []byte
-	cull        cullState // cluster culling
-	quadOrder   []quadDepth
-	instLOD     []uint8      // each instance's level this frame
-	mirror      []bool       // each instance's transform mirrors (negative determinant) this frame
-	spheres     []mgl32.Vec4 // each instance's world bounding sphere this frame
-	rt          rtScene      // ray tracing
-	gi          giState      // the irradiance volume
-	dev         gfx.Device
-	cfg         Config
-	log         *slog.Logger
-	cache       *pipelineCache
-	builtins    bool
+	autoScale bool
+	aa        AntiAliasing
+	jointData []byte
+	cull      cullState // cluster culling
+	quadOrder []quadDepth
+	instLOD   []uint8      // each instance's level this frame
+	mirror    []bool       // each instance's transform mirrors (negative determinant) this frame
+	spheres   []mgl32.Vec4 // each instance's world bounding sphere this frame
+	rt        rtScene      // ray tracing
+	gi        giState      // the irradiance volume
+	dev       gfx.Device
+	cfg       Config
+	log       *slog.Logger
+	cache     *pipelineCache
+	builtins  bool
 
 	passes   passList
 	deletion deletionQueue
@@ -249,7 +253,14 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	if cfg.TargetBucket == 0 {
 		cfg.TargetBucket = DefaultTargetBucket
 	}
-	r := &Renderer{autoScale: autoScale, dev: dev, cfg: cfg, log: cfg.Logger, textures: make(map[gfx.TextureID]gfx.TextureFormat)}
+	aa, err := resolveAA(cfg.AntiAliasing, "", dev.Caps().Backend)
+	if err != nil {
+		return nil, err
+	}
+	if aa != AAOff && (cfg.NoBuiltinPasses || cfg.NoOpaquePass) {
+		return nil, fmt.Errorf("render: anti-aliasing requires built-in passes")
+	}
+	r := &Renderer{aa: aa, autoScale: autoScale, dev: dev, cfg: cfg, log: cfg.Logger, textures: make(map[gfx.TextureID]gfx.TextureFormat)}
 	r.builtins = !cfg.NoBuiltinPasses && !cfg.NoOpaquePass
 	r.surf, _ = dev.(gfx.SurfaceDevice)
 	r.cache = newPipelineCache(dev, r.log, cfg.MaxVariants, cfg.Include)
@@ -378,7 +389,7 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(ssaoShader, 0, aoFormat), r.defMat.lit, r.defMat.capture, skyKey(), quadKey(),
 		fullscreenKey(envSkyShader, 0, hdrFormat), fullscreenKey(envSpecShader, 0, hdrFormat),
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
-		tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
+		r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
 		fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat),
 	}
 	for _, k := range keys {
@@ -391,7 +402,7 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		keys = append(keys, r.msKeys()...)
 	}
 	for _, f := range outputs {
-		for _, k := range []gfx.PipelineKey{tonemapKey(f), blitKey(f)} {
+		for _, k := range []gfx.PipelineKey{r.tonemapKey(f), blitKey(f)} {
 			if !slices.Contains(keys, k) {
 				keys = append(keys, k)
 			}

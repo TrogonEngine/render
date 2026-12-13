@@ -25,3 +25,25 @@ go run -tags dev ./cmd/game -bench=refgame.r5.find
 The [culling test](https://github.com/TrogonEngine/waterworks/blob/main/cmd/headless/store_cull_test.go) must run without skipping, cull at least 70% of meshlets and preserve every pixel. Compare `draws_p99` and `period_p99_ns` on the same GPU, driver, preset and resolution.
 
 [Trogon SDK](https://github.com/TrogonEngine/trogon) · No project-wide license selected.
+
+## Anti-aliasing
+
+Use `render.Config{AntiAliasing: render.AAAuto}` for a viewport. Call
+`SetAntiAliasing` between frames to change the mode. `AntiAliasing()` reports
+the active filter. Explicit choices persist when the preset changes.
+
+| Choice | Scene filtering |
+| --- | --- |
+| `AAAuto` | FXAA for Low, software and views without a preset. MSAA 4× for Default and High on supported devices. |
+| `AAFXAA` | Directional edge filtering in the tone mapper, before HUD composition. One scene sample per pixel. |
+| `AAMSAA4x` | Four geometry samples per pixel and a resolve into HDR. The software backend rejects this choice. |
+| `AAOff` | One sample per pixel with no edge filter. |
+
+The zero value follows the automatic policy once a preset is selected. It
+leaves unconfigured packets unfiltered to preserve existing reference images.
+FXAA uses viewport-clamped samples, including at reduced resolution. It can
+soften high-contrast texture details. Neither mode uses temporal history.
+
+Run `go test -count=1 -v . -run '^TestAntiAliasing'` for the software check.
+On a Vulkan machine, set `GOD3_GFX_BACKEND=vulkan` to include MSAA. Set
+`TROGON_AA_OUT` to an existing directory to save the native-resolution PNGs.
