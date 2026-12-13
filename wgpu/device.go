@@ -5,9 +5,9 @@
 // the engine sees only contracts/gfx.
 //
 // What S0 found and this package follows:
-//   - The device is requested with the WebGPU baseline limits clamped to the
-//     adapter's, because Metal refuses the defaults (it reports
-//     MaxNonSamplerBindings = 0). Caps.Clamped records what changed.
+//   - Vulkan uses the adapter limits. Other backends request the portable
+//     baseline clamped to the adapter (Metal reports MaxNonSamplerBindings
+//     as zero). Caps reports the limits and features the device granted.
 //   - Storage-buffer bindings visible only to the fragment stage fail on
 //     Metal, so they are widened to vertex and fragment.
 //   - Texture-to-buffer copies use 256-byte aligned rows.
@@ -27,6 +27,7 @@ import (
 
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/internal/gpupolicy"
 )
 
 // Config selects the backend and options of a device.
@@ -178,6 +179,17 @@ func openChain(cfg Config, primary gfx.Backend) (*Device, error) {
 // it did (or the backend was chosen in Config).
 func (d *Device) FellBack() error { return d.fellBack }
 
+// On Vulkan use the baseline as a minimum. Match the limits
+// available to a window on the same adapter. Keep the portable request on
+// other backends until their higher limits have been validated.
+func requestedLimits(backend gfx.Backend, available gfx.Limits) (gfx.Limits, []gfx.LimitChange) {
+	limits, clamped := gfx.ClampLimits(gfx.BaselineLimits(), available)
+	if backend == gfx.BackendVulkan {
+		limits = available
+	}
+	return limits, clamped
+}
+
 func open(cfg Config) (*Device, error) {
 	mask, err := backendMask(cfg.Backend)
 	if err != nil {
@@ -211,13 +223,13 @@ func open(cfg Config) (*Device, error) {
 		return nil, err
 	}
 
-	limits, clamped := gfx.ClampLimits(gfx.BaselineLimits(), fromLimits(ad.Limits()))
+	limits, clamped := requestedLimits(cfg.Backend, fromLimits(ad.Limits()))
 	if err := checkBaseline(info.Name, limits); err != nil {
 		ad.Release()
 		inst.Release()
 		return nil, err
 	}
-	features := ad.Features() & wantedFeatures
+	features := ad.Features() & gpupolicy.OptionalFeatures
 	label := cfg.Label
 	if label == "" {
 		label = "god3-" + string(cfg.Backend)
@@ -235,7 +247,7 @@ func open(cfg Config) (*Device, error) {
 	}
 	d := &Device{inst: inst, ad: ad, dev: dev, queue: dev.Queue(), devDesc: desc}
 	d.caps = adapterCaps(cfg.Backend, info)
-	d.caps.Limits, d.caps.Clamped, d.caps.Features = limits, clamped, fromFeatures(features)
+	d.caps.Limits, d.caps.Clamped, d.caps.Features = fromLimits(dev.Limits()), clamped, fromFeatures(dev.Features())
 	d.passDesc.ColorAttachments = d.colorAtt[:]
 	return d, nil
 }
@@ -1167,7 +1179,7 @@ func (p *Plugin) Shutdown(app *core.App) error {
 func (p *Plugin) Device() *Device { return p.dev }
 
 // Core limits are required by the built-in passes. Never submit a pipeline
-// that exceeds them. Extension limits still use the clamped device request.
+// that exceeds them. Extension limits are optional.
 func checkBaseline(adapter string, limits gfx.Limits) error {
 	if missing := gfx.BelowBaseline(limits); len(missing) != 0 {
 		return fmt.Errorf("%w: %s is below the WebGPU baseline: %v", gfx.ErrUnsupported, adapter, missing)

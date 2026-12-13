@@ -155,3 +155,13 @@ func TestWindowBlocklist(t *testing.T) {
 		t.Error("NoFallback falls back")
 	}
 }
+
+func TestWindowRequestsRendererFeatures(t *testing.T) {
+	want := gputypes.Features(gputypes.FeatureTextureCompressionBC) |
+		gputypes.Features(gputypes.FeatureFloat32Filterable) |
+		gputypes.Features(gputypes.FeatureIndirectFirstInstance) |
+		gputypes.Features(gputypes.FeatureMultiDrawIndirect)
+	if got := New(Config{}).gc.OptionalFeatures; got != want {
+		t.Fatalf("window request = %#x, want %#x", got, want)
+	}
+}

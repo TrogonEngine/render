@@ -9,13 +9,6 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
-// wantedFeatures are the optional features requested when the adapter has
-// them.
-const wantedFeatures = gputypes.Features(gputypes.FeatureTextureCompressionBC) |
-	gputypes.Features(gputypes.FeatureFloat32Filterable) |
-	gputypes.Features(gputypes.FeatureIndirectFirstInstance) |
-	gputypes.Features(gputypes.FeatureMultiDrawIndirect)
-
 func fromFeatures(f gputypes.Features) gfx.Features {
 	var out gfx.Features
 	if f.Contains(gputypes.FeatureTextureCompressionBC) {
