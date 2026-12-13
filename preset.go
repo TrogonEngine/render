@@ -6,6 +6,55 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
+// AntiAliasing selects one scene edge filter. The HUD is composited afterwards.
+type AntiAliasing string
+
+const (
+	AAAuto   AntiAliasing = "auto"
+	AAOff    AntiAliasing = "off"
+	AAFXAA   AntiAliasing = "fxaa"
+	AAMSAA4x AntiAliasing = "msaa4x"
+)
+
+func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAliasing, error) {
+	switch mode {
+	case "":
+		if preset == "" {
+			return AAOff, nil
+		}
+		fallthrough
+	case AAAuto:
+		if preset == "" || preset == "Low" || backend == gfx.BackendSoftware {
+			return AAFXAA, nil
+		}
+		return AAMSAA4x, nil
+	case AAOff, AAFXAA:
+		return mode, nil
+	case AAMSAA4x:
+		if backend == gfx.BackendSoftware {
+			return "", fmt.Errorf("render: software does not support multisampled depth, use fxaa or auto")
+		}
+		return mode, nil
+	default:
+		return "", fmt.Errorf("render: invalid anti-aliasing %q (auto, off, fxaa, msaa4x)", mode)
+	}
+}
+
+// AntiAliasing reports the effective mode, including automatic fallback.
+func (r *Renderer) AntiAliasing() AntiAliasing { return r.aa }
+
+// SetAntiAliasing changes the override between frames. AAAuto follows
+// subsequent preset changes. Explicit overrides persist across them.
+func (r *Renderer) SetAntiAliasing(mode AntiAliasing) error {
+	if r.closed {
+		return gfx.ErrClosed
+	}
+	if r.inFrame || !r.builtins {
+		return fmt.Errorf("render: anti-aliasing requires built-in passes between frames")
+	}
+	return r.setQuality(r.stats.Preset, mode)
+}
+
 // SetPreset applies the game's quality policy between frames. Keep the
 // shadow atlas allocated at full capacity so changing presets never
 // invalidates live material bindings. Limit the layers actually drawn.
@@ -31,16 +80,37 @@ func (r *Renderer) SetPreset(name string) error {
 			}
 		}
 	}
-	// wgpu's software interpreter rejects multisampled depth. Vulkan
-	// CPU adapters such as lavapipe still support a real four-sample pass.
-	four := name != "Low" && r.dev.Caps().Backend != gfx.BackendSoftware
-	if four && !r.msaa() {
+	return r.setQuality(name, r.cfg.AntiAliasing)
+}
+
+func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
+	aa, err := resolveAA(mode, name, r.dev.Caps().Backend)
+	if err != nil {
+		return err
+	}
+	r.cfg.AntiAliasing = mode
+	if aa == r.aa && name == r.stats.Preset {
+		return nil
+	}
+	wasMS := r.msaa()
+	wasFX := r.aa == AAFXAA
+	r.aa = aa
+	if wasFX != (aa == AAFXAA) {
+		r.cache.Request(r.tonemapKey(r.cfg.ColorFormat))
+		for i := range r.views {
+			if f := r.views[i].outFormat; f != gfx.FormatUndefined {
+				r.cache.Request(r.tonemapKey(f))
+			}
+		}
+	}
+	four := r.msaa()
+	if four && !wasMS {
 		r.cache.Request(r.msKeys()...)
 		for _, m := range r.materials.All() {
 			r.requestSamples(m.lit)
 		}
 	}
-	if (name == "Low") != r.low() || four != r.msaa() {
+	if (name == "Low") != r.low() || four != wasMS {
 		// Both the size buckets and the first bloom level may change.
 		for i := range r.views {
 			r.freeTargets(&r.views[i], true)
@@ -48,7 +118,6 @@ func (r *Renderer) SetPreset(name string) error {
 	}
 	r.ctx.Packet = nil
 	r.drawn = false
-	r.fourSamples = four
 	r.stats.Preset = name
 	return nil
 }
@@ -82,10 +151,8 @@ func (r *Renderer) bloomLevels(w, h uint32, dst *[maxBloomLevels][2]uint32) int 
 	return bloomSizes(w, h, dst)
 }
 
-// The packet-only renderer retains its single-sample contract. The game
-// opts into MSAA by selecting either full-quality preset.
 func (r *Renderer) msaa() bool {
-	return r.fourSamples
+	return r.aa == AAMSAA4x
 }
 
 func multisampled(k gfx.PipelineKey, write bool) gfx.PipelineKey {

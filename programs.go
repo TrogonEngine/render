@@ -153,7 +153,7 @@ func builtinPrograms() []builtinProgram {
 		}, false, nil},
 		{tonemapShader, "post.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
-		}, false, []string{"SRGB_OUT"}},
+		}, false, []string{"SRGB_OUT", "FXAA"}},
 		{bloomDownShader, "bloom.wgsl", "vs_main", "fs_down", bloomGroups, false, []string{"FIRST"}},
 		{bloomUpShader, "bloom.wgsl", "vs_main", "fs_up", bloomGroups, false, nil},
 		{rtResolveAO, "rt_resolve.wgsl", "vs_main", "fs_ao", rtGroups, false, nil},
@@ -228,10 +228,13 @@ func skyKey() gfx.PipelineKey {
 
 func skyCaptureKey() gfx.PipelineKey { return skyKey() }
 
-func tonemapKey(out gfx.TextureFormat) gfx.PipelineKey {
+func (r *Renderer) tonemapKey(out gfx.TextureFormat) gfx.PipelineKey {
 	var f uint32
 	if !out.IsSRGB() {
 		f = 1 // SRGB_OUT: encode in the shader
+	}
+	if r.aa == AAFXAA {
+		f |= 2 // FXAA before compositing the HUD
 	}
 	return fullscreenKey(tonemapShader, f, out)
 }
