@@ -62,9 +62,9 @@ const (
 
 // Config configures a Renderer.
 type Config struct {
-	// AntiAliasing overrides the preset. The zero value follows presets
-	// and preserves unfiltered packets when no preset has been selected.
-	// Explicit AAAuto also filters views without a preset using FXAA.
+	// AntiAliasing overrides the preset. The zero value preserves the
+	// original sample count and never filters the resolved image. Use
+	// AAAuto to enable FXAA on otherwise single-sampled views.
 	AntiAliasing AntiAliasing
 	// ResolutionScale scales scene passes only. Zero aliases native (1).
 	// Half and three-quarter sizes round up to whole pixels.
