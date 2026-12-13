@@ -1,15 +1,22 @@
 # Trogon Render
 
-GoGPU rendering, window surfaces and scene extraction for Trogon.
+Extract scenes with [scenerender](scenerender). Use [window](window) and [wgpu](wgpu) for desktop rendering or [null](null) for CPU-only builds. Run `go generate .` to refresh shader types.
 
-Use [window](window) with [wgpu](wgpu) for a desktop surface or [null](null) for a CPU-only build. [scenerender](scenerender) extracts scene data. Regenerate the shader types with `go generate .`.
+Go 1.27.1 · `GOWORK=off CGO_ENABLED=0 go test -short ./...`
 
-## Development
+## Native GPU roadmap
 
-Use Go 1.27.1. To test the pinned dependencies in a standalone checkout, run
+1. Request the same [optional features](wgpu/convert.go) for windowed and headless rendering. Multi-draw culling needs both `MultiDrawIndirect` and `IndirectFirstInstance`. Otherwise [skip meshlet culling](lod.go) above 32 instances per batch.
+2. Check each pass against device limits. Start with a Vulkan pipeline that accepts SPIR-V from [shader](https://github.com/TrogonEngine/shader). Keep [compute ray tracing](raytrace.go) for devices without hardware ray queries.
+
+Run these checks from [Waterworks](https://github.com/TrogonEngine/waterworks) before and after each step. The benchmark needs a desktop.
 
 ```sh
-GOWORK=off CGO_ENABLED=0 go test -short ./...
+export CGO_ENABLED=0 GOGPU_GRAPHICS_API=vulkan
+GOD3_GOLDEN_BACKENDS=vulkan go test -count=1 -v ./cmd/headless -run '^TestGoldenStoreMeshletCulling$'
+go run -tags dev ./cmd/game -bench=refgame.r5.find
 ```
 
-Extracted from [Trogon](https://github.com/TrogonEngine/trogon/commit/397f5c803608bfee4ca7b4846186c48aba93b707). See the [SDK](https://github.com/TrogonEngine/trogon) for the module map and integration checks. No project-wide licence has been selected.
+The [culling test](https://github.com/TrogonEngine/waterworks/blob/main/cmd/headless/store_cull_test.go) must run without skipping, cull at least 70% of meshlets and preserve every pixel. Compare `draws_p99` and `period_p99_ns` on the same GPU, driver, preset and resolution.
+
+[Trogon SDK](https://github.com/TrogonEngine/trogon) · No project-wide license selected.
