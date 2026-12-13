@@ -10,11 +10,11 @@ github.com/trogonengine/core v0.0.0-20261213005801-7c5267203d27 h1:8B9gwAk00PKDR
 github.com/trogonengine/core v0.0.0-20261213005801-7c5267203d27/go.mod h1:Xgz3teBFtGNYmsa78iYSgMdW5IkV7LLkfNw5L4nKEBY=
 github.com/trogonengine/goffi v0.6.9-0.20261213003626-41d17de267ef h1:/DKKxtORFGH5S6UwWL0HEs+g8Mp7lRgfz3MeHcYD69g=
 github.com/trogonengine/goffi v0.6.9-0.20261213003626-41d17de267ef/go.mod h1:wfoxNsJkU+5RFbV1kNN1kunhc1lFHuJKK3zpgx08/uM=
-github.com/trogonengine/gogpu v0.56.1-0.20261213010213-01615ca738a6 h1:UP08CPd/7B2QHFAmQp2H3h86amrwYsP/Qm2F0udYuu0=
-github.com/trogonengine/gogpu v0.56.1-0.20261213010213-01615ca738a6/go.mod h1:FbVmQM3giSjJ73ZDvXa7vemFD89xxhvhY4vnAYztAFw=
+github.com/trogonengine/gogpu v0.56.1-0.20261213011205-7436d97910e5 h1:GHbu887p3TASQlWC14J48ZnitNF+URB/lzDVf1RPUu0=
+github.com/trogonengine/gogpu v0.56.1-0.20261213011205-7436d97910e5/go.mod h1:jB0aWq9HzJ58+bCJnx5qgoAMZEPwhYBfZKpKemLwNAA=
 github.com/trogonengine/naga v0.22.9-0.20261213003058-c7d3a4fd8451 h1:iKHj0Bp4FBc7DW6NMGeyoNTHZvoWVe3Mgud/u4bVh38=
 github.com/trogonengine/naga v0.22.9-0.20261213003058-c7d3a4fd8451/go.mod h1:15sQaHKkbqXcwTN+hHYGLsA0WBBnkmYzne/eF5p5WEg=
-github.com/trogonengine/wgpu v0.0.0-20261213010212-83589620f3d0 h1:TDqO6IEKtN1xLvJlw9ceXHaRlAV4mLTK14hglyrIXpE=
-github.com/trogonengine/wgpu v0.0.0-20261213010212-83589620f3d0/go.mod h1:mL0ON9gXmobZeoFH9ETOOPzndqHk6TwyZ4rgadmZW5w=
+github.com/trogonengine/wgpu v0.0.0-20261213011159-3b112f014f35 h1:x3/LtdA7P5So72jH5Hce8c7o2kmBNf6VO6leYVMYG+o=
+github.com/trogonengine/wgpu v0.0.0-20261213011159-3b112f014f35/go.mod h1:mL0ON9gXmobZeoFH9ETOOPzndqHk6TwyZ4rgadmZW5w=
 golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
 golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
