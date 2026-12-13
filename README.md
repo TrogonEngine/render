@@ -2,12 +2,17 @@
 
 Extract scenes with [scenerender](scenerender). Use [window](window) and [wgpu](wgpu) for desktop rendering or [null](null) for CPU-only builds. Run `go generate .` to refresh shader types.
 
+Copy the [fork replacements](go.mod) into your app, including GoGPU for window feature negotiation.
+
 Go 1.27.1 · `GOWORK=off CGO_ENABLED=0 go test -short ./...`
 
 ## Native GPU roadmap
 
-1. Request the same [optional features](wgpu/convert.go) for windowed and headless rendering. Multi-draw culling needs both `MultiDrawIndirect` and `IndirectFirstInstance`. Otherwise [skip meshlet culling](lod.go) above 32 instances per batch.
-2. Check each pass against device limits. Start with a Vulkan pipeline that accepts SPIR-V from [shader](https://github.com/TrogonEngine/shader). Keep [compute ray tracing](raytrace.go) for devices without hardware ray queries.
+Windowed and headless rendering request the same [optional features](internal/gpupolicy/features.go). Vulkan uses the adapter’s limits and checks the minimum for built-in passes. Multi-draw culling needs both `MultiDrawIndirect` and `IndirectFirstInstance`. If either is missing, [batches above 32 instances](lod.go) skip meshlet culling.
+
+Next, check each pass against device limits. Start with a Vulkan pipeline that accepts SPIR-V from [shader](https://github.com/TrogonEngine/shader). Keep [compute ray tracing](raytrace.go) for devices without hardware ray queries.
+
+On Linux, compare windowed and headless capabilities with `GOD3_GFX_BACKEND=vulkan xvfb-run -a go test -count=1 -v ./window -run TestVulkanWindowMatchesHeadless`.
 
 Run these checks from [Waterworks](https://github.com/TrogonEngine/waterworks) before and after each step. The benchmark needs a desktop.
 

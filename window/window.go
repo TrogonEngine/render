@@ -49,6 +49,7 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/core/contracts/perf"
 	"github.com/trogonengine/core/contracts/platform"
+	"github.com/trogonengine/render/internal/gpupolicy"
 )
 
 // Config configures the window.
@@ -213,6 +214,7 @@ func New(cfg Config) *Plugin {
 		WithSize(cfg.Width, cfg.Height).
 		WithResizable(!cfg.Fixed).
 		WithVSync(!cfg.NoVSync).
+		WithOptionalFeatures(gpupolicy.OptionalFeatures).
 		WithContinuousRender(cfg.NeedsDraw == nil)
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
 	return &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc), x11: runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != ""}
