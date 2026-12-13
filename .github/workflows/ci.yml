@@ -1,0 +1,18 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  module:
+    if: github.event.repository.visibility == 'public'
+    uses: TrogonEngine/trogon/.github/workflows/module.yml@2eefd5f3427940571b757705101dfd0f2e087cfd
