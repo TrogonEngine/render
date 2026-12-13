@@ -48,6 +48,7 @@ func (p *Plugin) bindInput(in *core.Input) {
 				push(core.InputEvent{Kind: core.InputText, Device: core.DeviceKeyboard, X: float32(r)})
 			}
 		})
+		bindIME(es, func(ev core.InputEvent) { p.eventThread(); push(ev) })
 	}
 	var tracker pointerTracker
 	pointer := func(x, y float64) {
