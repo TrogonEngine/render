@@ -80,7 +80,9 @@ func TestRenderBatchesByMesh(t *testing.T) {
 	if err := r.PrewarmBuiltins(); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Render(packet([]gfx.MeshID{a, b}, 10)); err != nil {
+	p := packet([]gfx.MeshID{a, b}, 10)
+	p.Views[0].View = mgl32.Translate3D(-4.5, 0, -12) // every cube in view
+	if err := r.Render(p); err != nil {
 		t.Fatal(err)
 	}
 	// The depth prepass and the opaque pass each draw one batch per mesh.
@@ -444,6 +446,7 @@ func TestSubmeshDraws(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := packet([]gfx.MeshID{m}, 5)
+	p.Views[0].View = mgl32.Translate3D(-2, 0, -12) // every cube in view
 	for i := range p.Instances {
 		p.Instances[i].Submesh = uint32(i % 3) // 2 of submesh 0, 2 of 1, 1 of a submesh that does not exist
 	}
@@ -469,4 +472,58 @@ func TestSubmeshDraws(t *testing.T) {
 	if err := r.DestroyMesh(m); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A batch with no instance in the view's frustum is left out of the view's
+// prepass and opaque pass, but still casts into a light's shadow map.
+func TestBatchOutsideViewNotDrawn(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{})
+	a, err := r.CreateMesh(cube())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := r.CreateMesh(cube())
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	p := packet([]gfx.MeshID{a, b}, 4)
+	p.Views[0].View = mgl32.Translate3D(-1, 0, -12)
+	p.Lights = []gfx.Light{{Type: gfx.LightSpot, Position: mgl32.Vec3{2, 2, 8}, Direction: mgl32.Vec3{0, -1, 0},
+		Color: mgl32.Vec3{1, 1, 1}, Intensity: 10, Range: 50, Outer: 1.5, Shadows: true}}
+	for i := range p.Instances {
+		if p.Instances[i].Mesh == b {
+			p.Instances[i].Transform = mgl32.Translate3D(float32(i), 0, 20) // behind the camera
+		}
+	}
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+	l := dev.LastSubmit()
+	pass, perPass := -1, map[string]int{}
+	for _, c := range l.Cmds {
+		switch c.Op {
+		case gfx.OpBeginPass:
+			pass++
+		case gfx.OpDrawIndexed:
+			d := l.Passes[pass]
+			target := dev.Label(d.Color.Target.Resource())
+			if d.Color.Target == 0 {
+				target = dev.Label(d.Depth.Target.Resource())
+			}
+			perPass[target]++
+		}
+	}
+	if perPass["view0.depth"] != 1 || perPass["view0.hdr"] != 1 {
+		t.Errorf("indexed draws per target %v, want 1 in the prepass and 1 in the opaque pass", perPass)
+	}
+	shadow := 0
+	for target, n := range perPass {
+		if target != "view0.depth" && target != "view0.hdr" {
+			shadow += n
+		}
+	}
+	if shadow < 2 {
+		t.Errorf("indexed draws per target %v, want both meshes in the spot's shadow map", perPass)
+	}
+	closeAll(t, r, dev)
 }

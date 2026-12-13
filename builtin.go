@@ -96,8 +96,11 @@ func batchRange(b batch, m *mesh) gfx.IndexRange {
 // shadow-pass groups are bound by the caller. An instance whose bounding
 // sphere is outside the map's sides or beyond its far plane can be left out
 // (the near plane is not tested: casters between the light and the map
-// may be clamped onto it).
-func (r *Renderer) drawCasters(vp mgl32.Mat4) {
+// may be clamped onto it). For a light's map, reach is the light's position
+// and range: an instance whose sphere does not meet that sphere is left
+// out too, which the planes of a wide cone miss for large far instances.
+// reach is zero for the sun.
+func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4) {
 	planes := casterPlanes(vp)
 	c := &r.cmds
 	var bound gfx.PipelineID
@@ -118,7 +121,7 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4) {
 		runs := r.casters.runs[:0]
 		var submitted, gap uint32
 		for k := range b.count {
-			if !planes.inside(r.spheres[r.order[b.first+k]]) {
+			if s := r.spheres[r.order[b.first+k]]; !planes.inside(s) || !reaches(s, reach) {
 				gap++
 				continue
 			}
@@ -178,6 +181,31 @@ func casterPlanes(m mgl32.Mat4) casterFrustum {
 	return planes
 }
 
+// batchInView reports whether any of the batch's instances has its bounding
+// sphere inside the view's frustum (its sides, near and any far plane). A
+// batch wholly outside would draw nothing after the cull pass; leaving it
+// out saves its draw.
+func (r *Renderer) batchInView(b batch, t *viewTargets) bool {
+	near, n := t.viewNear, t.viewNear.Vec3().Len()
+	for k := range b.count {
+		s := r.spheres[r.order[b.first+k]]
+		if near.Vec3().Dot(s.Vec3())+near[3] >= -s[3]*n && t.viewPlanes.inside(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// reaches is false when reach is a light's sphere (xyz position, w range)
+// that the sphere s does not meet; it is true for a zero reach.
+func reaches(s, reach mgl32.Vec4) bool {
+	if reach[3] <= 0 {
+		return true
+	}
+	d, r := s.Vec3().Sub(reach.Vec3()), s[3]+reach[3]
+	return d.Dot(d) <= r*r
+}
+
 // inside is false when the sphere (xyz centre, w radius) is wholly
 // outside one of the planes.
 func (planes *casterFrustum) inside(s mgl32.Vec4) bool {
@@ -202,7 +230,7 @@ func (r *Renderer) drawDepth(key func(mask bool) gfx.PipelineKey, casting bool, 
 			continue
 		}
 		m, msh, ok := r.batchObjects(b)
-		if !ok || casting && m.noCast {
+		if !ok || casting && m.noCast || !casting && !r.batchInView(b, r.cur) {
 			continue
 		}
 		pipe, ok, _ := r.readyFor(msh.key(key(m.mask)), b.mirrored)
@@ -243,7 +271,7 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 			Depth: gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}})
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, t.shadowG[layer])
-		r.drawCasters(t.shadowVP[layer])
+		r.drawCasters(t.shadowVP[layer], t.shadowReach[layer])
 		c.EndPass()
 		return nil
 	}
@@ -341,7 +369,7 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 	var bound gfx.PipelineID
 	for _, b := range r.batches {
 		m, msh, ok := r.batchObjects(b)
-		if !ok {
+		if !ok || !r.batchInView(b, t) {
 			continue
 		}
 		pipe, ok, failed := r.readyFor(r.sceneKey(msh.key(m.lit), true), b.mirrored)

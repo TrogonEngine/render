@@ -113,6 +113,53 @@ func TestDepthSubmeshes(t *testing.T) {
 	check(3)
 }
 
+// Two skinned characters of one mesh: each part's batch holds both, and
+// their parts join into one depth batch of two instances.
+func TestDepthSubmeshesOfSeveralInstances(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{})
+	defer closeAll(t, r, dev)
+	data := cube()
+	data.Indices = slices.Repeat(data.Indices, 4)
+	data.Submeshes = []gfx.IndexRange{{Count: 3}, {First: 3, Count: 3}, {First: 6, Count: 3}}
+	data.Skin = make([]gfx.Influence, 3)
+	for i := range data.Skin {
+		data.Skin[i].Weights[0] = 1
+	}
+	id, err := r.CreateMesh(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	p := packet([]gfx.MeshID{id}, 6)
+	p.Palettes = make([]gfx.Palette, 2)
+	for i := range p.Palettes {
+		p.Palettes[i].Count = 1
+		p.Palettes[i].Matrices[0] = mgl32.Ident4()
+	}
+	for i := range p.Instances {
+		in := &p.Instances[i]
+		in.Submesh = uint32(i % 3)
+		in.Palette = uint32(1 + i/3)
+		in.Transform = mgl32.Translate3D(float32(i/3), 0, -3)
+	}
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.batches) != 3 || len(r.depthBatches) != 1 || r.depthBatches[0].count != 2 || r.depthBatches[0].extraParts != 2 {
+		t.Fatal("unexpected depth or colour batches", r.depthBatches, r.batches)
+	}
+	// The second character's last part moves apart: nothing joins with it.
+	p.Instances[5].Transform[12] += .01
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.depthBatches) != 2 {
+		t.Fatal("joined parts of instances that differ", r.depthBatches)
+	}
+}
+
 func TestCollapsedRigidInstance(t *testing.T) {
 	r, dev := newRenderer(t, null.Config{}, Config{})
 	defer closeAll(t, r, dev)
