@@ -3,8 +3,10 @@ package render
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -418,6 +420,70 @@ func BenchmarkRenderFrame(b *testing.B) {
 	for b.Loop() {
 		if err := r.Render(p); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkRenderFrameMixed is a frame of a scene in packet order rather
+// than draw order: instances of 64 meshes (half with LODs) under 8
+// materials, at random places in front of the camera, a quarter of them
+// mirrored, on the null device. With mat=mesh each mesh has its own
+// material, as a model's parts do; with mat=random every instance picks
+// one, so nearly every instance is a batch of its own.
+func BenchmarkRenderFrameMixed(b *testing.B) {
+	for _, random := range []bool{false, true} {
+		for _, n := range []int{500, 2000, 10000} {
+			name := fmt.Sprintf("mat=mesh/instances=%d", n)
+			if random {
+				name = fmt.Sprintf("mat=random/instances=%d", n)
+			}
+			b.Run(name, func(b *testing.B) {
+				r, dev := newRenderer(b, null.Config{}, Config{})
+				defer closeAll(b, r, dev)
+				var meshes []gfx.MeshID
+				for i := range 64 {
+					d := cube()
+					if i%2 == 0 {
+						d = lodMesh(false)
+					}
+					m, err := r.CreateMesh(d)
+					if err != nil {
+						b.Fatal(err)
+					}
+					meshes = append(meshes, m)
+				}
+				mats := []gfx.MaterialID{0}
+				for range 7 {
+					d := defaultMaterialDesc()
+					m, err := r.CreateMaterial(&d)
+					if err != nil {
+						b.Fatal(err)
+					}
+					mats = append(mats, m)
+				}
+				_ = r.PrewarmBuiltins()
+				rng := rand.New(rand.NewPCG(1, 2))
+				p := packet(meshes, 0)
+				for range n {
+					t := mgl32.Translate3D(rng.Float32()*40-20, rng.Float32()*10-5, -rng.Float32()*150)
+					if rng.IntN(4) == 0 {
+						t = t.Mul4(mgl32.Scale3D(-1, 1, 1))
+					}
+					k := rng.IntN(len(meshes))
+					mat := mats[k%len(mats)]
+					if random {
+						mat = mats[rng.IntN(len(mats))]
+					}
+					p.Instances = append(p.Instances, gfx.Instance{Mesh: meshes[k],
+						Material: mat, Transform: t, Color: mgl32.Vec4{1, 1, 1, 1}})
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					if err := r.Render(p); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 		}
 	}
 }

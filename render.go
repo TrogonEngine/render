@@ -120,6 +120,10 @@ type mesh struct {
 	levels []meshLevel
 	center mgl32.Vec3 // bounding sphere, for level selection and shadow culling
 	radius float32
+	// drawHead is the first of this mesh's draw groups in the frame whose
+	// drawGroups epoch is drawEpoch.
+	drawEpoch uint64
+	drawHead  int32
 }
 
 func meshHandle(id gfx.MeshID) core.Handle[mesh] { return core.Handle[mesh](id) }
@@ -182,6 +186,7 @@ type Renderer struct {
 	instLowFrames, instLowPeak uint32
 	instData                   []byte
 	order                      []int32
+	draws                      drawGroups // groups r.order by draw state, rebuilt each frame
 	batches                    []batch
 	depthBatches               []batch
 	casters                    casterStream
@@ -785,6 +790,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		return err
 	}
 	r.order = r.order[:0]
+	r.draws.reset()
 	r.instLOD = slices.Grow(r.instLOD[:0], len(p.Instances))[:len(p.Instances)]
 	r.mirror = slices.Grow(r.mirror[:0], len(p.Instances))[:len(p.Instances)]
 	r.spheres = slices.Grow(r.spheres[:0], len(p.Instances))[:len(p.Instances)]
@@ -825,31 +831,11 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			r.instLOD[i] = r.lod.level(m, t)
 			r.mirror[i] = t.Mat3().Det() < 0
 			r.spheres[i] = t.Mul4x1(m.center.Vec4(1)).Vec3().Vec4(radius * maxScale(t))
+			r.draws.add(m, newGroupKey(&p.Instances[i], r.instLOD[i], r.mirror[i]))
 		}
 	}
 	inst := p.Instances
-	lod, mirror := r.instLOD, r.mirror
-	slices.SortFunc(r.order, func(a, b int32) int {
-		if c := cmp.Compare(inst[a].Mesh, inst[b].Mesh); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(inst[a].Submesh, inst[b].Submesh); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(lod[a], lod[b]); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(inst[a].Material, inst[b].Material); c != 0 {
-			return c
-		}
-		if mirror[a] != mirror[b] {
-			if mirror[b] {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a, b)
-	})
+	r.draws.sort(r.order)
 	r.batches = r.batches[:0]
 	// Allow for power-of-two buffer growth and int-sized byte slices on wasm.
 	limit := min(math.MaxInt/instanceStride/2, 1<<30)
@@ -889,6 +875,116 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	}
 	r.packQuads(p)
 	return r.dev.WriteBuffer(r.instBuf, 0, r.instData)
+}
+
+// groupKey is the draw state instances are batched by, as a sort key:
+// by mesh, submesh, LOD, material, then unmirrored before mirrored. When
+// sorting, tail also holds the group's number, which makes every key
+// distinct.
+type groupKey struct {
+	mesh     gfx.MeshID
+	sub      uint64 // submesh << 8 | LOD
+	material gfx.MaterialID
+	tail     uint64 // mirrored << 32 | group number
+}
+
+func newGroupKey(in *gfx.Instance, lod uint8, mirrored bool) groupKey {
+	k := groupKey{mesh: in.Mesh, sub: uint64(in.Submesh)<<8 | uint64(lod), material: in.Material}
+	if mirrored {
+		k.tail = 1 << 32
+	}
+	return k
+}
+
+func compareGroupKeys(a, b groupKey) int {
+	switch {
+	case a.mesh != b.mesh:
+		return cmp.Compare(a.mesh, b.mesh)
+	case a.sub != b.sub:
+		return cmp.Compare(a.sub, b.sub)
+	case a.material != b.material:
+		return cmp.Compare(a.material, b.material)
+	}
+	return cmp.Compare(a.tail, b.tail)
+}
+
+// drawGroups sorts a frame's instances into draw order: by groupKey,
+// then by packet index. A frame has far fewer groups than instances, so
+// it sorts the distinct groups and then places the instances by counting,
+// in O(n) rather than O(n log n) comparisons of instances. Each mesh
+// chains its groups for the frame, so finding an instance's group scans
+// only the few groups of its mesh.
+type drawGroups struct {
+	epoch  uint64 // bumped every frame, which empties every mesh's chain
+	groups []groupKey
+	next   []int32    // the next group of the same mesh, or -1
+	of     []int32    // the group of each added instance
+	rank   []int32    // group number -> place in sorted order, then start
+	keys   []groupKey // the groups, then in sorted order
+	sorted []int32    // scratch for the placed instances
+}
+
+func (d *drawGroups) reset() {
+	d.epoch++
+	d.groups = d.groups[:0]
+	d.next = d.next[:0]
+	d.of = d.of[:0]
+}
+
+// add records the group of the next instance, of mesh m.
+func (d *drawGroups) add(m *mesh, g groupKey) {
+	// Packets often hold runs of one group.
+	if n := len(d.of); n > 0 && d.groups[d.of[n-1]] == g {
+		d.of = append(d.of, d.of[n-1])
+		return
+	}
+	if m.drawEpoch != d.epoch {
+		m.drawEpoch, m.drawHead = d.epoch, -1
+	}
+	for id := m.drawHead; id >= 0; id = d.next[id] {
+		if d.groups[id] == g {
+			d.of = append(d.of, id)
+			return
+		}
+	}
+	id := int32(len(d.groups))
+	d.groups = append(d.groups, g)
+	d.next = append(d.next, m.drawHead)
+	m.drawHead = id
+	d.of = append(d.of, id)
+}
+
+// sort reorders order, which holds the instances added in increasing
+// packet index, by group and then packet index: a stable counting sort
+// on the groups' sorted ranks.
+func (d *drawGroups) sort(order []int32) {
+	ng := len(d.groups)
+	d.keys = slices.Grow(d.keys[:0], ng)
+	for g, k := range d.groups {
+		k.tail |= uint64(g)
+		d.keys = append(d.keys, k)
+	}
+	slices.SortFunc(d.keys, compareGroupKeys)
+	// rank[g] becomes the first place of group g in the sorted order.
+	d.rank = slices.Grow(d.rank[:0], ng)[:ng]
+	clear(d.rank)
+	for _, g := range d.of {
+		d.rank[g]++
+	}
+	at := int32(0)
+	for _, k := range d.keys {
+		g := uint32(k.tail)
+		n := d.rank[g]
+		d.rank[g] = at
+		at += n
+	}
+	d.sorted = slices.Grow(d.sorted[:0], len(order))[:len(order)]
+	for j, i := range order {
+		g := d.of[j]
+		d.sorted[d.rank[g]] = i
+		d.rank[g]++
+	}
+	copy(order, d.sorted)
 }
 
 // probeFor returns 1 + the index of the first placed probe whose box holds
