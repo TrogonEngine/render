@@ -56,6 +56,7 @@ func (p *Plugin) drawSurface(img *image.RGBA, full, bottom bool, dpi float32) er
 				p.panel.Destroy()
 			}
 			p.panel = tex.(*gogpu.Texture)
+			p.panelScratch = nil
 			p.panel.SetPremultiplied(true)
 		}
 		p.panelImage = img
@@ -116,10 +117,44 @@ func (p *Plugin) DrawOverlayRegion(img *image.RGBA, region image.Rectangle) erro
 		if p.dc == nil || !region.In(img.Rect) {
 			return fmt.Errorf("window: invalid overlay update")
 		}
-		layout := gpucontext.ImageDataLayout{Offset: img.PixOffset(region.Min.X, region.Min.Y), BytesPerRow: img.Stride}
-		if err := p.panel.UpdateRegion(region, img.Pix, layout); err != nil {
+		data, layout, err := p.overlayData(img, region)
+		if err != nil {
+			return err
+		}
+		if err := p.panel.UpdateRegion(region, data, layout); err != nil {
 			return err
 		}
 	}
 	return p.DrawOverlay(img)
+}
+
+// overlayData prepares a non-empty dirty rectangle inside a cached panel.
+// The staging belt reserves the entire source pitch for every row. For a
+// narrow panel, pack just its texels at GPU row alignment before WriteTexture
+// takes its copy. The returned slice is valid until the next upload.
+func (p *Plugin) overlayData(img *image.RGBA, region image.Rectangle) ([]byte, gpucontext.ImageDataLayout, error) {
+	start := img.PixOffset(region.Min.X, region.Min.Y)
+	row := 4 * region.Dx()
+	if start < 0 || img.Stride < row || start > len(img.Pix)-row ||
+		region.Dy()-1 > (len(img.Pix)-start-row)/img.Stride {
+		return nil, gpucontext.ImageDataLayout{}, fmt.Errorf("window: truncated overlay data")
+	}
+	const align = 256
+	pitch := (row + align - 1) &^ (align - 1)
+	// Keep the direct path when packing and staging would copy more data.
+	if pitch > img.Stride/2 {
+		return img.Pix, gpucontext.ImageDataLayout{Offset: start, BytesPerRow: img.Stride}, nil
+	}
+	size := pitch * region.Dy()
+	if cap(p.panelScratch) < size {
+		p.panelScratch = make([]byte, size)
+	}
+	buf := p.panelScratch[:size]
+	for y := range region.Dy() {
+		i := start + y*img.Stride
+		dst := buf[y*pitch : (y+1)*pitch]
+		copy(dst, img.Pix[i:i+row])
+		clear(dst[row:])
+	}
+	return buf, gpucontext.ImageDataLayout{BytesPerRow: pitch}, nil
 }

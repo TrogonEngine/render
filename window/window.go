@@ -146,9 +146,10 @@ type Plugin struct {
 	// the first.
 	updateThread atomic.Int64
 
-	dc         *gogpu.Context // the draw callback's context; render thread, during FrameDraw only
-	panel      *gogpu.Texture
-	panelImage *image.RGBA
+	dc           *gogpu.Context // the draw callback's context; render thread, during FrameDraw only
+	panel        *gogpu.Texture
+	panelImage   *image.RGBA
+	panelScratch []byte // draw thread only, retained across partial uploads
 
 	mu    sync.Mutex // guards stats
 	stats Stats
@@ -249,6 +250,7 @@ func (p *Plugin) Shutdown(app *core.App) error {
 		p.panel.Destroy()
 		p.panel = nil
 		p.panelImage = nil
+		p.panelScratch = nil
 	}
 	app.RemoveResource[gfx.Surface]()
 	app.RemoveResource[platform.Window]()
