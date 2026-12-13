@@ -587,3 +587,13 @@ func (r *Renderer) cullDispatch(ctx *gfx.PassContext, t *viewTargets, pipe gfx.P
 	cmds.Dispatch(x, y, z)
 	cmds.EndPass()
 }
+
+// InstanceLevel returns the level of detail instance i of the latest
+// frame was drawn with, 0 being the full mesh, and false if the frame had
+// no instance i.
+func (r *Renderer) InstanceLevel(i int) (uint8, bool) {
+	if i < 0 || i >= len(r.instLOD) {
+		return 0, false
+	}
+	return r.instLOD[i], true
+}
