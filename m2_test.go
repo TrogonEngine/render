@@ -216,6 +216,7 @@ func TestErrorMaterialAndReload(t *testing.T) {
 	}
 	waitPipelines(t, r)
 	p := packet([]gfx.MeshID{m}, 3)
+	p.Views[0].View = mgl32.Translate3D(-1, 0, -8) // every instance in view
 	p.Instances[1].Material = mat
 	if err := r.Render(p); err != nil {
 		t.Fatal(err)

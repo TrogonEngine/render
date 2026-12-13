@@ -151,6 +151,7 @@ func testClusterCulling(t *testing.T, occ bool, f gfx.Features) {
 	}
 	p := packet([]gfx.MeshID{id, plain}, 6) // three of each
 	p.Sun.Shadows = true
+	p.Views[0].View = mgl32.Translate3D(-2.5, 0, -8) // every instance in view
 	for frame := range 2 {
 		if err := r.Render(p); err != nil {
 			t.Fatal(err)

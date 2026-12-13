@@ -147,7 +147,14 @@ type viewTargets struct {
 	cascades int
 	slots    int // shadow slots of point and spot lights
 	shadowVP [maxCascades + MaxShadowSlots]mgl32.Mat4
-	aoOn     bool
+	// shadowReach is each light layer's light position and range (zero
+	// for a cascade): a caster beyond it cannot shade what the light lights.
+	shadowReach [maxCascades + MaxShadowSlots]mgl32.Vec4
+	// viewPlanes are the view's side (and finite far) planes: a batch with
+	// no instance inside them is not drawn in the view's own passes.
+	viewPlanes casterFrustum
+	viewNear   mgl32.Vec4 // and its near plane
+	aoOn       bool
 
 	// Light selection history, for hysteresis: the frame each packet
 	// light index was last shaded in this view.

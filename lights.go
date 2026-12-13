@@ -81,6 +81,8 @@ func (r *Renderer) selectLights(lights []gfx.Light, eye mgl32.Vec3, picked []uin
 func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 	f := &r.frame
 	*f = gpuFrame{}
+	vp := v.Proj.Mul4(v.View)
+	t.viewPlanes, t.viewNear = casterPlanes(vp), vp.Row(3).Sub(vp.Row(2))
 	r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
 	f.OutputSize = mgl32.Vec4{float32(t.nativeW), float32(t.nativeH), 1 / float32(t.nativeW), 1 / float32(t.nativeH)}
 	t.cascades, t.slots = 0, 0
@@ -302,6 +304,7 @@ func (r *Renderer) lightSlots(l *gfx.Light, t *viewTargets) {
 	add := func(dir mgl32.Vec3, fov float32) {
 		vp, a, b, fl := perspectiveShadow(l, dir, fov)
 		t.shadowVP[r.cascades()+t.slots] = vp
+		t.shadowReach[r.cascades()+t.slots] = l.Position.Vec4(effectiveRange(l))
 		f.Slots[t.slots] = vp
 		f.SlotParams[t.slots] = mgl32.Vec4{a, b, fl / 2, max(radius, 0)}
 		t.slots++
@@ -382,6 +385,7 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 		radius = float32(math.Ceil(float64(radius)*16)) / 16
 		vp := sunMatrix(center, dir, radius, size)
 		t.shadowVP[c] = vp
+		t.shadowReach[c] = mgl32.Vec4{}
 		f.Cascades[c] = vp
 		f.CascadeSplits[c] = split
 		f.CascadeTexel[c] = 2 * radius / size
