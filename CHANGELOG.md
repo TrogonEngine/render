@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.0-alpha.3 - 2026-12-14
+
+### Added
+
+- feat(scene2d): add a 2D sprite scene beside the 3D renderer ([#13](https://github.com/TrogonEngine/render/pull/13))
+
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0-alpha.2...v0.1.0-alpha.3)
+
 ## v0.1.0-alpha.2 - 2026-12-14
 
 ### Added
