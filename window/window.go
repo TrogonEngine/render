@@ -57,6 +57,11 @@ type Config struct {
 	// TextInput forwards committed text separately from key bindings.
 	TextInput bool
 	Title     string
+	// AppID names the application to the desktop: the Wayland app ID and
+	// the X11 WM_CLASS. Use the reverse-DNS ID the desktop entry is named
+	// after, so the shell shows its name and icon for the window. Empty
+	// keeps gogpu's default.
+	AppID string
 	// Width and Height are the client area in logical units. Zero means
 	// 960 by 540.
 	Width, Height int
@@ -212,6 +217,7 @@ func New(cfg Config) *Plugin {
 	}
 	gc := gogpu.DefaultConfig().
 		WithTitle(cfg.Title).
+		WithAppID(cfg.AppID).
 		WithSize(cfg.Width, cfg.Height).
 		WithResizable(!cfg.Fixed).
 		WithVSync(!cfg.NoVSync).
