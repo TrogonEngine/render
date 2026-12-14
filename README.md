@@ -49,6 +49,19 @@ Run `go test -count=1 -v . -run '^TestAntiAliasing'` for the software check.
 On a Vulkan machine, set `GOD3_GFX_BACKEND=vulkan` to include MSAA. Set
 `TROGON_AA_OUT` to an existing directory to save the native-resolution PNGs.
 
+## 2D scene
+
+[scene2d](scene2d) draws sprites after tone mapping, alone or over a 3D view.
+Sprites sort by layer, then by order in the scene. Hit testing uses the same
+snapped pixel rectangles as drawing. The sample takes `core.InputEvent`
+values headlessly and on screen.
+
+Run `go test -count=1 -v ./scene2d` for the software check. It covers integer
+and fractional scaling, hit testing, draw order, a drag and the overlay on the
+3D test scene. Set `TROGON_SCENE2D_OUT` to an existing directory to save the
+PNGs. Run the same sample in a window with
+`go run ./cmd/scene2d -integer -3d`, then drag a tile with the left button.
+
 ## Releases
 
 This module has its own [version](VERSION). A release tag must match that file. The [SDK](https://github.com/TrogonEngine/trogon) tests compatible updates before adopting them.
