@@ -49,6 +49,35 @@ Run `go test -count=1 -v . -run '^TestAntiAliasing'` for the software check.
 On a Vulkan machine, set `GOD3_GFX_BACKEND=vulkan` to include MSAA. Set
 `TROGON_AA_OUT` to an existing directory to save the native-resolution PNGs.
 
+## World-space UI
+
+[worldui](worldui) shows [gameui](https://github.com/TrogonEngine/gameui)
+screens on panels in the 3D scene, such as a terminal on a wall. Paint a
+laid-out frame to an image and pass both to `Panel.Show`. The pass draws
+panels texel for texel after tone mapping and hides pixels behind scene
+depth. `Pass.Pick` casts the pointer's pixel onto the panels and hit-tests
+the texel drawn there. `SetProbe` and `ProbeDepth` read the scene depth under
+the pointer from the frame drawn, so hidden controls are not hit. `Clicker`
+activates a control once per press and release over it.
+
+Run `go test -count=1 -v ./worldui` for the software check. It compares every
+pixel with the hit test at several panel sizes, distances and angles, clicks
+controls through the depth probe and hides one behind a cube. Set
+`TROGON_WORLDUI_OUT` to an existing directory to save the PNGs.
+
+## 2D scene
+
+[scene2d](scene2d) draws sprites after tone mapping, alone or over a 3D view.
+Sprites sort by layer, then by order in the scene. Hit testing uses the same
+snapped pixel rectangles as drawing. The sample takes `core.InputEvent`
+values headlessly and on screen.
+
+Run `go test -count=1 -v ./scene2d` for the software check. It covers integer
+and fractional scaling, hit testing, draw order, a drag and the overlay on the
+3D test scene. Set `TROGON_SCENE2D_OUT` to an existing directory to save the
+PNGs. Run the same sample in a window with
+`go run ./cmd/scene2d -integer -3d`, then drag a tile with the left button.
+
 ## Releases
 
 This module has its own [version](VERSION). A release tag must match that file. The [SDK](https://github.com/TrogonEngine/trogon) tests compatible updates before adopting them.
