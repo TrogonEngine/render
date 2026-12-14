@@ -49,6 +49,22 @@ Run `go test -count=1 -v . -run '^TestAntiAliasing'` for the software check.
 On a Vulkan machine, set `GOD3_GFX_BACKEND=vulkan` to include MSAA. Set
 `TROGON_AA_OUT` to an existing directory to save the native-resolution PNGs.
 
+## World-space UI
+
+[worldui](worldui) shows [gameui](https://github.com/TrogonEngine/gameui)
+screens on panels in the 3D scene, such as a terminal on a wall. Paint a
+laid-out frame to an image and pass both to `Panel.Show`. The pass draws
+panels texel for texel after tone mapping and hides pixels behind scene
+depth. `Pass.Pick` casts the pointer's pixel onto the panels and hit-tests
+the texel drawn there. `SetProbe` and `ProbeDepth` read the scene depth under
+the pointer from the frame drawn, so hidden controls are not hit. `Clicker`
+activates a control once per press and release over it.
+
+Run `go test -count=1 -v ./worldui` for the software check. It compares every
+pixel with the hit test at several panel sizes, distances and angles, clicks
+controls through the depth probe and hides one behind a cube. Set
+`TROGON_WORLDUI_OUT` to an existing directory to save the PNGs.
+
 ## 2D scene
 
 [scene2d](scene2d) draws sprites after tone mapping, alone or over a 3D view.
