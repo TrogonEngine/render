@@ -115,6 +115,42 @@ func TestClustersCoverLights(t *testing.T) {
 	t.Logf("%d entries, %d in the lights' boxes", total, loose)
 }
 
+// A light around the camera touches every tile of the screen, yet few of
+// the clusters in them. Counting them all overflowed the index list in a
+// room of many lights, and the dimmest ones went out as the camera turned.
+func TestClustersHoldLightsAroundCamera(t *testing.T) {
+	proj := gfx.PerspectiveReverseZ(1, 16.0/9, 0.1)
+	view := mgl32.Ident4()
+	entries := func(exact bool) (int, int) {
+		rng := rand.New(rand.NewPCG(3, 4))
+		var lb lightBuffers
+		lb.reset()
+		if exact {
+			lb.setView(view, proj)
+		}
+		for range MaxLights {
+			p := mgl32.Vec3{rng.Float32()*6 - 3, rng.Float32()*3 - 1.5, rng.Float32()*-6 + 0.5}
+			l := gfx.Light{Intensity: 1, Range: 0.6, Position: p}
+			if rng.IntN(6) == 0 {
+				l.Type, l.Range, l.Direction, l.Outer = gfx.LightSpot, 6, mgl32.Vec3{0, -1, 0}, 0.5
+			}
+			if s := lightSpan(&l, view, proj, 0.1); !s.empty() {
+				lb.add(&l, -1, s)
+			}
+		}
+		lost := lb.fill()
+		return len(lb.indexData) / 4, lost
+	}
+	if _, lost := entries(false); lost == 0 {
+		t.Fatal("the lights' boxes fit: the test proves nothing")
+	}
+	n, lost := entries(true)
+	if lost != 0 {
+		t.Fatalf("%d entries lost, %d kept", lost, n)
+	}
+	t.Logf("%d of %d entries", n, maxClusterIndices)
+}
+
 // Binning a frame allocates nothing once the arrays have grown.
 func TestClusterBinningAllocs(t *testing.T) {
 	view := mgl32.LookAtV(mgl32.Vec3{0, 3, 6}, mgl32.Vec3{}, mgl32.Vec3{0, 1, 0})
