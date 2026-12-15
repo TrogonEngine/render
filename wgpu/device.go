@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
@@ -129,6 +130,7 @@ type Device struct {
 	bindGroups core.Arena[bindGroupObj]
 	samplers   core.Arena[samplerObj]
 	stats      gfx.DeviceStats
+	heap       heapReport
 
 	// Render-thread state, used by Submit, Wait and ReadTexture.
 	cbs      []inflightCB
@@ -986,6 +988,9 @@ func (d *Device) Stats() gfx.DeviceStats {
 	defer d.mu.Unlock()
 	s := d.stats
 	s.Live = d.liveLocked()
+	if m, ok := any(d.ad).(memoryBudgeter); ok && d.ad != nil {
+		s.HeapBudget, s.HeapUsage = d.heap.read(m, time.Now(), s.Memory.Total())
+	}
 	return s
 }
 
