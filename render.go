@@ -147,6 +147,7 @@ type batch struct {
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
 	autoScale bool
+	opts      playerOptions
 	aa        AntiAliasing
 	jointData []byte
 	cull      cullState // cluster culling
