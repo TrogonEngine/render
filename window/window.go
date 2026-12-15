@@ -146,6 +146,7 @@ type Plugin struct {
 	// nil. Written by Drive between runs of gogpu's loop.
 	fellBack error
 
+	maxFPS atomic.Int32
 	native nativeWindow // OS queries gogpu does not offer (main thread only)
 	// updateThread is the OS thread of the last update callback; 0 before
 	// the first.
@@ -224,8 +225,17 @@ func New(cfg Config) *Plugin {
 		WithOptionalFeatures(gpupolicy.OptionalFeatures).
 		WithContinuousRender(cfg.NeedsDraw == nil)
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
-	return &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc), x11: runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != ""}
+	p := &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc), x11: runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != ""}
+	p.SetMaxFPS(cfg.MaxFPS)
+	return p
 }
+
+// SetMaxFPS changes [Config.MaxFPS] from the next frame on. Zero or less
+// removes the cap. It may be called from any goroutine.
+func (p *Plugin) SetMaxFPS(fps int) { p.maxFPS.Store(int32(min(max(fps, 0), 1000))) }
+
+// MaxFPS returns the cap, or zero for none.
+func (p *Plugin) MaxFPS() int { return int(p.maxFPS.Load()) }
 
 // ID implements [core.Plugin].
 func (*Plugin) ID() string { return "window" }
@@ -553,9 +563,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 	}
 	period := func() time.Duration { return time.Second / time.Duration(app.FrameConfig().TickRate) }
 	var limit *core.FrameLimiter
-	if p.cfg.MaxFPS > 0 {
-		limit = core.NewFrameLimiter(time.Second / time.Duration(p.cfg.MaxFPS))
-	}
+	var limited int32
 
 	p.gp.OnSurfaceLost(func(err error) {
 		p.count(func(s *Stats) { s.SurfaceLosses++ })
@@ -608,6 +616,12 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 				timing.RecordInputPresent(now.Sub(drawn.At))
 			}
 			drawn = core.InputStamp{}
+		}
+		if fps := p.maxFPS.Load(); fps != limited {
+			limited, limit = fps, nil
+			if fps > 0 {
+				limit = core.NewFrameLimiter(time.Second / time.Duration(fps))
+			}
 		}
 		if limit != nil {
 			limit.Wait()

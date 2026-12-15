@@ -77,10 +77,8 @@ func (r *Renderer) SetPreset(name string) error {
 		return nil
 	}
 	if name == "Low" && r.autoScale {
-		for _, e := range r.passes.entries {
-			if e.order >= gfx.PassPost && !e.own {
-				return fmt.Errorf("render: native post passes cannot attach scaled scene depth")
-			}
+		if err := r.scalable(); err != nil {
+			return err
 		}
 	}
 	return r.setQuality(name, r.cfg.AntiAliasing)
@@ -119,8 +117,7 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 			r.freeTargets(&r.views[i], true)
 		}
 	}
-	r.ctx.Packet = nil
-	r.drawn = false
+	r.invalidate()
 	r.stats.Preset = name
 	return nil
 }
