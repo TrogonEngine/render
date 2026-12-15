@@ -2,7 +2,7 @@
 
 Extract scenes with [scenerender](scenerender). Use [window](window) and [wgpu](wgpu) for desktop rendering or [null](null) for CPU-only builds. Run `go generate .` to refresh shader types.
 
-Copy the [fork replacements](go.mod) into your app, including [platform](https://github.com/TrogonEngine/platform) for window feature negotiation and [gpu](https://github.com/TrogonEngine/gpu) for device access.
+Window feature negotiation comes from [platform](https://github.com/TrogonEngine/platform) and device access from [gpu](https://github.com/TrogonEngine/gpu).
 
 Go 1.27.1 · `GOWORK=off CGO_ENABLED=0 go test -short ./...`
 

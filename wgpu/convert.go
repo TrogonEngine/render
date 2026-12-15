@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/gogpu/gputypes"
-	gw "github.com/gogpu/wgpu"
+	gw "github.com/trogonengine/gpu"
 
 	"github.com/trogonengine/core/contracts/gfx"
 )

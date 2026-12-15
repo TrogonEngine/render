@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/gogpu/gogpu"
 	"github.com/gogpu/gpucontext"
+	gogpu "github.com/trogonengine/platform"
 
 	"github.com/trogonengine/core"
 )

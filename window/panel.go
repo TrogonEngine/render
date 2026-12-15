@@ -5,8 +5,8 @@ import (
 	"image"
 	"time"
 
-	"github.com/gogpu/gogpu"
 	"github.com/gogpu/gpucontext"
+	gogpu "github.com/trogonengine/platform"
 )
 
 // DrawPanel composites the UI after the 3D pass. The caller supplies a

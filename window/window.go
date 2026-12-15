@@ -39,11 +39,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gogpu/gogpu"
-	gpuapi "github.com/gogpu/gogpu/gpu/types"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
-	gw "github.com/gogpu/wgpu"
+	gw "github.com/trogonengine/gpu"
+	gogpu "github.com/trogonengine/platform"
+	gpuapi "github.com/trogonengine/platform/gpu/types"
 
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"

@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/gogpu/gputypes"
-	gw "github.com/gogpu/wgpu"
+	gw "github.com/trogonengine/gpu"
 
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/internal/gpupolicy"
