@@ -10,8 +10,8 @@ require (
 	github.com/gogpu/gputypes v0.9.2
 	github.com/trogonengine/core v0.0.0-20261213010916-26ec47ad9a0d
 	github.com/trogonengine/gameui v0.1.0-alpha.1
-	github.com/trogonengine/gpu v0.0.0-20261215163406-431d74e736a7
-	github.com/trogonengine/platform v0.56.1-0.20261215163444-dbfb984020a6
+	github.com/trogonengine/gpu v0.0.0-20261215163710-fbc50f2bd0f4
+	github.com/trogonengine/platform v0.56.1-0.20261215163738-7d478b9e61bc
 	golang.org/x/sys v0.47.0
 )
 
