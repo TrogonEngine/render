@@ -155,6 +155,29 @@ func (r *Renderer) msaa() bool {
 	return r.aa == AAMSAA4x
 }
 
+// PrewarmSettings makes the renderer build the pipelines every value of
+// [Renderer.SetAntiAliasing] and [Renderer.SetPreset] needs, not only the
+// current ones, so that a settings menu never waits for a compile. Call it
+// between frames, before the scene's materials are loaded where possible.
+func (r *Renderer) PrewarmSettings(outputs ...gfx.TextureFormat) {
+	if r.closed || r.allSettings {
+		return
+	}
+	r.allSettings = true
+	r.cache.Request(r.BuiltinKeys(outputs...)...)
+	if r.anyMSAA() {
+		for _, m := range r.materials.All() {
+			r.requestSamples(m.lit)
+		}
+	}
+}
+
+// anyMSAA reports whether a setting the player may choose needs the
+// multisampled pipelines. The software driver has none.
+func (r *Renderer) anyMSAA() bool {
+	return r.allSettings && r.dev.Caps().Backend != gfx.BackendSoftware
+}
+
 func multisampled(k gfx.PipelineKey, write bool) gfx.PipelineKey {
 	k.SampleCount = 4
 	k.Depth.Write = write
