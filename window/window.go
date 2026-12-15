@@ -147,7 +147,14 @@ type Plugin struct {
 	fellBack error
 
 	maxFPS atomic.Int32
-	native nativeWindow // OS queries gogpu does not offer (main thread only)
+	vsync  atomic.Bool
+
+	display      displayHost
+	monitors     atomic.Pointer[[]gogpu.Monitor]
+	fullscreenOn string          // main thread only
+	pacer        pacer           // main thread only
+	periods      []time.Duration // pace's scratch
+	native       nativeWindow    // OS queries gogpu does not offer (main thread only)
 	// updateThread is the OS thread of the last update callback; 0 before
 	// the first.
 	updateThread atomic.Int64
@@ -226,6 +233,8 @@ func New(cfg Config) *Plugin {
 		WithContinuousRender(cfg.NeedsDraw == nil)
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
 	p := &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc), x11: runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != ""}
+	p.display = p.gp
+	p.vsync.Store(!cfg.NoVSync)
 	p.SetMaxFPS(cfg.MaxFPS)
 	return p
 }
@@ -256,7 +265,7 @@ func (p *Plugin) Init(app *core.App) error {
 	}
 	app.SetResource[platform.Window](p)
 	app.SetResource[gfx.Surface](p)
-	return nil
+	return p.startDisplay(app)
 }
 
 // Shutdown removes the resources. The window itself closes when Drive
@@ -476,6 +485,8 @@ func (p *Plugin) Drive(ctx context.Context, app *core.App) error {
 		p.fellBack = fallBack
 		p.gc = p.gc.WithGraphicsAPI(gpuapi.GraphicsAPISoftware)
 		p.gp = gogpu.NewApp(p.gc)
+		p.gp.SetVSync(p.vsync.Load())
+		p.display = p.gp
 	}
 }
 
@@ -643,7 +654,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 		}
 		dt := now.Sub(last)
 		last = now
-		if err := app.FrameUpdate(dt); err != nil {
+		if err := app.FrameUpdate(p.pace(dt)); err != nil {
 			fail(fmt.Errorf("window: FrameUpdate: %w", err))
 			return
 		}
