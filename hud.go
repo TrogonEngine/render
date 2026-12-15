@@ -16,8 +16,9 @@ type surfaceHUD struct {
 }
 
 // SetSurfaceHUD stages an sRGB overlay with transparent gaps for the built-in tone mapper.
-// Call before Render on the draw thread. Reuse immutable images of the
-// same size across swaps. A nil image hides the prompt without an upload.
+// Call before Render on the draw thread. Reuse immutable images
+// across swaps. One of another size, such as after a resize of the window,
+// makes a new texture. A nil image hides the prompt without an upload.
 func (r *Renderer) SetSurfaceHUD(img *image.RGBA, dpi float32) error {
 	return r.SetSurfaceHUDFade(img, dpi, 0)
 }
@@ -36,10 +37,8 @@ func (r *Renderer) SetSurfaceHUDFade(img *image.RGBA, dpi float32, fade uint8) e
 		if w <= 0 || height <= 0 || img.Stride != w*4 || img.Stride <= 0 || height > len(img.Pix)/img.Stride {
 			return fmt.Errorf("render: invalid HUD image")
 		}
-		if h.image != nil && h.image.Rect.Size() != img.Rect.Size() {
-			return fmt.Errorf("render: HUD size changed")
-		}
-		created := h.texture == 0
+		old := h.texture
+		created := old == 0 || h.image.Rect.Size() != img.Rect.Size()
 		if created {
 			tex, err := r.dev.CreateTexture(&gfx.TextureDesc{Label: "surface.hud", Width: uint32(w), Height: uint32(height), Format: gfx.FormatRGBA8UnormSRGB, Usage: gfx.TextureSampled | gfx.TextureCopyDst, Tag: gfx.MemTexture})
 			if err != nil {
@@ -50,9 +49,18 @@ func (r *Renderer) SetSurfaceHUDFade(img *image.RGBA, dpi float32, fade uint8) e
 		if err := r.dev.WriteTexture(h.texture, 0, 0, img.Pix[:img.Stride*height]); err != nil {
 			if created {
 				r.Defer(h.texture.Resource())
-				h.texture = 0
+				h.texture = old
 			}
 			return err
+		}
+		if created && old != 0 {
+			r.Defer(old.Resource())
+			for i := range r.views { // the next frame binds the new one
+				if t := &r.views[i]; t.hudGroup != 0 {
+					r.Defer(t.hudGroup.Resource())
+					t.hudGroup = 0
+				}
+			}
 		}
 		h.image = img
 	}
