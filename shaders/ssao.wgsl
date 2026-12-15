@@ -16,13 +16,33 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return fullscreen(i, 0.0);
 }
 
+// A camera's projection, and its inverse, scale x and y and mix in nothing
+// but depth, so a few of the 16 products are enough.
+fn depth_at(px: vec2<i32>) -> f32 {
+    let q = clamp(px, vec2<i32>(0), vec2<i32>(frame.viewport.xy) - vec2<i32>(1));
+    return max(textureLoad(scene_depth, q, 0), 1e-7);
+}
+
 fn view_pos(px: vec2<i32>) -> vec3<f32> {
-    let size = vec2<i32>(frame.viewport.xy) - vec2<i32>(1);
-    let q = clamp(px, vec2<i32>(0), size);
-    let d = textureLoad(scene_depth, q, 0);
+    let q = clamp(px, vec2<i32>(0), vec2<i32>(frame.viewport.xy) - vec2<i32>(1));
+    let d = depth_at(q);
     let uv = (vec2<f32>(q) + 0.5) * frame.viewport.zw;
-    let v = frame.inv_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(d, 1e-7), 1.0);
-    return v.xyz / v.w;
+    let at = frame.inv_proj[2] * d + frame.inv_proj[3];
+    let xy = vec2<f32>(frame.inv_proj[0].x * (uv.x * 2.0 - 1.0), frame.inv_proj[1].y * (1.0 - uv.y * 2.0));
+    return vec3<f32>(xy + at.xy, at.z) / at.w;
+}
+
+// The view-space z of what the image shows at px: view_pos(px).z.
+fn view_z(px: vec2<i32>) -> f32 {
+    let at = frame.inv_proj[2].zw * depth_at(px) + frame.inv_proj[3].zw;
+    return at.x / at.y;
+}
+
+// Where a view-space point lies in the image (0 to 1), and its w.
+fn image_uv(s: vec3<f32>) -> vec3<f32> {
+    let at = frame.proj[2].xyw * s.z + frame.proj[3].xyw;
+    let xy = vec2<f32>(frame.proj[0].x * s.x, frame.proj[1].y * s.y) + at.xy;
+    return vec3<f32>(xy / at.z * vec2<f32>(0.5, -0.5) + 0.5, at.z);
 }
 
 @fragment
@@ -55,18 +75,16 @@ fn contact_shadow(px: vec2<i32>, p: vec3<f32>) -> f32 {
     let bias = 0.002 * -p.z + 0.01;
     for (var i = 0; i < CONTACT_STEPS; i = i + 1) {
         let s = p + l * (step * (f32(i) + jitter + 0.5));
-        let c = frame.proj * vec4<f32>(s, 1.0);
-        if (c.w <= 0.0) {
+        let uv = image_uv(s);
+        if (uv.z <= 0.0) {
             return 1.0;
         }
-        let uv = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
         if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
             return 1.0;
         }
-        let q = view_pos(vec2<i32>(uv * frame.viewport.xy));
         // In front of the ray (nearer the camera), but not by so much that
         // it is a separate object far in front.
-        let gap = q.z - s.z;
+        let gap = view_z(vec2<i32>(uv.xy * frame.viewport.xy)) - s.z;
         if (gap > bias && gap < CONTACT_THICKNESS) {
             // Fade out towards the ray's end so the shadow has no hard tip.
             return f32(i) / f32(CONTACT_STEPS);
@@ -117,14 +135,13 @@ fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
     for (var i = 0; i < 12; i = i + 1) {
         let k = kernel[i];
         let s = p + (t * k.x + b * k.y + n * k.z) * AO_RADIUS;
-        let c = frame.proj * vec4<f32>(s, 1.0);
-        if (c.w <= 0.0) {
+        let uv = image_uv(s);
+        if (uv.z <= 0.0) {
             continue;
         }
-        let uv = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-        let q = view_pos(vec2<i32>(uv * frame.viewport.xy));
-        let range = clamp(AO_RADIUS / max(abs(p.z - q.z), 1e-4), 0.0, 1.0);
-        if (q.z >= s.z + 0.03) {
+        let z = view_z(vec2<i32>(uv.xy * frame.viewport.xy));
+        let range = clamp(AO_RADIUS / max(abs(p.z - z), 1e-4), 0.0, 1.0);
+        if (z >= s.z + 0.03) {
             occluded = occluded + range;
         }
     }

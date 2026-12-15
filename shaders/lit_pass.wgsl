@@ -15,6 +15,6 @@
 // Ray-traced mirror reflections (rgb, a 1 where a ray hit the scene), when
 // frame.soft.w is on.
 @group(1) @binding(10) var rt_reflections: texture_2d<f32>;
-// The irradiance volume's probes (frame.gi_*): four vec4s each, the rgb of
-// L1 spherical harmonics coefficients c0..c3 of E(n)/pi.
+// The irradiance volume's probes (frame.gi_*): three vec4s each, for red,
+// green and blue, the L1 spherical harmonics coefficients c0..c3 of E(n)/pi.
 @group(1) @binding(11) var<storage, read> gi_probes: array<vec4<f32>>;

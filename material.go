@@ -77,7 +77,7 @@ func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
 		return 0, err
 	}
 	r.cache.Request(m.keys()...)
-	if r.msaa() {
+	if r.msaa() || r.anyMSAA() {
 		r.requestSamples(m.lit)
 	}
 	return gfx.MaterialID(r.materials.Insert(m)), nil

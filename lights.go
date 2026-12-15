@@ -88,11 +88,11 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	t.cascades, t.slots = 0, 0
 	// The AO pass draws ambient occlusion and the sun's contact shadows.
 	contact := f.Soft[1] > 0
-	t.aoOn = r.builtins && (!r.low() && !p.Environment.NoAO || contact)
+	t.aoOn = r.builtins && (r.ambientOcclusion(p) || contact)
 	if t.aoOn {
 		f.Env[3] = 1
 	}
-	if !r.low() && !p.Environment.NoAO {
+	if r.ambientOcclusion(p) {
 		f.Soft[2] = 1
 	}
 	if !r.builtins {
@@ -111,7 +111,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		f.HudOpacity = r.hud.opacity
 	}
 	r.fillIrradiance(p, f)
-	t.bloomOn = !p.Environment.NoBloom && t.bloomN > 0
+	t.bloomOn = !p.Environment.NoBloom && !r.opts.noBloom && t.bloomN > 0
 	if t.bloomOn {
 		s := p.Environment.Bloom
 		if s == 0 {
@@ -134,6 +134,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	near := projNear(v.Proj)
 	lb := &t.lb
 	lb.reset()
+	lb.setView(v.View, v.Proj)
 	n := 0
 	for _, i := range order {
 		l := &p.Lights[i]
@@ -148,7 +149,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		n++
 		t.picked[i] = t.frames
 		slot := float32(-1)
-		if l.Shadows {
+		if l.Shadows && !r.opts.noShadows {
 			if need := slotsOf(l); t.slots+need <= r.shadowSlots() {
 				slot = float32(t.slots)
 				r.lightSlots(l, t)
@@ -188,7 +189,7 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	}
 	f.SunDir = dir.Vec4(0)
 	f.SunColor = p.Sun.Color.Vec4(p.Sun.Ambient)
-	f.Env = mgl32.Vec4{orOne(p.Environment.Intensity), orOne(p.Environment.Exposure), float32(r.envMips() - 1), 0}
+	f.Env = mgl32.Vec4{orOne(p.Environment.Intensity), r.exposure(p), float32(r.envMips() - 1), 0}
 	f.Viewport = mgl32.Vec4{float32(w), float32(h), 1 / float32(w), 1 / float32(h)}
 	f.TargetSize = mgl32.Vec4{float32(tw), float32(th), 1 / float32(tw), 1 / float32(th)}
 	angle := p.Sun.Angle
@@ -334,7 +335,11 @@ func upFor(dir mgl32.Vec3) mgl32.Vec3 {
 }
 
 func (r *Renderer) sunShadows(p *gfx.FramePacket) bool {
-	return r.builtins && p.Sun.Shadows && p.Sun.Direction.Len() > 0
+	return r.builtins && !r.opts.noShadows && p.Sun.Shadows && p.Sun.Direction.Len() > 0
+}
+
+func (r *Renderer) ambientOcclusion(p *gfx.FramePacket) bool {
+	return !r.low() && !r.opts.noAO && !p.Environment.NoAO
 }
 
 // fitCascades splits the view's shadow distance into the sun's cascades

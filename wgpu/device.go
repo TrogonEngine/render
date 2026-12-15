@@ -1,4 +1,4 @@
-// Package wgpu is the GPU backend on github.com/gogpu/wgpu, with no cgo.
+// Package wgpu is the GPU backend on github.com/trogonengine/gpu, with no cgo.
 //
 // It implements [gfx.Device] on Vulkan, DX12, Metal, GLES and wgpu's
 // software backend. Every gogpu type stops at this package (§1): the rest of
@@ -20,10 +20,11 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
-	gw "github.com/gogpu/wgpu"
+	gw "github.com/trogonengine/gpu"
 
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
@@ -129,6 +130,7 @@ type Device struct {
 	bindGroups core.Arena[bindGroupObj]
 	samplers   core.Arena[samplerObj]
 	stats      gfx.DeviceStats
+	heap       heapReport
 
 	// Render-thread state, used by Submit, Wait and ReadTexture.
 	cbs      []inflightCB
@@ -986,6 +988,9 @@ func (d *Device) Stats() gfx.DeviceStats {
 	defer d.mu.Unlock()
 	s := d.stats
 	s.Live = d.liveLocked()
+	if m, ok := any(d.ad).(memoryBudgeter); ok && d.ad != nil {
+		s.HeapBudget, s.HeapUsage = d.heap.read(m, time.Now(), s.Memory.Total())
+	}
 	return s
 }
 

@@ -39,11 +39,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gogpu/gogpu"
-	gpuapi "github.com/gogpu/gogpu/gpu/types"
 	"github.com/gogpu/gpucontext"
 	"github.com/gogpu/gputypes"
-	gw "github.com/gogpu/wgpu"
+	gw "github.com/trogonengine/gpu"
+	gogpu "github.com/trogonengine/platform"
+	gpuapi "github.com/trogonengine/platform/gpu/types"
 
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
@@ -146,7 +146,15 @@ type Plugin struct {
 	// nil. Written by Drive between runs of gogpu's loop.
 	fellBack error
 
-	native nativeWindow // OS queries gogpu does not offer (main thread only)
+	maxFPS atomic.Int32
+	vsync  atomic.Bool
+
+	display      displayHost
+	monitors     atomic.Pointer[[]gogpu.Monitor]
+	fullscreenOn string          // main thread only
+	pacer        pacer           // main thread only
+	periods      []time.Duration // pace's scratch
+	native       nativeWindow    // OS queries gogpu does not offer (main thread only)
 	// updateThread is the OS thread of the last update callback; 0 before
 	// the first.
 	updateThread atomic.Int64
@@ -224,8 +232,19 @@ func New(cfg Config) *Plugin {
 		WithOptionalFeatures(gpupolicy.OptionalFeatures).
 		WithContinuousRender(cfg.NeedsDraw == nil)
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
-	return &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc), x11: runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != ""}
+	p := &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc), x11: runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != ""}
+	p.display = p.gp
+	p.vsync.Store(!cfg.NoVSync)
+	p.SetMaxFPS(cfg.MaxFPS)
+	return p
 }
+
+// SetMaxFPS changes [Config.MaxFPS] from the next frame on. Zero or less
+// removes the cap. It may be called from any goroutine.
+func (p *Plugin) SetMaxFPS(fps int) { p.maxFPS.Store(int32(min(max(fps, 0), 1000))) }
+
+// MaxFPS returns the cap, or zero for none.
+func (p *Plugin) MaxFPS() int { return int(p.maxFPS.Load()) }
 
 // ID implements [core.Plugin].
 func (*Plugin) ID() string { return "window" }
@@ -246,7 +265,7 @@ func (p *Plugin) Init(app *core.App) error {
 	}
 	app.SetResource[platform.Window](p)
 	app.SetResource[gfx.Surface](p)
-	return nil
+	return p.startDisplay(app)
 }
 
 // Shutdown removes the resources. The window itself closes when Drive
@@ -466,6 +485,8 @@ func (p *Plugin) Drive(ctx context.Context, app *core.App) error {
 		p.fellBack = fallBack
 		p.gc = p.gc.WithGraphicsAPI(gpuapi.GraphicsAPISoftware)
 		p.gp = gogpu.NewApp(p.gc)
+		p.gp.SetVSync(p.vsync.Load())
+		p.display = p.gp
 	}
 }
 
@@ -553,9 +574,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 	}
 	period := func() time.Duration { return time.Second / time.Duration(app.FrameConfig().TickRate) }
 	var limit *core.FrameLimiter
-	if p.cfg.MaxFPS > 0 {
-		limit = core.NewFrameLimiter(time.Second / time.Duration(p.cfg.MaxFPS))
-	}
+	var limited int32
 
 	p.gp.OnSurfaceLost(func(err error) {
 		p.count(func(s *Stats) { s.SurfaceLosses++ })
@@ -609,6 +628,12 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 			}
 			drawn = core.InputStamp{}
 		}
+		if fps := p.maxFPS.Load(); fps != limited {
+			limited, limit = fps, nil
+			if fps > 0 {
+				limit = core.NewFrameLimiter(time.Second / time.Duration(fps))
+			}
+		}
 		if limit != nil {
 			limit.Wait()
 			now = time.Now()
@@ -629,7 +654,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 		}
 		dt := now.Sub(last)
 		last = now
-		if err := app.FrameUpdate(dt); err != nil {
+		if err := app.FrameUpdate(p.pace(dt)); err != nil {
 			fail(fmt.Errorf("window: FrameUpdate: %w", err))
 			return
 		}

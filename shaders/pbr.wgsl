@@ -44,16 +44,28 @@ fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse:
 const SHADOW_TAPS: i32 = 12;
 const MAX_FILTER_TEXELS: f32 = 10.0;
 
-fn shadow_noise(world: vec3<f32>) -> f32 {
-    let p = frame.view_proj * vec4<f32>(world, 1.0);
-    let px = (p.xy / p.w * vec2<f32>(0.5, -0.5) + 0.5) * frame.viewport.xy;
-    return fract(52.9829189 * fract(dot(floor(px), vec2<f32>(0.06711056, 0.00583715))));
+// The sine and cosine of the pixel's turn of the disk, which every shadow
+// of a fragment shares.
+fn shadow_spin(pos: vec2<f32>) -> vec2<f32> {
+    let a = fract(52.9829189 * fract(dot(floor(pos), vec2<f32>(0.06711056, 0.00583715)))) * 6.2831853;
+    return vec2<f32>(cos(a), sin(a));
 }
 
-fn vogel(i: i32, spin: f32) -> vec2<f32> {
-    let r = sqrt((f32(i) + 0.5) / f32(SHADOW_TAPS));
-    let a = f32(i) * 2.4 + spin * 6.2831853;
-    return vec2<f32>(cos(a), sin(a)) * r;
+// The disk before the turn: tap i lies at 2.4 i radians, sqrt((i + 0.5) /
+// SHADOW_TAPS) from the centre. One sine and cosine a tap and a light was
+// most of a fragment's cost on small GPUs.
+const VOGEL = array<vec2<f32>, 12>(
+    vec2<f32>(0.2041241, 0.0000000), vec2<f32>(-0.2607080, 0.2388123), vec2<f32>(0.0399376, -0.4546849),
+    vec2<f32>(0.3285473, 0.4286296), vec2<f32>(-0.6029957, -0.1067529), vec2<f32>(0.5712918, -0.3632616),
+    vec2<f32>(-0.1912204, 0.7107049), vec2<f32>(-0.3641984, -0.7016834), vec2<f32>(0.7904717, 0.2889426),
+    vec2<f32>(-0.8225548, 0.3392201), vec2<f32>(0.3967831, -0.8470910), vec2<f32>(0.2926046, 0.9341926));
+
+// vogel is tap i under a turn, which carries the disk's radius too. With
+// the radius applied afterwards, compilers keep the 12 turned taps from one
+// shadow to the next, and the shader runs out of registers.
+fn vogel(i: i32, turn: vec2<f32>) -> vec2<f32> {
+    let t = VOGEL[i];
+    return vec2<f32>(t.x * turn.x - t.y * turn.y, t.y * turn.x + t.x * turn.y);
 }
 
 fn in_map(uv: vec2<f32>, depth: f32) -> bool {
@@ -62,12 +74,13 @@ fn in_map(uv: vec2<f32>, depth: f32) -> bool {
 
 // The average depth of the casters within radius texels around uv
 // (reverse-Z: a caster is nearer the light, so deeper), and how many.
-fn blockers(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: f32) -> vec2<f32> {
+fn blockers(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: vec2<f32>) -> vec2<f32> {
     let size = 1.0 / frame.shadow.x;
+    let turn = spin * radius;
     var sum = 0.0;
     var n = 0.0;
     for (var i = 0; i < SHADOW_TAPS; i = i + 1) {
-        let p = clamp(uv * size + vogel(i, spin) * radius, vec2<f32>(0.0), vec2<f32>(size - 1.0));
+        let p = clamp(uv * size + vogel(i, turn), vec2<f32>(0.0), vec2<f32>(size - 1.0));
         let d = textureLoad(shadow_map, vec2<i32>(p), i32(layer), 0);
         if (d > depth) {
             sum = sum + d;
@@ -77,11 +90,11 @@ fn blockers(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: f32) -> ve
     return vec2<f32>(sum / max(n, 1.0), n);
 }
 
-fn shadow_filter(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: f32) -> f32 {
-    let t = frame.shadow.x;
+fn shadow_filter(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: vec2<f32>) -> f32 {
+    let turn = spin * (radius * frame.shadow.x);
     var s = 0.0;
     for (var i = 0; i < SHADOW_TAPS; i = i + 1) {
-        s = s + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vogel(i, spin) * radius * t, i32(layer), depth);
+        s = s + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vogel(i, turn), i32(layer), depth);
     }
     return s / f32(SHADOW_TAPS);
 }
@@ -89,7 +102,7 @@ fn shadow_filter(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: f32) 
 // Reverse-Z shadow maps: the caster nearest the light has the greatest
 // depth, so a receiver is lit when its depth, pushed towards the light by
 // the bias, is at least the stored one.
-fn sun_shadow(world: vec3<f32>, n: vec3<f32>, view_dist: f32) -> f32 {
+fn sun_shadow(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -> f32 {
     if (frame.sun_dir.w < 0.5) {
         return 1.0;
     }
@@ -109,7 +122,6 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, view_dist: f32) -> f32 {
     if (!in_map(uv, depth)) {
         return 1.0;
     }
-    let spin = shadow_noise(world);
     var radius = 1.0;
     if (frame.soft.x > 0.0) {
         // Casters up to 8 m towards the sun can widen the penumbra.
@@ -126,7 +138,7 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, view_dist: f32) -> f32 {
 }
 
 // The shadow of a point or spot light from shadow slot i.
-fn slot_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32) -> f32 {
+fn slot_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32, spin: vec2<f32>) -> f32 {
     let p = frame.slots[i] * vec4<f32>(world + n * (frame.shadow.z * 0.02 * dist), 1.0);
     if (p.w <= 0.0) {
         return 1.0;
@@ -139,7 +151,6 @@ fn slot_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32) -> f32 {
         return 1.0;
     }
     let sp = frame.slot_params[i];
-    let spin = shadow_noise(world);
     var radius = 1.0;
     if (sp.w > 0.0) {
         let dr = p.w;
@@ -169,28 +180,36 @@ fn cube_face(d: vec3<f32>) -> u32 {
     return select(5u, 4u, d.z > 0.0);
 }
 
-fn point_light(l: Light, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
-    let d = l.position_range.xyz - world;
+// point_light adds the light at index k. It reads each field where it is
+// used: a light behind the surface or out of reach costs one read, and
+// fewer values are held while the shadow is filtered.
+fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>) -> vec3<f32> {
+    let at = lights[k].position_range;
+    let d = at.xyz - world;
     let dist2 = max(dot(d, d), 1e-4);
+    let f = dist2 / (at.w * at.w);
+    if (dot(n, d) <= 0.0 || f >= 1.0) {
+        return vec3<f32>(0.0);
+    }
     let dir = d * inverseSqrt(dist2);
-    let r = l.position_range.w;
-    let f = dist2 / (r * r);
-    let window = clamp(1.0 - f * f, 0.0, 1.0);
+    let window = 1.0 - f * f;
     var atten = window * window / dist2;
-    if (l.direction_type.w > 0.5) {
-        let cd = dot(-dir, l.direction_type.xyz);
-        let s = clamp((cd - l.cone.x) * l.cone.y, 0.0, 1.0);
+    var slot = lights[k].color_shadow.w;
+    let spot = lights[k].direction_type;
+    if (spot.w > 0.5) {
+        let cone = lights[k].cone.xy;
+        let s = clamp((dot(-dir, spot.xyz) - cone.x) * cone.y, 0.0, 1.0);
         atten = atten * s * s;
-        if (atten > 0.0 && l.color_shadow.w >= 0.0) {
-            atten = atten * slot_shadow(u32(l.color_shadow.w), world, n, sqrt(dist2));
-        }
-    } else if (atten > 0.0 && l.color_shadow.w >= 0.0) {
-        atten = atten * slot_shadow(u32(l.color_shadow.w) + cube_face(world - l.position_range.xyz), world, n, sqrt(dist2));
+    } else if (slot >= 0.0) {
+        slot = slot + f32(cube_face(-d));
+    }
+    if (atten > 0.0 && slot >= 0.0) {
+        atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
     }
     if (atten <= 0.0) {
         return vec3<f32>(0.0);
     }
-    return shade(n, v, dir, l.color_shadow.rgb * atten, diffuse, f0, rough);
+    return shade(n, v, dir, lights[k].color_shadow.rgb * atten, diffuse, f0, rough);
 }
 
 // The light cluster of a pixel at a view distance.
