@@ -36,6 +36,12 @@ func TestClustersCoverLights(t *testing.T) {
 			Position: mgl32.Vec3{rng.Float32()*30 - 15, rng.Float32()*6 - 1, rng.Float32()*40 - 35},
 			Range:    0.2 + rng.Float32()*rng.Float32()*8})
 	}
+	for range 100 {
+		dir := mgl32.Vec3{rng.Float32()*2 - 1, rng.Float32()*2 - 1, rng.Float32()*2 - 1}
+		lights = append(lights, gfx.Light{Type: gfx.LightSpot, Intensity: 1, Direction: dir, Outer: 0.1 + rng.Float32()*1.4,
+			Position: mgl32.Vec3{rng.Float32()*30 - 15, rng.Float32()*6 - 1, rng.Float32()*40 - 35},
+			Range:    0.5 + rng.Float32()*10})
+	}
 	// A light just behind the near plane, reaching in front of it.
 	lights = append(lights, gfx.Light{Type: gfx.LightPoint, Intensity: 1, Position: mgl32.Vec3{0, 3, 6.05}, Range: 1})
 	order := make([]int32, len(lights))
@@ -44,9 +50,15 @@ func TestClustersCoverLights(t *testing.T) {
 	}
 	var lb lightBuffers
 	lb.reset()
+	lb.setView(view, proj)
 	near := projNear(proj)
+	loose := 0
 	for _, i := range order {
-		lb.add(&lights[i], -1, lightSpan(&lights[i], view, proj, near))
+		s := lightSpan(&lights[i], view, proj, near)
+		if !s.empty() {
+			loose += int((s.x1 - s.x0 + 1) * (s.y1 - s.y0 + 1) * (s.z1 - s.z0 + 1))
+		}
+		lb.add(&lights[i], -1, s)
 	}
 	if over := lb.fill(); over != 0 {
 		t.Fatalf("%d entries overflowed", over)
@@ -75,7 +87,12 @@ func TestClustersCoverLights(t *testing.T) {
 		}
 		c := clusterAt(px, py, w, h, d)
 		for i, l := range lights {
-			if world.Sub(l.Position).Len() < effectiveRange(&l)*0.999 {
+			to := world.Sub(l.Position)
+			_, outer := spotCone(&l)
+			if l.Type == gfx.LightSpot && to.Normalize().Dot(l.Direction.Normalize()) <= float32(math.Cos(float64(outer))) {
+				continue // beside its cone
+			}
+			if to.Len() < effectiveRange(&l)*0.999 {
 				checked++
 				if !listed(c, i) {
 					t.Fatalf("pixel (%v, %v) at %v m (%v from the eye) is in reach of light %d at %v (range %v) but its cluster %d does not list it",
@@ -92,6 +109,10 @@ func TestClustersCoverLights(t *testing.T) {
 	if avg := float64(total) / clusterCount; avg > 8 {
 		t.Errorf("%.1f lights per cluster on average, want few", avg)
 	}
+	if total*2 > loose {
+		t.Errorf("%d entries, want less than half of the %d in the lights' boxes", total, loose)
+	}
+	t.Logf("%d entries, %d in the lights' boxes", total, loose)
 }
 
 // Binning a frame allocates nothing once the arrays have grown.
@@ -107,6 +128,7 @@ func TestClusterBinningAllocs(t *testing.T) {
 	var lb lightBuffers
 	frame := func() {
 		lb.reset()
+		lb.setView(view, proj)
 		for _, i := range order {
 			lb.add(&lights[i], -1, lightSpan(&lights[i], view, proj, 0.1))
 		}
@@ -121,5 +143,23 @@ func TestClusterBinningAllocs(t *testing.T) {
 func TestClusterLogRange(t *testing.T) {
 	if want := math.Log(clusterFar / clusterNear); math.Abs(clusterLogRange-want) > 1e-12 {
 		t.Errorf("clusterLogRange is %v, want ln(%v/%v) = %v", clusterLogRange, float64(clusterFar), clusterNear, want)
+	}
+}
+
+func BenchmarkClusterBinning(b *testing.B) {
+	view := mgl32.LookAtV(mgl32.Vec3{0, 3, 6}, mgl32.Vec3{}, mgl32.Vec3{0, 1, 0})
+	proj := gfx.PerspectiveReverseZ(1, 16.0/9, 0.1)
+	lights := make([]gfx.Light, MaxLights)
+	for i := range lights {
+		lights[i] = gfx.Light{Type: gfx.LightType(i % 2), Position: mgl32.Vec3{float32(i%16) - 8, 2, -float32(i / 16)}, Range: 5, Intensity: 1}
+	}
+	var lb lightBuffers
+	for b.Loop() {
+		lb.reset()
+		lb.setView(view, proj)
+		for i := range lights {
+			lb.add(&lights[i], -1, lightSpan(&lights[i], view, proj, 0.1))
+		}
+		lb.fill()
 	}
 }

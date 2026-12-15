@@ -134,6 +134,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	near := projNear(v.Proj)
 	lb := &t.lb
 	lb.reset()
+	lb.setView(v.View, v.Proj)
 	n := 0
 	for _, i := range order {
 		l := &p.Lights[i]
