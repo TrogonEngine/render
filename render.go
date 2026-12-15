@@ -146,21 +146,23 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
-	autoScale bool
-	aa        AntiAliasing
-	jointData []byte
-	cull      cullState // cluster culling
-	quadOrder []quadDepth
-	instLOD   []uint8      // each instance's level this frame
-	mirror    []bool       // each instance's transform mirrors (negative determinant) this frame
-	spheres   []mgl32.Vec4 // each instance's world bounding sphere this frame
-	rt        rtScene      // ray tracing
-	gi        giState      // the irradiance volume
-	dev       gfx.Device
-	cfg       Config
-	log       *slog.Logger
-	cache     *pipelineCache
-	builtins  bool
+	autoScale   bool
+	allSettings bool // PrewarmSettings was called
+	opts        playerOptions
+	aa          AntiAliasing
+	jointData   []byte
+	cull        cullState // cluster culling
+	quadOrder   []quadDepth
+	instLOD     []uint8      // each instance's level this frame
+	mirror      []bool       // each instance's transform mirrors (negative determinant) this frame
+	spheres     []mgl32.Vec4 // each instance's world bounding sphere this frame
+	rt          rtScene      // ray tracing
+	gi          giState      // the irradiance volume
+	dev         gfx.Device
+	cfg         Config
+	log         *slog.Logger
+	cache       *pipelineCache
+	builtins    bool
 
 	passes   passList
 	deletion deletionQueue
@@ -382,7 +384,8 @@ func (r *Renderer) Pipelines() gfx.PipelineCache { return r.cache }
 
 // BuiltinKeys returns the pipeline keys of the built-in passes and the
 // default material for offscreen views (output format Config.ColorFormat)
-// and outputs of the given formats (window surfaces).
+// and outputs of the given formats (window surfaces). After
+// [Renderer.PrewarmSettings] they include those of every quality setting.
 func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 	keys := []gfx.PipelineKey{
 		depthKey(false), depthKey(true), shadowKey(false), shadowKey(true),
@@ -398,8 +401,17 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 			keys = append(keys, skinKey(k))
 		}
 	}
-	if r.msaa() {
+	if r.msaa() || r.anyMSAA() {
 		keys = append(keys, r.msKeys()...)
+	}
+	if r.allSettings {
+		for _, f := range append([]gfx.TextureFormat{r.cfg.ColorFormat}, outputs...) {
+			for _, fxaa := range []bool{false, true} {
+				if k := tonemapKey(f, fxaa); !slices.Contains(keys, k) {
+					keys = append(keys, k)
+				}
+			}
+		}
 	}
 	for _, f := range outputs {
 		for _, k := range []gfx.PipelineKey{r.tonemapKey(f), blitKey(f)} {

@@ -46,10 +46,9 @@ func (r *Renderer) prepareIrradiance(p *gfx.FramePacket) error {
 	}
 	g.data = g.data[:0]
 	for i := range v.SH {
-		for k := range 4 {
-			c := v.SH[i][k]
-			for _, f := range [4]float32{c[0], c[1], c[2], 0} {
-				g.data = binary.LittleEndian.AppendUint32(g.data, math.Float32bits(f))
+		for channel := range 3 {
+			for k := range 4 {
+				g.data = binary.LittleEndian.AppendUint32(g.data, math.Float32bits(v.SH[i][k][channel]))
 			}
 		}
 	}

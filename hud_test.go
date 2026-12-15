@@ -44,6 +44,12 @@ func TestSurfaceHUD(t *testing.T) {
 	if before != dev.Counts().Creates {
 		t.Fatal("recreated HUD resources")
 	}
+	group := r.views[0].hudGroup
+	draw(image.NewRGBA(image.Rect(0, 0, 880, 104)), 1)
+	if r.views[0].hudGroup == group || r.hud.image.Rect.Dx() != 880 || 1/r.frame.Hud[2] != 880 {
+		t.Fatal("the HUD has not grown")
+	}
+	draw(a, 1)
 	for _, size := range [][2]uint32{{1280, 800}, {2560, 1080}, {1024, 768}, {3840, 2160}, {300, 180}} {
 		dev.SetSurfaceSize(size[0], size[1])
 		draw(b, 2.25)

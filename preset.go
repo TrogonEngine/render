@@ -77,10 +77,8 @@ func (r *Renderer) SetPreset(name string) error {
 		return nil
 	}
 	if name == "Low" && r.autoScale {
-		for _, e := range r.passes.entries {
-			if e.order >= gfx.PassPost && !e.own {
-				return fmt.Errorf("render: native post passes cannot attach scaled scene depth")
-			}
+		if err := r.scalable(); err != nil {
+			return err
 		}
 	}
 	return r.setQuality(name, r.cfg.AntiAliasing)
@@ -119,8 +117,7 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 			r.freeTargets(&r.views[i], true)
 		}
 	}
-	r.ctx.Packet = nil
-	r.drawn = false
+	r.invalidate()
 	r.stats.Preset = name
 	return nil
 }
@@ -156,6 +153,29 @@ func (r *Renderer) bloomLevels(w, h uint32, dst *[maxBloomLevels][2]uint32) int 
 
 func (r *Renderer) msaa() bool {
 	return r.aa == AAMSAA4x
+}
+
+// PrewarmSettings makes the renderer build the pipelines every value of
+// [Renderer.SetAntiAliasing] and [Renderer.SetPreset] needs, not only the
+// current ones, so that a settings menu never waits for a compile. Call it
+// between frames, before the scene's materials are loaded where possible.
+func (r *Renderer) PrewarmSettings(outputs ...gfx.TextureFormat) {
+	if r.closed || r.allSettings {
+		return
+	}
+	r.allSettings = true
+	r.cache.Request(r.BuiltinKeys(outputs...)...)
+	if r.anyMSAA() {
+		for _, m := range r.materials.All() {
+			r.requestSamples(m.lit)
+		}
+	}
+}
+
+// anyMSAA reports whether a setting the player may choose needs the
+// multisampled pipelines. The software driver has none.
+func (r *Renderer) anyMSAA() bool {
+	return r.allSettings && r.dev.Caps().Backend != gfx.BackendSoftware
 }
 
 func multisampled(k gfx.PipelineKey, write bool) gfx.PipelineKey {

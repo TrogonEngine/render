@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	gpuapi "github.com/gogpu/gogpu/gpu/types"
 	"github.com/gogpu/gputypes"
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/core/contracts/platform"
+	gpuapi "github.com/trogonengine/platform/gpu/types"
 )
 
 // What the plugin reports before gogpu's loop runs: no device, no
