@@ -1,30 +1,37 @@
 # Trogon Render
 
-Extract scenes with [scenerender](scenerender). Use [window](window) and [wgpu](wgpu) for desktop rendering or [null](null) for CPU-only builds. Run `go generate .` to refresh shader types.
+Draws Trogon worlds in 3D and 2D, in a window or straight to a picture. It runs on the GPU or in software, with no C compiler. Windows come from [platform](https://github.com/TrogonEngine/platform) and GPU access from [gpu](https://github.com/TrogonEngine/gpu).
 
-Window feature negotiation comes from [platform](https://github.com/TrogonEngine/platform) and device access from [gpu](https://github.com/TrogonEngine/gpu).
+[Guide](https://trogonengine.github.io/guide/#render) · [All modules](https://trogonengine.github.io/#modules) · [Changelog](CHANGELOG.md)
 
-Go 1.27.1 · `GOWORK=off CGO_ENABLED=0 go test -short ./...`
-
-## Native GPU roadmap
-
-Windowed and headless rendering request the same [optional features](internal/gpupolicy/features.go). Vulkan uses the adapter’s limits and checks the minimum for built-in passes. Multi-draw culling needs both `MultiDrawIndirect` and `IndirectFirstInstance`. If either is missing, [batches above 32 instances](lod.go) skip meshlet culling.
-
-Next, check each pass against device limits. Start with a Vulkan pipeline that accepts SPIR-V from [shader](https://github.com/TrogonEngine/shader). Keep [compute ray tracing](raytrace.go) for devices without hardware ray queries.
-
-From the Linux SDK checkout, compare windowed and headless capabilities with `GOD3_GFX_BACKEND=vulkan xvfb-run -a go test -count=1 -v ./cmd/internal/integration -run TestVulkanWindowMatchesHeadless`.
-
-Run these checks from [Waterworks](https://github.com/TrogonEngine/waterworks) before and after each step. The benchmark needs a desktop.
+## Install
 
 ```sh
-export CGO_ENABLED=0 GOGPU_GRAPHICS_API=vulkan
-GOD3_GOLDEN_BACKENDS=vulkan go test -count=1 -v ./cmd/headless -run '^TestGoldenStoreMeshletCulling$'
-go run -tags dev ./cmd/game -bench=refgame.r5.find
+go get github.com/trogonengine/render@latest
 ```
 
-The [culling test](https://github.com/TrogonEngine/waterworks/blob/main/cmd/headless/store_cull_test.go) must run without skipping, cull at least 70% of meshlets and preserve every pixel. Compare `draws_p99` and `period_p99_ns` on the same GPU, driver, preset and resolution.
+Needs Go 1.27 or later.
 
-[Trogon SDK](https://github.com/TrogonEngine/trogon) · No project-wide license selected.
+## Try it
+
+```sh
+go run ./cmd/scene2d -integer -3d
+```
+
+It opens a window with sprites over a 3D scene. Drag a tile with the left button.
+
+## Packages
+
+| Package | What it does |
+| --- | --- |
+| [`render`](.) | The renderer: passes, shadows, materials, lighting and anti-aliasing |
+| [`scenerender`](scenerender) | Draws a world from the world store and the asset registry |
+| [`window`](window) | The engine's window, which drives the app's frames |
+| [`wgpu`](wgpu) | The GPU backend, without cgo |
+| [`null`](null) | The backend that draws nothing, for servers and tests |
+| [`scene2d`](scene2d) | Sprites, alone or over a 3D view |
+| [`worldui`](worldui) | Screens on panels in the 3D scene |
+| [`testscene`](testscene) | Shared reference geometry |
 
 ## Anti-aliasing
 
@@ -86,12 +93,6 @@ and fractional scaling, hit testing, draw order, a drag and the overlay on the
 PNGs. Run the same sample in a window with
 `go run ./cmd/scene2d -integer -3d`, then drag a tile with the left button.
 
-## Releases
-
-This module has its own [version](VERSION). A release tag must match that file. The [SDK](https://github.com/TrogonEngine/trogon) tests compatible updates before adopting them.
-
-[Changelog](CHANGELOG.md) · [Release policy](https://github.com/TrogonEngine/trogon/blob/main/docs/versions.md)
-
 ## Particles
 
 A billboard names a `gfx.ParticleLook` in the frame packet: its shader, the
@@ -145,3 +146,37 @@ A scene without them renders the same pixels with the same passes as before.
 Run `go test -count=1 . -run 'Fog|Decal|Exposure|Vignette|DepthOfField'` for
 the checks against computed pixels. Set `TROGON_ATMOSPHERE_OUT` to an existing
 directory and run `TestAtmospherePictures` to save the PNGs.
+
+## Native GPU roadmap
+
+Windowed and headless rendering request the same [optional features](internal/gpupolicy/features.go). Vulkan uses the adapter’s limits and checks the minimum for built-in passes. Multi-draw culling needs both `MultiDrawIndirect` and `IndirectFirstInstance`. If either is missing, [batches above 32 instances](lod.go) skip meshlet culling.
+
+Next, check each pass against device limits. Start with a Vulkan pipeline that accepts SPIR-V from [shader](https://github.com/TrogonEngine/shader). Keep [compute ray tracing](raytrace.go) for devices without hardware ray queries.
+
+From the Linux SDK checkout, compare windowed and headless capabilities with `GOD3_GFX_BACKEND=vulkan xvfb-run -a go test -count=1 -v ./cmd/internal/integration -run TestVulkanWindowMatchesHeadless`.
+
+Run these checks from [Waterworks](https://github.com/TrogonEngine/waterworks) before and after each step. The benchmark needs a desktop.
+
+```sh
+export CGO_ENABLED=0 GOGPU_GRAPHICS_API=vulkan
+GOD3_GOLDEN_BACKENDS=vulkan go test -count=1 -v ./cmd/headless -run '^TestGoldenStoreMeshletCulling$'
+go run -tags dev ./cmd/game -bench=refgame.r5.find
+```
+
+The [culling test](https://github.com/TrogonEngine/waterworks/blob/main/cmd/headless/store_cull_test.go) must run without skipping, cull at least 70% of meshlets and preserve every pixel. Compare `draws_p99` and `period_p99_ns` on the same GPU, driver, preset and resolution.
+
+## Change a shader
+
+Run `go generate .` after editing the WGSL. It regenerates the Go structs that match the shaders.
+
+## Test
+
+```sh
+GOWORK=off CGO_ENABLED=0 go test -short ./...
+```
+
+## Releases and license
+
+Trogon is before 1.0, so a release can change an API or a file format in place. Each module has its own [version](VERSION) and tag. The [SDK](https://github.com/TrogonEngine/trogon) tests updates before it adopts them. See the [release policy](https://github.com/TrogonEngine/trogon/blob/main/docs/versions.md).
+
+No license has been chosen for this module yet.
