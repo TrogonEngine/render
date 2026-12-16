@@ -107,6 +107,16 @@ describes the function. `scene2d.Pass` takes the same shaders.
 
 Billboards do not cast shadows and do not fade where they meet a surface.
 
+## Characters
+
+A mesh with `Skin` is posed by the palette that its instance names.
+`FramePacket.AddPalette` adds one with the joints that the character has. All
+palettes of a frame share `gfx.MaxFrameJoints`, about 1,000 characters of 60
+joints. `Stats().JointOverflows` counts those left out.
+
+Skinned meshes take LODs as rigid ones do, finer where the joints stretch them.
+They draw whole, without meshlet culling, and ray tracing leaves them out.
+
 ## Morph targets
 
 `gfx.morph_weights` on a `gfx.mesh_instance` blends the mesh towards its morph

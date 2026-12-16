@@ -481,8 +481,8 @@ func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
 	ib := uint32Bytes(all)
 	var msh mesh
 	if len(m.Skin) > 0 {
-		if len(m.Skin) != int(verts) || len(levels) > 0 {
-			return 0, fmt.Errorf("render: invalid skin size or rigid LODs on %q", m.Label)
+		if len(m.Skin) != int(verts) {
+			return 0, fmt.Errorf("render: mesh %q: a skin for %d of %d vertices", m.Label, len(m.Skin), verts)
 		}
 		if vb, msh.joints, err = skinVertices(vb, m.Skin); err != nil {
 			return 0, err
@@ -838,7 +838,7 @@ func (r *Renderer) resizeInstances(n uint32) error {
 // the draw batches. Only buffer resizes allocate on the packing path.
 func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	r.stats.PoseSamples = len(p.Palettes)
-	if err := r.uploadJoints(p.Palettes); err != nil {
+	if err := r.uploadJoints(p); err != nil {
 		return err
 	}
 	r.order = r.order[:0]
@@ -857,27 +857,29 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 					return err
 				}
 			}
-			bind := m.radius + shape.grow
+			bind, stretch := m.radius+shape.grow, float32(1)
 			radius := bind
 			if m.joints != 0 {
 				if material, found := r.material(p.Instances[i].Material); found && material.lit.Shader != LitShader {
 					return fmt.Errorf("render: skinning requires the built-in PBR shader")
 				}
-				idx := p.Instances[i].Palette
-				if idx == 0 || uint64(idx) > uint64(len(p.Palettes)) || p.Palettes[idx-1].Count < m.joints {
-					return fmt.Errorf("render: missing or short palette %d", idx)
+				joints, err := jointsOf(p, &p.Instances[i], m)
+				if err != nil {
+					return err
 				}
-				if idx > gfx.MaxPalettes {
+				if joints == nil {
 					continue
 				}
 				// A convex blend stays inside a sphere enclosing every
 				// transformed bind sphere. Include moving extremities when
 				// deciding which cascades can skip this caster.
-				for j := range m.joints {
-					joint := p.Palettes[idx-1].Matrices[j]
-					delta := joint.Mul4x1(m.center.Vec4(1)).Vec3().Sub(m.center)
-					radius = max(radius, delta.Len()+bind*maxScale(joint))
+				for j := range joints {
+					delta := joints[j].Mul4x1(m.center.Vec4(1)).Vec3().Sub(m.center)
+					scale := maxScale(joints[j])
+					stretch = max(stretch, scale)
+					radius = max(radius, delta.Len()+bind*scale)
 				}
+				shape.grow = radius - m.radius
 			}
 			t := p.Instances[i].Transform
 			// A fully collapsed rigid model sends every vertex to one point.
@@ -889,7 +891,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				}
 			}
 			r.order = append(r.order, int32(i))
-			r.instLOD[i] = r.lod.level(m, t, shape)
+			r.instLOD[i] = r.lod.level(m, t, shape, stretch)
 			r.mirror[i] = t.Mat3().Det() < 0
 			r.spheres[i] = t.Mul4x1(m.center.Vec4(1)).Vec3().Vec4(radius * maxScale(t))
 			r.draws.add(m, newGroupKey(&p.Instances[i], r.instLOD[i], r.mirror[i], shape.state != 0))
@@ -922,8 +924,8 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		putFloats(o[64:], in.Color[:])
 		binary.LittleEndian.PutUint32(o[80:], probeFor(p, in.Transform.Col(3).Vec3()))
 		putU32(o[88:], uint32(i)+1)
-		if in.Palette != 0 {
-			putU32(o[84:], (in.Palette-1)*gfx.MaxPaletteJoints)
+		if k := in.Palette; k != 0 && uint64(k) <= uint64(len(p.Palettes)) {
+			putU32(o[84:], p.Palettes[k-1].First)
 		}
 		l, mir, shape := r.instLOD[i], r.mirror[i], r.morphs.state(i)
 		if shape != 0 {

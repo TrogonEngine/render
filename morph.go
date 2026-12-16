@@ -31,7 +31,7 @@ type morphs struct {
 	data           []byte
 	buf            gfx.BufferID
 	capacity       uint32 // weights
-	gen            uint32 // of buf
+	gen            uint32 // of buf and the joint buffer
 }
 
 // meshMorphs is what a mesh with targets has of its own.

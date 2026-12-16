@@ -28,47 +28,132 @@ func TestJointBuffer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := packet([]gfx.MeshID{id}, 65)
-	p.Palettes = make([]gfx.Palette, 65)
-	for i := range p.Palettes {
-		pal := &p.Palettes[i]
-		pal.Count = 45
-		for j := range pal.Matrices[:pal.Count] {
-			pal.Matrices[j] = mgl32.Translate3D(0, float32(i), 0)
+	// fill gives each of n characters a palette of its own, of 45 to 51
+	// joints, so that they are packed at odd places.
+	p := packet([]gfx.MeshID{id}, 1500)
+	all := p.Instances
+	fill := func(n int) {
+		p.Palettes, p.Joints, p.Instances = p.Palettes[:0], p.Joints[:0], all[:n]
+		for i := range p.Instances {
+			at, joints := p.AddPalette(45 + i%7)
+			for j := range joints {
+				joints[j] = mgl32.Translate3D(0, float32(i), float32(j))
+			}
+			p.Instances[i].Palette = at
 		}
-		p.Instances[i].Palette = uint32(i + 1)
 	}
-	p.Palettes = p.Palettes[:64]
-	p.Instances = p.Instances[:64]
 	draw := func() {
 		if err := r.Render(p); err != nil {
-			panic(err)
+			t.Fatal(err)
 		}
 	}
+	for _, n := range []int{1, 64, 1000, 3} {
+		fill(n)
+		draw()
+		if s := r.Stats(); s.JointOverflows != 0 || s.PoseSamples != n || len(r.batches) != 1 || r.batches[0].count != uint32(n) {
+			t.Fatalf("%d characters: %d overflows, batches %+v", n, s.JointOverflows, r.batches)
+		}
+		for j, i := range r.order {
+			first := binary.LittleEndian.Uint32(r.instData[j*instanceStride+84:])
+			want := matrixBytes(mgl32.Translate3D(0, float32(i), 44))
+			if got := r.jointData[(first+44)*jointStride:][:jointStride]; string(got) != string(want) {
+				t.Fatalf("%d characters: instance %d has the joints of another", n, i)
+			}
+		}
+	}
+	if d.Bytes(r.shared.joints.Resource()) < 1000*45*jointStride {
+		t.Fatal("the joint buffer did not grow")
+	}
+	fill(1000)
 	draw()
-	if r.Stats().JointOverflows != 0 || len(r.batches) != 1 || r.batches[0].count != 64 {
-		t.Fatal("lost skinned instances", r.batches)
-	}
-	for j := range 64 {
-		if got := binary.LittleEndian.Uint32(r.instData[j*instanceStride+84:]); got != uint32(j*gfx.MaxPaletteJoints) {
-			t.Fatal(j, got)
-		}
-	}
 	if a := testing.AllocsPerRun(20, draw); a != 0 {
 		t.Fatal("steady allocations", a)
 	}
-	p.Palettes = p.Palettes[:65]
-	p.Instances = p.Instances[:65]
+
+	// Past the limit characters are left out and counted.
+	fill(1500)
+	fits := 0
+	for _, pal := range p.Palettes {
+		if pal.First+pal.Count <= gfx.MaxFrameJoints {
+			fits++
+		}
+	}
 	draw()
-	if r.Stats().JointOverflows != 1 || len(r.order) != 64 {
-		t.Fatal("overflow handling")
+	if s := r.Stats(); fits == 1500 || s.JointOverflows != uint64(1500-fits) || len(r.order) != fits {
+		t.Fatalf("%d of 1500 characters fit: %d drawn, %d overflows", fits, len(r.order), s.JointOverflows)
 	}
-	p.Palettes[0].Count = 44
-	if err := r.prepareInstances(p); err == nil {
-		t.Fatal("accepted short palette")
+
+	fill(2)
+	for name, edit := range map[string]func(){
+		"a short palette":       func() { p.Palettes[0].Count = 44 },
+		"no palette":            func() { p.Instances[0].Palette = 0 },
+		"an unknown palette":    func() { p.Instances[0].Palette = 3 },
+		"an empty palette":      func() { p.Palettes[1].Count = 0 },
+		"a palette too large":   func() { p.Palettes[0].Count = gfx.MaxPaletteJoints + 1 },
+		"a palette past joints": func() { p.Palettes[1].First = 1 << 31 },
+	} {
+		fill(2)
+		if edit(); r.prepareInstances(p) == nil {
+			t.Errorf("accepted %s", name)
+		}
 	}
-	p.Reset()
-	if len(p.Palettes) != 0 {
-		t.Fatal("stale palettes")
+}
+
+func matrixBytes(m mgl32.Mat4) []byte {
+	b := make([]byte, jointStride)
+	putFloats(b, m[:])
+	return b
+}
+
+// A skinned mesh draws the level that a rigid one draws at the same place,
+// unless its joints stretch it or bring it nearer.
+func TestSkinnedLevels(t *testing.T) {
+	r, d := newRenderer(t, null.Config{}, Config{ShadowSize: 64, ProbeSize: 16})
+	defer closeAll(t, r, d)
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	rigid := lodMesh(true)
+	skinned := lodMesh(true)
+	skinned.Skin = make([]gfx.Influence, 3)
+	for i := range skinned.Skin {
+		skinned.Skin[i] = gfx.Influence{Joints: [4]uint16{uint16(i % 2)}, Weights: [4]float32{1}}
+	}
+	ids := make([]gfx.MeshID, 2)
+	for i, m := range []*gfx.MeshData{rigid, skinned} {
+		var err error
+		if ids[i], err = r.CreateMesh(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := packet(ids, 2)
+	at, joints := p.AddPalette(2)
+	p.Instances[1].Palette = at
+	levels := func(far float32, a, b mgl32.Mat4) (uint8, uint8) {
+		joints[0], joints[1] = a, b
+		for i := range p.Instances {
+			p.Instances[i].Transform = mgl32.Translate3D(0, 0, -far)
+		}
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+		return r.instLOD[0], r.instLOD[1]
+	}
+	rest := mgl32.Ident4()
+	seen := map[uint8]bool{}
+	for far := float32(1); far < 200; far *= 1.1 {
+		want, got := levels(far, rest, rest)
+		if seen[want] = true; got != want {
+			t.Fatalf("at %v m: level %d, and %d for a rigid mesh", far, got, want)
+		}
+		if _, big := levels(far, rest, mgl32.Scale3D(3, 3, 3)); big > want {
+			t.Fatalf("at %v m: level %d when stretched, %d at rest", far, big, want)
+		}
+	}
+	if len(seen) != 3 {
+		t.Fatal("not every level was seen", seen)
+	}
+	if want, near := levels(150, rest, mgl32.Translate3D(0, 0, 149)); want == 0 || near != 0 {
+		t.Fatalf("a hand held to the camera is drawn at level %d", near)
 	}
 }

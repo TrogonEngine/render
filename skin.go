@@ -4,10 +4,16 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/go-gl/mathgl/mgl32"
+
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
-const skinStride = meshVertexStride + 32
+const (
+	skinStride  = meshVertexStride + 32
+	jointStride = 64
+	minJoints   = 8 * gfx.MaxPaletteJoints // the joint buffer's first size
+)
 
 // The rigid path keeps its original vertex bandwidth and bind groups.
 func (r *Renderer) registerSkin(p gfx.ShaderProgram) error {
@@ -90,28 +96,28 @@ func skinVertices(v []byte, skin []gfx.Influence) ([]byte, uint32, error) {
 	return out, count, nil
 }
 
-func (r *Renderer) uploadJoints(p []gfx.Palette) error {
-	if len(p) == 0 {
+// uploadJoints takes the packet's palettes. Those past the limit are left
+// out, with what is drawn with them; see jointsOf.
+func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
+	if len(p.Palettes) == 0 {
 		return nil
 	}
-	if len(p) > gfx.MaxPalettes {
-		r.stats.JointOverflows += uint64(len(p) - gfx.MaxPalettes)
-		p = p[:gfx.MaxPalettes]
-	}
-	const stride = gfx.MaxPaletteJoints * 64
-	size := len(p) * stride
-	r.jointData = slices.Grow(r.jointData[:0], size)[:size]
-	for i := range p {
-		if p[i].Count == 0 || p[i].Count > gfx.MaxPaletteJoints {
-			return fmt.Errorf("render: invalid joint count %d", p[i].Count)
+	for _, pal := range p.Palettes {
+		if pal.Count == 0 || pal.Count > gfx.MaxPaletteJoints || uint64(pal.First)+uint64(pal.Count) > uint64(len(p.Joints)) {
+			return fmt.Errorf("render: invalid palette of joints %d+%d of %d", pal.First, pal.Count, len(p.Joints))
 		}
-		for j := range p[i].Count {
-			putFloats(r.jointData[i*stride+int(j)*64:], p[i].Matrices[j][:])
+		if pal.First+pal.Count > gfx.MaxFrameJoints {
+			r.stats.JointOverflows++
 		}
 	}
+	joints := p.Joints[:min(len(p.Joints), gfx.MaxFrameJoints)]
 	s := &r.shared
-	if s.joints == 0 {
-		b, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "skin.joints", Size: gfx.MaxPalettes * stride, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemInstance})
+	if n := uint32(len(joints)); n > s.jointCap {
+		capacity := uint32(minJoints)
+		for capacity < n {
+			capacity *= 2
+		}
+		b, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "skin.joints", Size: uint64(capacity) * jointStride, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemInstance})
 		if err != nil {
 			return err
 		}
@@ -121,7 +127,31 @@ func (r *Renderer) uploadJoints(p []gfx.Palette) error {
 			_ = r.dev.Release(b.Resource())
 			return err
 		}
-		s.joints, s.skinGroup = b, g
+		if s.joints != 0 {
+			r.Defer(s.skinGroup.Resource())
+			r.Defer(s.joints.Resource())
+			r.morphs.gen++ // skinned meshes bind both buffers
+		}
+		s.joints, s.skinGroup, s.jointCap = b, g, capacity
+	}
+	size := len(joints) * jointStride
+	r.jointData = slices.Grow(r.jointData[:0], size)[:size]
+	for i := range joints {
+		putFloats(r.jointData[i*jointStride:], joints[i][:])
 	}
 	return r.dev.WriteBuffer(s.joints, 0, r.jointData)
+}
+
+// jointsOf returns the matrices of an instance of a skinned mesh, or none
+// when they did not fit.
+func jointsOf(p *gfx.FramePacket, in *gfx.Instance, m *mesh) ([]mgl32.Mat4, error) {
+	idx := in.Palette
+	if idx == 0 || uint64(idx) > uint64(len(p.Palettes)) || p.Palettes[idx-1].Count < m.joints {
+		return nil, fmt.Errorf("render: missing or short palette %d", idx)
+	}
+	pal := p.Palettes[idx-1]
+	if pal.First+pal.Count > gfx.MaxFrameJoints {
+		return nil, nil
+	}
+	return p.Joints[pal.First:][:m.joints], nil
 }
