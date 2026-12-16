@@ -13,7 +13,6 @@ import (
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
-	"github.com/trogonengine/gameui"
 	"github.com/trogonengine/render"
 	"github.com/trogonengine/render/testscene"
 	"github.com/trogonengine/render/wgpu"
@@ -24,51 +23,35 @@ const viewW, viewH = 64, 48
 
 var (
 	background = color.RGBA{30, 40, 70, 255}
-	colors     = map[gameui.ID]color.RGBA{"a": {230, 60, 40, 255}, "b": {40, 200, 90, 255}}
+	colors     = map[string]color.RGBA{"a": {230, 60, 40, 255}, "b": {40, 200, 90, 255}}
 )
 
-// screen is a 24 by 16 unit panel with two buttons side by side.
-func screen(t *testing.T) *gameui.Screen {
-	t.Helper()
-	s, err := gameui.Compile(&gameui.Widget{ID: "root", Box: gameui.Fill(0), Style: "panel", Children: []*gameui.Widget{
-		{ID: "a", Text: "A", Action: "terminal.a", Box: gameui.Box{Offsets: gameui.Rect{Left: 2, Top: 3, Right: 10, Bottom: 11}}},
-		{ID: "b", Text: "B", Action: "terminal.b", Box: gameui.Box{Offsets: gameui.Rect{Left: 14, Top: 5, Right: 22, Bottom: 14}}},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
+// buttons are the two controls of a screen of 24 by 16 units.
+var buttons = map[string]image.Rectangle{"a": image.Rect(2, 3, 10, 11), "b": image.Rect(14, 5, 22, 14)}
 
-// show lays the screen out at scale physical pixels per unit and paints
-// each control flat in its colour: a texel belongs to a control when its
-// centre is inside the control's clip, as for gameui/paint.
-func show(t *testing.T, pl *Panel, s *gameui.Screen, scale float64) {
+// show paints the screen at scale pixels per unit, each control flat in its
+// colour: a texel belongs to a control when its centre is inside it.
+func show(t *testing.T, pl *Panel, scale float64) {
 	t.Helper()
-	w, h := int(24*scale), int(16*scale)
-	frame, err := s.Layout(gameui.Viewport{Width: float64(w), Height: float64(h), Scale: scale}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := range h {
-		for x := range w {
-			img.SetRGBA(x, y, background)
-		}
-	}
-	for item := range frame.Items() {
-		c, ok := colors[item.ID]
-		if !ok {
-			continue
-		}
-		r := item.Clip
-		for y := int(math.Ceil(r.Top - .5)); y < int(math.Ceil(r.Bottom-.5)); y++ {
-			for x := int(math.Ceil(r.Left - .5)); x < int(math.Ceil(r.Right-.5)); x++ {
-				img.SetRGBA(x, y, c)
+	hit := func(x, y float64) string {
+		for id, r := range buttons {
+			if x >= float64(r.Min.X)*scale && x < float64(r.Max.X)*scale && y >= float64(r.Min.Y)*scale && y < float64(r.Max.Y)*scale {
+				return id
 			}
 		}
+		return ""
 	}
-	if err := pl.Show(frame, img); err != nil {
+	img := image.NewRGBA(image.Rect(0, 0, int(24*scale), int(16*scale)))
+	for y := range img.Rect.Dy() {
+		for x := range img.Rect.Dx() {
+			c, ok := colors[hit(float64(x)+.5, float64(y)+.5)]
+			if !ok {
+				c = background
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	if err := pl.Show(img, hit); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -76,8 +59,8 @@ func show(t *testing.T, pl *Panel, s *gameui.Screen, scale float64) {
 // colorFor is what a pixel shows according to the hit test.
 func colorFor(h Hit) color.NRGBA {
 	c := background
-	if h.Control {
-		c = colors[h.Event.Source]
+	if h.Control != "" {
+		c = colors[h.Control]
 	}
 	return color.NRGBA{c.R, c.G, c.B, c.A}
 }
@@ -165,7 +148,6 @@ func ambiguous(pl *Panel, x, y int) bool {
 // what the view shows without the panel.
 func TestHitAreasMatchPixels(t *testing.T) {
 	f := newFixture(t)
-	s := screen(t)
 	pl := f.pass.NewPanel()
 	under := f.draw()
 	rot := func(deg float32, v mgl32.Vec3) mgl32.Vec3 {
@@ -183,13 +165,13 @@ func TestHitAreasMatchPixels(t *testing.T) {
 		{"overflow", 1, mgl32.Vec3{-.3, .1, -1.4}, mgl32.Vec3{1.2, 0, 0}, mgl32.Vec3{0, .8, 0}},
 		{"back", 1, mgl32.Vec3{0, 0, -3}, mgl32.Vec3{-1.2, 0, 0}, mgl32.Vec3{0, .75, -.28}},
 	} {
-		show(t, pl, s, c.scale)
+		show(t, pl, c.scale)
 		pl.Center, pl.Right, pl.Up = c.center, c.right, c.up
 		img := f.draw()
 		save(t, c.name, img)
 		v := view()
 		bad, skipped, panel := 0, 0, 0
-		count := map[gameui.ID]int{}
+		count := map[string]int{}
 		for y := range viewH {
 			for x := range viewW {
 				if ambiguous(pl, x, y) {
@@ -201,7 +183,7 @@ func TestHitAreasMatchPixels(t *testing.T) {
 				if h.Panel != nil {
 					want = colorFor(h)
 					panel++
-					count[h.Event.Source]++
+					count[h.Control]++
 				}
 				if got := img.NRGBAAt(x, y); got != want {
 					if bad++; bad <= 5 {
@@ -230,13 +212,13 @@ func TestHitAreasMatchPixels(t *testing.T) {
 }
 
 // center returns a pixel well inside control id, by the hit test.
-func center(t *testing.T, pass *Pass, id gameui.ID) (float32, float32) {
+func center(t *testing.T, pass *Pass, id string) (float32, float32) {
 	t.Helper()
 	v := view()
 	var sx, sy, n float32
 	for y := range viewH {
 		for x := range viewW {
-			if h := pass.Pick(&v, float32(x)+.5, float32(y)+.5, 0); h.Control && h.Event.Source == id {
+			if h := pass.Pick(&v, float32(x)+.5, float32(y)+.5, 0); h.Control == id {
 				sx, sy, n = sx+float32(x)+.5, sy+float32(y)+.5, n+1
 			}
 		}
@@ -253,7 +235,7 @@ func center(t *testing.T, pass *Pass, id gameui.ID) (float32, float32) {
 func TestActivateOnceAndOcclusion(t *testing.T) {
 	f := newFixture(t)
 	pl := f.pass.NewPanel()
-	show(t, pl, screen(t), 1)
+	show(t, pl, 1)
 	pl.Center, pl.Right, pl.Up = mgl32.Vec3{0, 0, -3}, mgl32.Vec3{1.2, 0, 0}, mgl32.Vec3{0, .8, 0}
 	ax, ay := center(t, f.pass, "a")
 	bx, by := center(t, f.pass, "b")
@@ -262,25 +244,25 @@ func TestActivateOnceAndOcclusion(t *testing.T) {
 		t.Error("depth read before a frame probed it")
 	}
 	// Nothing in front: the probe reads the cleared far depth.
-	if h := f.pick(ax, ay); !h.Control || h.Event != (gameui.Event{Source: "a", Action: "terminal.a"}) || h.Occluded {
+	if h := f.pick(ax, ay); h.Control != "a" || h.Occluded {
 		t.Fatalf("visible control: %+v", h)
 	}
 
 	var c Clicker
-	var events []gameui.Event
+	var events []string
 	click := func(press, release Hit, repeats int) {
 		for range 1 + repeats {
 			c.Press(press) // a held button's repeats change nothing
 		}
 		for range 1 + repeats {
-			if ev, ok := c.Release(release); ok {
-				events = append(events, ev)
+			if id := c.Release(release); id != "" {
+				events = append(events, id)
 			}
 		}
 	}
 	a, b := f.pick(ax, ay), f.pick(bx, by)
 	click(a, a, 3)
-	if len(events) != 1 || events[0].Source != "a" {
+	if len(events) != 1 || events[0] != "a" {
 		t.Fatalf("one click on a: %v", events)
 	}
 	if p, id := c.Pressed(); p != nil || id != "" {
@@ -294,11 +276,11 @@ func TestActivateOnceAndOcclusion(t *testing.T) {
 	}
 	c.Press(b)
 	c.Cancel()
-	if _, ok := c.Release(b); ok {
+	if c.Release(b) != "" {
 		t.Error("cancelled click activated")
 	}
 	click(b, b, 1)
-	if len(events) != 2 || events[1].Source != "b" {
+	if len(events) != 2 || events[1] != "b" {
 		t.Fatalf("one click on b: %v", events)
 	}
 
@@ -318,7 +300,7 @@ func TestActivateOnceAndOcclusion(t *testing.T) {
 	save(t, "occluded", img)
 
 	v := view()
-	bad, hidden := 0, map[gameui.ID]int{}
+	bad, hidden := 0, map[string]int{}
 	for y := range viewH {
 		for x := range viewW {
 			if ambiguous(pl, x, y) {
@@ -333,7 +315,7 @@ func TestActivateOnceAndOcclusion(t *testing.T) {
 				}
 			case got == colorFor(h):
 			case got == cubeOnly.NRGBAAt(x, y) && got != empty.NRGBAAt(x, y):
-				hidden[h.Event.Source]++ // the cube is drawn over the panel
+				hidden[h.Control]++ // the cube is drawn over the panel
 			default:
 				bad++
 				if bad <= 5 {
@@ -356,13 +338,13 @@ func TestActivateOnceAndOcclusion(t *testing.T) {
 	if want := float32(.1 / (-target[2] - .25)); math.Abs(float64(d-want)) > 1e-5 {
 		t.Errorf("probed depth %v, want %v", d, want)
 	}
-	if hb.Panel != pl || !hb.Occluded || hb.Control || hb.Depth >= d {
+	if hb.Panel != pl || !hb.Occluded || hb.Control != "" || hb.Depth >= d {
 		t.Errorf("occluded control: %+v", hb)
 	}
 	click(hb, hb, 2)
 	ha := f.pick(ax, ay)
 	click(ha, ha, 2)
-	if len(events) != 3 || events[2].Source != "a" {
+	if len(events) != 3 || events[2] != "a" {
 		t.Errorf("after occlusion: %v, want only a third click on a", events)
 	}
 }
@@ -372,27 +354,30 @@ func TestShowAndKeys(t *testing.T) {
 		t.Error("LINEAR_OUT must be set exactly for sRGB outputs")
 	}
 	f := newFixture(t)
-	s := screen(t)
 	pl := f.pass.NewPanel()
-	frame, err := s.Layout(gameui.Viewport{Width: 24, Height: 16, Scale: 1}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pl.Show(frame, image.NewRGBA(image.Rect(0, 0, 20, 16))); err == nil {
-		t.Error("image of another size than the frame accepted")
-	}
 	if err := pl.Show(nil, nil); err == nil {
-		t.Error("nil frame accepted")
+		t.Error("nil image accepted")
+	}
+	if err := pl.Show(image.NewRGBA(image.Rectangle{}), nil); err == nil {
+		t.Error("empty image accepted")
 	}
 	v := view()
 	pl.Center, pl.Right, pl.Up = mgl32.Vec3{0, 0, -3}, mgl32.Vec3{1.2, 0, 0}, mgl32.Vec3{0, .8, 0}
 	if h := f.pass.Pick(&v, viewW/2, viewH/2, 0); h.Panel != nil {
 		t.Error("panel hit before it was shown")
 	}
-	show(t, pl, s, 1)
-	if h := f.pass.Pick(&v, viewW/2, viewH/2, 0); h.Panel != pl || pl.Frame() == nil {
+	show(t, pl, 1)
+	if h := f.pass.Pick(&v, viewW/2, viewH/2, 0); h.Panel != pl {
 		t.Errorf("shown panel not hit: %+v", h)
 	}
+	// A picture without controls still takes the pointer.
+	if err := pl.Show(image.NewRGBA(image.Rect(0, 0, 24, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if h := f.pass.Pick(&v, viewW/2, viewH/2, 0); h.Panel != pl || h.Control != "" {
+		t.Errorf("a picture: %+v", h)
+	}
+	show(t, pl, 1)
 	// Behind the camera: not hit.
 	pl.Center = mgl32.Vec3{0, 0, 3}
 	if h := f.pass.Pick(&v, viewW/2, viewH/2, 0); h.Panel != nil {
@@ -401,12 +386,12 @@ func TestShowAndKeys(t *testing.T) {
 	// A nearer panel covers a farther one, in drawing and in picking.
 	pl.Center = mgl32.Vec3{0, 0, -3}
 	front := f.pass.NewPanel()
-	show(t, front, s, 2) // a larger image: Show makes a new texture
-	show(t, front, s, 1) // and back
+	show(t, front, 2) // a larger image: Show makes a new texture
+	show(t, front, 1) // and back
 	front.Center, front.Right, front.Up = mgl32.Vec3{.3, 0, -2}, mgl32.Vec3{.4, 0, 0}, mgl32.Vec3{0, .3, 0}
 	img := f.draw()
 	x, y := center(t, f.pass, "b")
-	if h := f.pass.Pick(&v, x, y, 0); h.Panel != front || !h.Control || img.NRGBAAt(int(x), int(y)) != colorFor(h) {
+	if h := f.pass.Pick(&v, x, y, 0); h.Panel != front || h.Control == "" || img.NRGBAAt(int(x), int(y)) != colorFor(h) {
 		t.Errorf("front panel: %+v, pixel %v", h, img.NRGBAAt(int(x), int(y)))
 	}
 	if h := f.pass.Pick(&v, 12, viewH/2, 0); h.Panel != pl {
@@ -438,7 +423,7 @@ func TestShowAndKeys(t *testing.T) {
 
 	pl.Close()
 	pl.Close()
-	if len(f.pass.panels) != 0 || pl.Show(frame, image.NewRGBA(image.Rect(0, 0, 24, 16))) == nil {
+	if len(f.pass.panels) != 0 || pl.Show(image.NewRGBA(image.Rect(0, 0, 24, 16)), nil) == nil {
 		t.Error("closed panel still in the pass or accepts images")
 	}
 	f.draw() // the closed panel is not drawn

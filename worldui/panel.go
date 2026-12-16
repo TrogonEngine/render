@@ -1,14 +1,15 @@
-// Package worldui shows game UI screens on panels in the 3D world, such as
-// a terminal on a wall, and routes pointer input to their controls.
+// Package worldui shows screens on panels in the 3D world, such as a
+// terminal on a wall, and routes pointer input to their controls.
 //
-// A [Panel] holds a laid-out [gameui.Frame] and the image painted from it
-// (with gameui/paint or by the game). [Pass] draws every panel after tone
+// A [Panel] holds the picture of a screen and a function that says which
+// control is where in it. Any UI can make both: with an offscreen.Window of
+// ui, give it the pointer at [Hit].X and Y. [Pass] draws every panel after tone
 // mapping, texel for texel, and tests each pixel against the scene depth,
 // so geometry in front of a panel hides it.
 //
 // Input takes the same path as the drawing. [Pass.Pick] casts the
 // pointer's pixel through the view onto the panels, finds the texel drawn
-// there and hit-tests the frame at that texel's centre, so the hit area of
+// there and asks for the control at that texel's centre, so the hit area of
 // a control is the pixels that show it, at any panel size, distance or
 // angle. The scene depth under the pointer comes from the frame drawn
 // ([Pass.SetProbe], [Pass.ProbeDepth]), so a control hidden behind
@@ -23,10 +24,9 @@ import (
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
-	"github.com/trogonengine/gameui"
 )
 
-// Panel is a game UI screen on a parallelogram in the world. Its image
+// Panel is a screen on a parallelogram in the world. Its image
 // spans Center ± Right ± Up: the image's left edge is at -Right, its top
 // edge at +Up. The lengths of Right and Up are half the panel's width and
 // height in world units. A panel faces both ways. Mount it a little in
@@ -36,30 +36,24 @@ type Panel struct {
 	Hidden            bool
 
 	pass  *Pass
-	frame *gameui.Frame
+	hit   func(x, y float64) string
 	w, h  int
 	tex   gfx.TextureID
 	group gfx.BindGroupID
 }
 
-// Frame returns the frame shown, which input is hit-tested against.
-func (pl *Panel) Frame() *gameui.Frame { return pl.frame }
-
-// Show uploads img, painted from frame, and hit-tests input against frame
-// from now on, so drawing and input use the same snapshot. img must be the
-// frame's viewport size, in premultiplied sRGB as image.RGBA stores it.
-// Call it outside a frame; img can be reused once Show returns.
-func (pl *Panel) Show(frame *gameui.Frame, img *image.RGBA) error {
+// Show uploads img, in premultiplied sRGB as image.RGBA stores it. hit returns
+// the name of the enabled control at a point of that image, in its pixels,
+// or "", so drawing and input use the same layout. It may be nil. Call Show
+// outside a frame; img can be reused once it returns.
+func (pl *Panel) Show(img *image.RGBA, hit func(x, y float64) string) error {
 	if pl.pass == nil {
 		return fmt.Errorf("worldui: panel is closed")
 	}
-	if frame == nil || img == nil {
-		return fmt.Errorf("worldui: expected a frame and an image")
+	if img == nil {
+		return fmt.Errorf("worldui: expected an image")
 	}
 	w, h := img.Rect.Dx(), img.Rect.Dy()
-	if v := frame.Viewport(); v.Width != float64(w) || v.Height != float64(h) {
-		return fmt.Errorf("worldui: image is %dx%d, frame is %vx%v", w, h, v.Width, v.Height)
-	}
 	if w <= 0 || h <= 0 {
 		return fmt.Errorf("worldui: empty image")
 	}
@@ -77,7 +71,7 @@ func (pl *Panel) Show(frame *gameui.Frame, img *image.RGBA) error {
 	if err := pl.pass.r.Device().WriteTexture(pl.tex, 0, 0, pix); err != nil {
 		return err
 	}
-	pl.frame = frame
+	pl.hit = hit
 	return nil
 }
 
@@ -103,7 +97,7 @@ func (pl *Panel) release() {
 		pl.pass.r.Defer(pl.group.Resource())
 		pl.pass.r.Defer(pl.tex.Resource())
 	}
-	pl.tex, pl.group, pl.w, pl.h, pl.frame = 0, 0, 0, 0, nil
+	pl.tex, pl.group, pl.w, pl.h, pl.hit = 0, 0, 0, 0, nil
 }
 
 // Close removes the panel from its pass and frees its texture after the
@@ -123,7 +117,7 @@ func (pl *Panel) Close() {
 	pl.pass = nil
 }
 
-func (pl *Panel) shown() bool { return !pl.Hidden && pl.frame != nil && pl.tex != 0 }
+func (pl *Panel) shown() bool { return !pl.Hidden && pl.tex != 0 }
 
 // Hit is what the pointer is over.
 type Hit struct {
@@ -131,17 +125,16 @@ type Hit struct {
 	// would be if nothing hid it; nil if there is none.
 	Panel *Panel
 	// X and Y are the centre of the panel texel drawn on that pixel, in
-	// the frame's physical pixels.
+	// the image's pixels.
 	X, Y float64
 	// Depth is the panel's reverse-Z depth on that pixel.
 	Depth float32
 	// Occluded says the scene is nearer than the panel on that pixel, so
 	// the panel is not drawn there.
 	Occluded bool
-	// Control says an enabled control of the panel's frame is at X, Y and
-	// the panel is not occluded. Event is its widget and action.
-	Control bool
-	Event   gameui.Event
+	// Control is the enabled control at X, Y, or "" if there is none or the
+	// panel is occluded.
+	Control string
 }
 
 // Pick finds the panel and control drawn on the pixel under (x, y), in
@@ -161,8 +154,8 @@ func (p *Pass) Pick(v *gfx.View, x, y, sceneDepth float32) Hit {
 		ty := min(max(math.Floor(c.v*float64(pl.h)), 0), float64(pl.h-1)) + .5
 		best = Hit{Panel: pl, X: tx, Y: ty, Depth: c.depth, Occluded: c.depth < sceneDepth}
 	}
-	if best.Panel != nil && !best.Occluded {
-		best.Event, best.Control = best.Panel.frame.Hit(best.X, best.Y)
+	if best.Panel != nil && !best.Occluded && best.Panel.hit != nil {
+		best.Control = best.Panel.hit(best.X, best.Y)
 	}
 	return best
 }
@@ -215,7 +208,7 @@ func (pl *Panel) coords(v *gfx.View, x, y float32) (coords, bool) {
 type Clicker struct {
 	down  bool
 	panel *Panel
-	id    gameui.ID
+	id    string
 }
 
 // Press starts a click on what h is over.
@@ -224,22 +217,22 @@ func (c *Clicker) Press(h Hit) {
 		return
 	}
 	c.down = true
-	if h.Control {
-		c.panel, c.id = h.Panel, h.Event.Source
+	if h.Control != "" {
+		c.panel, c.id = h.Panel, h.Control
 	}
 }
 
-// Release ends the click and returns the control's event if it activates.
-func (c *Clicker) Release(h Hit) (gameui.Event, bool) {
+// Release ends the click and returns the control if it activates, or "".
+func (c *Clicker) Release(h Hit) string {
 	if !c.down {
-		return gameui.Event{}, false
+		return ""
 	}
 	panel, id := c.panel, c.id
 	c.Cancel()
-	if id == "" || !h.Control || h.Panel != panel || h.Event.Source != id {
-		return gameui.Event{}, false
+	if h.Panel != panel || h.Control != id {
+		return ""
 	}
-	return h.Event, true
+	return id
 }
 
 // Cancel drops a click in progress, as on losing focus.
@@ -247,4 +240,4 @@ func (c *Clicker) Cancel() { *c = Clicker{} }
 
 // Pressed returns the panel and control held down, for painting their
 // pressed state; nil and "" when there is none.
-func (c *Clicker) Pressed() (*Panel, gameui.ID) { return c.panel, c.id }
+func (c *Clicker) Pressed() (*Panel, string) { return c.panel, c.id }

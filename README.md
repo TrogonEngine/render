@@ -51,9 +51,10 @@ On a Vulkan machine, set `GOD3_GFX_BACKEND=vulkan` to include MSAA. Set
 
 ## World-space UI
 
-[worldui](worldui) shows [gameui](https://github.com/TrogonEngine/gameui)
-screens on panels in the 3D scene, such as a terminal on a wall. Paint a
-laid-out frame to an image and pass both to `Panel.Show`. The pass draws
+[worldui](worldui) shows screens on panels in the 3D scene, such as a
+terminal on a wall. Pass `Panel.Show` a picture, such as that of
+`offscreen.Window` in [ui](https://github.com/TrogonEngine/ui), and a function
+that names the control at a point of it. The pass draws
 panels texel for texel after tone mapping and hides pixels behind scene
 depth. `Pass.Pick` casts the pointer's pixel onto the panels and hit-tests
 the texel drawn there. `SetProbe` and `ProbeDepth` read the scene depth under
