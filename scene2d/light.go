@@ -263,8 +263,8 @@ func (s *shader) keys(out gfx.TextureFormat) []gfx.PipelineKey {
 
 // program returns the program of a particle shader. One that was never
 // added, or never compiled, draws as the built-in disc.
-func (p *Pass) program(name string) string {
-	if s := p.shaders[name]; s.ok {
+func (p *Pass) program(id gfx.ParticleShader) string {
+	if s := p.shaders[id]; s.ok {
 		return s.program
 	}
 	return particlePrefix
@@ -283,7 +283,8 @@ func (p *Pass) AddParticleShader(name, wgsl string) error {
 
 func (p *Pass) register(name, wgsl string) error {
 	text := wgsl + "\n#include \"particle.wgsl\"\n" + lightWGSL + particleWGSL
-	s, known := p.shaders[name]
+	id := gfx.ParticleShaderOf(name)
+	s, known := p.shaders[id]
 	if known {
 		if err := p.r.ReloadShader(s.program, text); err != nil {
 			return err
@@ -305,7 +306,7 @@ func (p *Pass) register(name, wgsl string) error {
 		}); err != nil {
 			return err
 		}
-		p.shaders[name] = s
+		p.shaders[id] = s
 	}
 	// Compile it for the formats in use, or for an offscreen view, to report
 	// the author's mistakes here and not in a frame.
@@ -319,7 +320,7 @@ func (p *Pass) register(name, wgsl string) error {
 		}
 	}
 	s.ok = true
-	p.shaders[name] = s
+	p.shaders[id] = s
 	return nil
 }
 

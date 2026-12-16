@@ -58,7 +58,7 @@ type Pass struct {
 	particles []particle
 	partBuf   buffer
 	runs      []run
-	shaders   map[string]shader
+	shaders   map[gfx.ParticleShader]shader
 }
 
 // buffer is a vertex buffer that grows.
@@ -74,7 +74,7 @@ type buffer struct {
 func Register(r gfx.Renderer) (*Pass, error) {
 	dev := r.Device()
 	p := &Pass{r: r, buf: buffer{label: "scene2d.quads", stride: quadStride},
-		partBuf: buffer{label: "scene2d.particles", stride: particleStride}, shaders: make(map[string]shader)}
+		partBuf: buffer{label: "scene2d.particles", stride: particleStride}, shaders: make(map[gfx.ParticleShader]shader)}
 	var err error
 	if p.layout, err = dev.CreateBindGroupLayout(&gfx.BindGroupLayoutDesc{Label: "scene2d", Entries: []gfx.BindingLayout{
 		{Binding: 0, Visibility: gfx.StageFragment, Type: gfx.BindingUniformBuffer}}}); err != nil {

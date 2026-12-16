@@ -13,11 +13,11 @@ import (
 // Sprites and particles merge by layer, and particles of one look share a
 // draw.
 func TestOrder(t *testing.T) {
-	p := Pass{shaders: map[string]shader{"a": {"prog/a", true}, "broken": {"prog/broken", false}}}
+	p := Pass{shaders: map[gfx.ParticleShader]shader{gfx.ParticleShaderOf("a"): {"prog/a", true}, gfx.ParticleShaderOf("broken"): {"prog/broken", false}}}
 	s := Scene{Camera: Camera{Scale: 1}, Sprites: []Sprite{
 		{Rect: Rect{0, 0, 1, 1}, Layer: 2}, {Rect: Rect{0, 0, 1, 1}}, {Rect: Rect{0, 0, 1, 1}, Layer: 1},
 	}}
-	fx := gfx.FramePacket{Looks: []gfx.ParticleLook{{Shader: "a"}, {Shader: "broken", Light: 1}}, Billboards: []gfx.Billboard{
+	fx := gfx.FramePacket{Looks: []gfx.ParticleLook{{Shader: gfx.ParticleShaderOf("a")}, {Shader: gfx.ParticleShaderOf("broken"), Light: 1}}, Billboards: []gfx.Billboard{
 		{Look: 2}, {Look: 1, Emitter: 1}, {Look: 1, Emitter: 1, Position: mgl32.Vec3{0, 0, -1}}, {Layer: -1},
 	}}
 	p.Show(&s, nil, Effects{Packet: &fx, Layer: 1}, Effects{Packet: &fx, Layer: 5})
@@ -110,7 +110,7 @@ func TestLight(t *testing.T) {
 	if p.AddParticleShader("half", "fn surface(") == nil || p.AddParticleShader("", disc) == nil {
 		t.Error("a wrong shader was accepted")
 	}
-	ball := gfx.FramePacket{Looks: []gfx.ParticleLook{{Shader: "half", Light: 1, Round: 1}}, Billboards: []gfx.Billboard{
+	ball := gfx.FramePacket{Looks: []gfx.ParticleLook{{Shader: gfx.ParticleShaderOf("half"), Light: 1, Round: 1}}, Billboards: []gfx.Billboard{
 		{Position: mgl32.Vec3{0, 0, 0}, HalfSize: mgl32.Vec2{1, 1}, Color: mgl32.Vec4{1, 1, 1, 1}, Look: 1}}}
 	s.Sprites = s.Sprites[2:]
 	lamp.Lights[0].Position = mgl32.Vec3{20, 14, 2}

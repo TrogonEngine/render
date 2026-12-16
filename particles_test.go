@@ -25,8 +25,8 @@ func TestParticleRuns(t *testing.T) {
 	}
 	p := packet(nil, 0)
 	p.Looks = []gfx.ParticleLook{
-		{Shader: "mine", Params: mgl32.Vec4{1, 2, 3, 4}}, {Shader: "mine"}, {Shader: "mine", Additive: true},
-		{Light: .5, Scatter: 1, Round: 0}, {Shader: "never added"},
+		{Shader: gfx.ParticleShaderOf("mine"), Params: mgl32.Vec4{1, 2, 3, 4}}, {Shader: gfx.ParticleShaderOf("mine")}, {Shader: gfx.ParticleShaderOf("mine"), Additive: true},
+		{Light: .5, Scatter: 1, Round: 0}, {Shader: gfx.ParticleShaderOf("never added")},
 	}
 	for i, look := range []uint32{1, 2, 3, 4, 5, 0, 99} { // back to front
 		p.Billboards = append(p.Billboards, gfx.Billboard{Look: look, Center: mgl32.Vec3{0, 0, float32(i)}, Age: .25, Seconds: 2, Seed: .5, Spin: 1})
@@ -118,7 +118,7 @@ func TestParticleShaders(t *testing.T) {
 	if err := r.AddParticleShader("mine", "\n"+plainSurface+"}"); err == nil || !strings.Contains(err.Error(), "mine:5") {
 		t.Errorf("a wrong line: %v", err)
 	}
-	p.Looks = []gfx.ParticleLook{{Shader: "mine", Params: mgl32.Vec4{0, 1, 0, 0}}}
+	p.Looks = []gfx.ParticleLook{{Shader: gfx.ParticleShaderOf("mine"), Params: mgl32.Vec4{0, 1, 0, 0}}}
 	// The built-in disc stands in: white at the centre.
 	if c := at(draw(), 16, 16); c[0] < 150 {
 		t.Errorf("no stand-in: %v", c)
