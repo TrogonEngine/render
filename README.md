@@ -73,6 +73,13 @@ Sprites sort by layer, then by order in the scene. Hit testing uses the same
 snapped pixel rectangles as drawing. The sample takes `core.InputEvent`
 values headlessly and on screen.
 
+`Pass.Show` lights the scene in 3D. Sprites take light with `Light`, stand out
+and cast shadows with `Height`, and catch light on their edges with `Bevel` and
+`Shine`. `Lighting` holds the ambient light, a sun and up to 16 point lights in
+front of the scene. `Effects` places the particles and lights of an
+[effect](https://github.com/TrogonEngine/effects) between the sprites' layers.
+A sprite with no `Light` keeps its exact colour.
+
 Run `go test -count=1 -v ./scene2d` for the software check. It covers integer
 and fractional scaling, hit testing, draw order, a drag and the overlay on the
 3D test scene. Set `TROGON_SCENE2D_OUT` to an existing directory to save the
@@ -84,3 +91,17 @@ PNGs. Run the same sample in a window with
 This module has its own [version](VERSION). A release tag must match that file. The [SDK](https://github.com/TrogonEngine/trogon) tests compatible updates before adopting them.
 
 [Changelog](CHANGELOG.md) · [Release policy](https://github.com/TrogonEngine/trogon/blob/main/docs/versions.md)
+
+## Particles
+
+A billboard names a `gfx.ParticleLook` in the frame packet: its shader, the
+shader's parameters, how much it takes the scene's light, and whether it adds
+to what is behind. Lit particles take the sun and the clustered lights with
+their shadows, the environment or room probe, and the irradiance volume.
+
+`AddParticleShader` adds a shader from one WGSL function. It compiles at once
+and returns the author's mistakes. Adding a name again replaces it, and the old
+text stays in use if the new one fails. [particle.wgsl](shaders/particle.wgsl)
+describes the function. `scene2d.Pass` takes the same shaders.
+
+Billboards do not cast shadows and do not fade where they meet a surface.

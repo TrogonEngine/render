@@ -2,15 +2,42 @@ package render
 
 import (
 	"cmp"
+	"errors"
 	"slices"
 
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
-const quadShader = "god3.billboard"
+// quadShader draws billboards without a shader of their own; the program of
+// a particle shader is named particlePrefix and its name.
+const (
+	quadShader     = "god3.billboard"
+	particlePrefix = "god3.particle/"
+)
 
-func quadKey() gfx.PipelineKey {
-	return gfx.PipelineKey{Shader: quadShader, Topology: gfx.TriangleList, Cull: gfx.CullNone, Blend: gfx.BlendAlpha, Depth: gfx.ReverseZDepth(false), ColorFormat: hdrFormat}
+// quadLit is the feature bit of particles that take the scene's light.
+const quadLit uint32 = 1
+
+func quadKey() gfx.PipelineKey { return particleKey(quadShader, false, false) }
+
+func particleKey(program string, lit, additive bool) gfx.PipelineKey {
+	k := gfx.PipelineKey{Shader: program, Topology: gfx.TriangleList, Cull: gfx.CullNone, Blend: gfx.BlendAlpha, Depth: gfx.ReverseZDepth(false), ColorFormat: hdrFormat}
+	if lit {
+		k.Features = quadLit
+	}
+	if additive {
+		k.Blend = gfx.BlendAdditive
+	}
+	return k
+}
+
+// particleKeys are a particle program's pipelines in the current setting.
+func (r *Renderer) particleKeys(program string) [4]gfx.PipelineKey {
+	var keys [4]gfx.PipelineKey
+	for i := range keys {
+		keys[i] = r.sceneKey(particleKey(program, i&1 != 0, i&2 != 0), false)
+	}
+	return keys
 }
 
 func quadLayout() []gfx.VertexBufferLayout {
@@ -20,8 +47,92 @@ func quadLayout() []gfx.VertexBufferLayout {
 		{Format: gfx.VertexFloat32x4, Offset: 20, Location: 2},
 		{Format: gfx.VertexFloat32x3, Offset: 36, Location: 3},
 		{Format: gfx.VertexFloat32x3, Offset: 48, Location: 4},
+		{Format: gfx.VertexFloat32x4, Offset: 60, Location: 5},
+		{Format: gfx.VertexFloat32x3, Offset: 76, Location: 6},
+		{Format: gfx.VertexFloat32, Offset: 88, Location: 7},
+		{Format: gfx.VertexUint32, Offset: 92, Location: 8},
 	}}}
 }
+
+// particleProgram is the program of a particle shader: its surface function
+// first, so that errors keep the author's line numbers.
+func (r *Renderer) particleProgram(name, surface string) *gfx.ShaderProgram {
+	return &gfx.ShaderProgram{
+		Name: name, WGSL: surface + "\n#include \"particle_3d.wgsl\"\n", Features: []string{"LIT"},
+		VertexEntry: "vs_main", FragmentEntry: "fs_main",
+		BindGroupLayouts: []gfx.BindGroupLayoutID{r.lay.frame, r.lay.litPass},
+		VertexLayouts:    [][]gfx.VertexBufferLayout{quadLayout()},
+	}
+}
+
+var _ gfx.ParticleShaders = (*Renderer)(nil)
+
+// AddParticleShader implements [gfx.ParticleShaders]. It builds the lit and
+// unlit pipelines before it returns and the additive ones in the background.
+func (r *Renderer) AddParticleShader(name, wgsl string) error {
+	if name == "" {
+		return errors.New("render: particle shader has no name")
+	}
+	if r.inFrame {
+		return errors.New("render: AddParticleShader inside a frame")
+	}
+	program := r.particleProgram(particlePrefix+name, wgsl)
+	var err error
+	if r.cache.has(program.Name) {
+		err = r.ReloadShader(program.Name, program.WGSL)
+	} else {
+		err = r.cache.register(program)
+	}
+	if err != nil {
+		return err
+	}
+	keys := r.particleKeys(program.Name)
+	if err := r.cache.Prewarm(keys[0], keys[1]); err != nil {
+		return err
+	}
+	r.cache.Request(keys[2:]...)
+	if r.anyMSAA() && !r.msaa() {
+		for _, k := range keys {
+			r.cache.Request(multisampled(k, false))
+		}
+	}
+	if r.particles == nil {
+		r.particles = make(map[string]string)
+	}
+	r.particles[name] = program.Name
+	return nil
+}
+
+// quadRun is a range of a view's sorted billboards that draw with one
+// pipeline.
+type quadRun struct {
+	key         gfx.PipelineKey
+	view        int
+	first, size uint32
+}
+
+// lookOf returns a billboard's look; an index outside the packet's looks is
+// the zero look.
+func lookOf(p *gfx.FramePacket, q *gfx.Billboard) (look gfx.ParticleLook) {
+	if q.Look > 0 && int(q.Look) <= len(p.Looks) {
+		look = p.Looks[q.Look-1]
+	}
+	return look
+}
+
+// lookKey is the pipeline key of a look. A particle shader that was never
+// added, or whose first text does not compile, draws as the built-in disc.
+func (r *Renderer) lookKey(l *gfx.ParticleLook) gfx.PipelineKey {
+	program := quadShader
+	if l.Shader != "" {
+		if p, ok := r.particles[l.Shader]; ok {
+			program = p
+		}
+	}
+	return r.sceneKey(particleKey(program, l.Light > 0, l.Additive), false)
+}
+
+func unorm8(v float32) uint32 { return uint32(min(max(v, 0), 1)*255 + .5) }
 
 type quadDepth struct {
 	index     int
@@ -39,6 +150,7 @@ func compareQuads(a, b quadDepth) int {
 // indices leaves the shared frame packet untouched for other consumers.
 func (r *Renderer) packQuads(p *gfx.FramePacket) {
 	n := len(p.Billboards)
+	r.quadRuns = r.quadRuns[:0]
 	if n == 0 {
 		return
 	}
@@ -54,14 +166,36 @@ func (r *Renderer) packQuads(p *gfx.FramePacket) {
 			r.quadOrder[i] = quadDepth{i, layer, q.Emitter, z.Dot(q.Center.Vec4(1)), z.Dot(q.Position.Vec4(1))}
 		}
 		slices.SortFunc(r.quadOrder, compareQuads)
+		last := ^uint32(0) // the previous billboard's look; none yet
+		var look gfx.ParticleLook
 		for k, d := range r.quadOrder {
 			q := &p.Billboards[d.index]
+			if q.Look != last {
+				last, look = q.Look, lookOf(p, q)
+				if key := r.lookKey(&look); k == 0 || key != r.quadRuns[len(r.quadRuns)-1].key {
+					r.quadRuns = append(r.quadRuns, quadRun{key: key, view: j, first: uint32(k)})
+				}
+			}
+			r.quadRuns[len(r.quadRuns)-1].size++
 			out := r.instData[(len(r.order)+j*n+k)*instanceStride:]
 			putFloats(out, q.Position[:])
 			putFloats(out[12:], q.HalfSize[:])
 			putFloats(out[20:], q.Color[:])
 			putFloats(out[36:], q.Right[:])
 			putFloats(out[48:], q.Up[:])
+			putFloats(out[60:], look.Params[:])
+			putF32(out[76:], q.Age)
+			putF32(out[80:], q.Seconds)
+			putF32(out[84:], q.Seed)
+			putF32(out[88:], q.Spin)
+			shading := uint32(0)
+			if look.Light > 0 {
+				shading = unorm8(look.Light) | unorm8(look.Scatter)<<8 | unorm8(look.Round)<<16 | probeFor(p, q.Position)<<24
+			}
+			if look.Additive {
+				shading |= 1 << 31
+			}
+			putU32(out[92:], shading)
 		}
 	}
 }
@@ -75,21 +209,29 @@ func (p quadPass) Encode(ctx *gfx.PassContext) error {
 	if n == 0 {
 		return nil
 	}
-	pipe, ok, failed := p.r.ready(p.r.sceneKey(quadKey(), false))
-	if failed {
-		return errBuiltinFailed
-	}
-	if !ok {
-		p.r.stats.SkippedDraws++
-		return nil
-	}
+	t := p.r.cur
 	c := ctx.Cmds
 	c.BeginPass(p.r.viewPass(ctx))
-	c.SetPipeline(pipe)
+	defer c.EndPass()
 	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetVertexBuffer(0, p.r.instBuf, uint64(len(p.r.order)+ctx.ViewIndex*n)*instanceStride)
-	c.Draw(6, uint32(n), 0, 0)
-	c.EndPass()
+	c.SetBindGroup(1, t.litGroup)
+	base := len(p.r.order) + ctx.ViewIndex*n
+	for _, run := range p.r.quadRuns {
+		if run.view != ctx.ViewIndex {
+			continue
+		}
+		pipe, ok, failed := p.r.ready(run.key)
+		if failed && run.key.Shader == quadShader {
+			return errBuiltinFailed
+		}
+		if !ok {
+			p.r.stats.SkippedDraws++
+			continue
+		}
+		c.SetPipeline(pipe)
+		c.SetVertexBuffer(0, p.r.instBuf, uint64(base+int(run.first))*instanceStride)
+		c.Draw(6, run.size, 0, 0)
+	}
 	ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
 	return nil
 }

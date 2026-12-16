@@ -153,11 +153,13 @@ type Renderer struct {
 	jointData   []byte
 	cull        cullState // cluster culling
 	quadOrder   []quadDepth
-	instLOD     []uint8      // each instance's level this frame
-	mirror      []bool       // each instance's transform mirrors (negative determinant) this frame
-	spheres     []mgl32.Vec4 // each instance's world bounding sphere this frame
-	rt          rtScene      // ray tracing
-	gi          giState      // the irradiance volume
+	quadRuns    []quadRun         // this frame's draws, view by view
+	particles   map[string]string // particle shader to program
+	instLOD     []uint8           // each instance's level this frame
+	mirror      []bool            // each instance's transform mirrors (negative determinant) this frame
+	spheres     []mgl32.Vec4      // each instance's world bounding sphere this frame
+	rt          rtScene           // ray tracing
+	gi          giState           // the irradiance volume
 	dev         gfx.Device
 	cfg         Config
 	log         *slog.Logger
@@ -279,6 +281,10 @@ func (r *Renderer) init() error {
 	if err := r.lay.create(r.dev); err != nil {
 		return fmt.Errorf("render: layouts: %w", err)
 	}
+	disc, _ := builtinFile("particle_disc.wgsl")
+	if err := r.cache.register(r.particleProgram(quadShader, disc)); err != nil {
+		return err
+	}
 	for _, b := range builtinPrograms() {
 		text, ok := builtinFile(b.file)
 		if !ok {
@@ -286,9 +292,7 @@ func (r *Renderer) init() error {
 		}
 		p := &gfx.ShaderProgram{Name: b.name, WGSL: text, Features: b.features,
 			VertexEntry: b.vertex, FragmentEntry: b.fragment, BindGroupLayouts: b.groups(&r.lay)}
-		if b.name == quadShader {
-			p.VertexLayouts = [][]gfx.VertexBufferLayout{quadLayout()}
-		} else if b.mesh {
+		if b.mesh {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{programLayout(b.name)}
 		}
 		if b.mesh && b.name != errorShader {

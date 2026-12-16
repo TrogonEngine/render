@@ -36,31 +36,6 @@ fn vs_main(in: VSIn) -> LitOut {
     return out;
 }
 
-// E(n)/pi from the irradiance volume at p: its probes' coefficients
-// interpolated trilinearly (clamped to the box), evaluated at n.
-fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let res = vec3<i32>(frame.gi_res.xyz);
-    let ext = frame.gi_max.xyz - frame.gi_min.xyz;
-    let top = vec3<f32>(max(res - vec3<i32>(1), vec3<i32>(0)));
-    let g = clamp((p - frame.gi_min.xyz) / max(ext, vec3<f32>(1e-6)) * top, vec3<f32>(0.0), top);
-    let i0 = min(vec3<i32>(floor(g)), max(res - vec3<i32>(2), vec3<i32>(0)));
-    let f = g - vec3<f32>(i0);
-    let i1 = min(i0 + vec3<i32>(1), res - vec3<i32>(1));
-    // The basis at n, applied probe by probe: the sum is that of the
-    // interpolated coefficients, with fewer values held.
-    let basis = vec4<f32>(0.282095, 0.488603 * n.yzx);
-    var sum = vec3<f32>(0.0);
-    for (var corner = 0; corner < 8; corner = corner + 1) {
-        let bit = vec3<i32>(corner & 1, (corner >> 1u) & 1, (corner >> 2u) & 1);
-        let at = select(i0, i1, bit == vec3<i32>(1));
-        let wv = select(vec3<f32>(1.0) - f, f, bit == vec3<i32>(1));
-        let k = u32(at.x + res.x * (at.y + res.y * at.z)) * 3u;
-        let c = vec3<f32>(dot(gi_probes[k], basis), dot(gi_probes[k + 1u], basis), dot(gi_probes[k + 2u], basis));
-        sum = sum + c * (wv.x * wv.y * wv.z);
-    }
-    return max(vec3<f32>(0.0), sum);
-}
-
 @fragment
 fn fs_main(in: LitOut) -> @location(0) vec4<f32> {
     // Every implicit-LOD sample comes first, in uniform control flow.
