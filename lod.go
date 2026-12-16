@@ -139,8 +139,8 @@ func (l *lodViews) reset(p *gfx.FramePacket, drawn []viewTargets) {
 // level picks an instance's level: the coarsest whose error, seen from the
 // nearest-needing view, stays under lodPixels. Without views it is 0.
 // Morph targets let the mesh grow past its radius, and a level stray further
-// from it by their spread.
-func (l *lodViews) level(m *mesh, t mgl32.Mat4, shape morphed) uint8 {
+// from it by their spread. Joints stretch both by the scale they have.
+func (l *lodViews) level(m *mesh, t mgl32.Mat4, shape morphed, stretch float32) uint8 {
 	if len(l.views) == 0 || len(m.levels) < 2 {
 		return 0
 	}
@@ -151,7 +151,7 @@ func (l *lodViews) level(m *mesh, t mgl32.Mat4, shape morphed) uint8 {
 		d := max(c.Sub(lv.eye).Len()-(m.radius+shape.grow)*s, 0.01)
 		k := uint8(0)
 		for n := 1; n < int(pick)+1; n++ {
-			if (m.levels[n].err+shape.spread)*s/d*lv.scale > lodPixels {
+			if (m.levels[n].err+shape.spread)*stretch*s/d*lv.scale > lodPixels {
 				break
 			}
 			k = uint8(n)

@@ -26,6 +26,7 @@ const (
 type shared struct {
 	joints                                              gfx.BufferID
 	skinGroup                                           gfx.BindGroupID
+	jointCap                                            uint32 // matrices that joints holds
 	matSampler, clampSampler, shadowSampler, envSampler gfx.SamplerID
 
 	white, whiteLinear, flatNormal gfx.TextureID // 1x1 material defaults

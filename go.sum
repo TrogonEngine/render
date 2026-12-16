@@ -8,8 +8,8 @@ github.com/gogpu/gpucontext v0.32.3 h1:7Rld9YpRxDv6Fr+oRGciELKT9wT3oZobrVXTf8oxc
 github.com/gogpu/gpucontext v0.32.3/go.mod h1:6Fh2HqEouOg1LLaKZPyyZoXS4QM1SV+DpaJNzjjB800=
 github.com/gogpu/gputypes v0.9.3 h1:bCkDm7S7acm7FdceoJi28PYSm5ybkicS2rVq2aBQ51Y=
 github.com/gogpu/gputypes v0.9.3/go.mod h1:/Y5SzXbo1TI9ILkulcS6B28NY/FinpbZQ9Zv1qffShA=
-github.com/trogonengine/core v0.1.0-alpha.4.0.20261216071904-d414a25c8c23 h1:mEXa4yjf9Y5pePs21qQvR5gSmhGEneAdq3ed57A5hVY=
-github.com/trogonengine/core v0.1.0-alpha.4.0.20261216071904-d414a25c8c23/go.mod h1:Xgz3teBFtGNYmsa78iYSgMdW5IkV7LLkfNw5L4nKEBY=
+github.com/trogonengine/core v0.1.0-alpha.4.0.20261216123509-3a0911f51cd9 h1:AWdFdXoTKz018p7XccQ9/XVNNaTuIBr4geJx1bs457g=
+github.com/trogonengine/core v0.1.0-alpha.4.0.20261216123509-3a0911f51cd9/go.mod h1:Xgz3teBFtGNYmsa78iYSgMdW5IkV7LLkfNw5L4nKEBY=
 github.com/trogonengine/goffi v0.6.9-0.20261216030932-c763cf27edd2 h1:heJZuH6wh493kU6NuhBY/+3XORBCEL7OgQQg/2WIg8Q=
 github.com/trogonengine/goffi v0.6.9-0.20261216030932-c763cf27edd2/go.mod h1:AsD9egBMHyxyw3kzhBr1BKsmd+fgwitZ7tapj+pN/UM=
 github.com/trogonengine/gpu v0.0.0-20261216011559-cb526fb349e3 h1:AqzBihuu+mLhPCrn/hgcU0DNpF/+edIVjYaYzuAesT0=

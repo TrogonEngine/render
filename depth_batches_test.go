@@ -54,10 +54,9 @@ func TestDepthSubmeshes(t *testing.T) {
 	}
 	p := packet([]gfx.MeshID{id}, 3)
 	p.Sun.Shadows = true
-	p.Palettes = make([]gfx.Palette, 2)
-	for i := range p.Palettes {
-		p.Palettes[i].Count = 1
-		p.Palettes[i].Matrices[0] = mgl32.Ident4()
+	for range 2 {
+		_, joints := p.AddPalette(1)
+		joints[0] = mgl32.Ident4()
 	}
 	for i := range p.Instances {
 		in := &p.Instances[i]
@@ -133,10 +132,9 @@ func TestDepthSubmeshesOfSeveralInstances(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := packet([]gfx.MeshID{id}, 6)
-	p.Palettes = make([]gfx.Palette, 2)
-	for i := range p.Palettes {
-		p.Palettes[i].Count = 1
-		p.Palettes[i].Matrices[0] = mgl32.Ident4()
+	for range 2 {
+		_, joints := p.AddPalette(1)
+		joints[0] = mgl32.Ident4()
 	}
 	for i := range p.Instances {
 		in := &p.Instances[i]
@@ -203,10 +201,9 @@ func TestShadowCompaction(t *testing.T) {
 	p := packet([]gfx.MeshID{id}, 259)
 	p.Sun.Shadows = true
 	p.Views = append(p.Views, p.Views[0])
-	p.Palettes = make([]gfx.Palette, 2)
-	for i := range p.Palettes {
-		p.Palettes[i].Count = 1
-		p.Palettes[i].Matrices[0] = mgl32.Ident4()
+	for range 2 {
+		_, joints := p.AddPalette(1)
+		joints[0] = mgl32.Ident4()
 	}
 	for i := range p.Instances {
 		in := &p.Instances[i]

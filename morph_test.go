@@ -173,10 +173,10 @@ func TestMorphedMeshLooksMoved(t *testing.T) {
 					{Mesh: s.mesh(testscene.SphereMesh(8, 12)), Material: mirror, Color: white, Transform: mgl32.Translate3D(1.6, .6, 1.2).Mul4(mgl32.Scale3D(.6, .6, .6))},
 				}
 				if skinned {
-					s.p.Palettes = []gfx.Palette{{Count: 2}}
-					s.p.Palettes[0].Matrices[0] = mgl32.Ident4()
-					s.p.Palettes[0].Matrices[1] = mgl32.Translate3D(.1, .2, 0).Mul4(mgl32.HomogRotate3DZ(.4))
-					s.p.Instances[0].Palette = 1
+					n, joints := s.p.AddPalette(2)
+					joints[0] = mgl32.Ident4()
+					joints[1] = mgl32.Translate3D(.1, .2, 0).Mul4(mgl32.HomogRotate3DZ(.4))
+					s.p.Instances[0].Palette = n
 				}
 				s.p.Morphs = []gfx.MorphWeight{{Target: 3, Weight: -.25}, {Target: 1, Weight: .6}, {Target: 0, Weight: .8}}
 				s.p.Sun = gfx.DirectionalLight{Direction: mgl32.Vec3{.5, -1, -.3}, Color: mgl32.Vec3{1.5, 1.4, 1.2}, Ambient: .2, Shadows: true}
@@ -408,8 +408,8 @@ func TestMorphBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := packet([]gfx.MeshID{rigid, skinned}, 2)
-	p.Palettes = []gfx.Palette{{Count: 2}}
-	p.Instances[1].Palette = 1
+	var joints []mgl32.Mat4
+	p.Instances[1].Palette, joints = p.AddPalette(2)
 	rng := rand.New(rand.NewPCG(3, 4))
 	for range 50 {
 		weights := []float32{rng.Float32()*6 - 3, rng.Float32()*6 - 3, 1, rng.Float32()*6 - 3}
@@ -419,7 +419,6 @@ func TestMorphBounds(t *testing.T) {
 			p.Instances[i].Morphs = at
 			p.Instances[i].Transform = mgl32.Translate3D(rng.Float32(), 2, -3).Mul4(mgl32.HomogRotate3DY(rng.Float32())).Mul4(mgl32.Scale3D(1, 2, .5))
 		}
-		joints := &p.Palettes[0].Matrices
 		joints[0] = mgl32.Translate3D(rng.Float32()*3, 0, 0)
 		joints[1] = mgl32.HomogRotate3DX(rng.Float32() * 3).Mul4(mgl32.Scale3D(1, 1, 2))
 		if err := r.Render(p); err != nil {
