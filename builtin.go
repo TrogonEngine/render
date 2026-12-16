@@ -493,16 +493,23 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 	if !ok {
 		return nil // the output is cleared instead; the frame is incomplete
 	}
+	lensPipe, lensGroup, lens, err := r.lensPost(t)
+	if err != nil {
+		return err
+	}
 	c := ctx.Cmds
 	c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: ctx.Color, Load: gfx.LoadClear, Clear: ctx.ClearColor},
 		Width: ctx.Width, Height: ctx.Height})
+	group := t.postGroup
+	if t.surface && r.hud.scale > 0 {
+		group = t.hudGroup
+	}
+	if lens {
+		pipe, group = lensPipe, lensGroup
+	}
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
-	if t.surface && r.hud.scale > 0 {
-		c.SetBindGroup(1, t.hudGroup)
-	} else {
-		c.SetBindGroup(1, t.postGroup)
-	}
+	c.SetBindGroup(1, group)
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
 	ctx.ColorLoad = gfx.LoadKeep

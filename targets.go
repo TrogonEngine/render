@@ -124,6 +124,8 @@ type viewTargets struct {
 	aoGroup    gfx.BindGroupID // scene depth
 	hudGroup   gfx.BindGroupID
 	postGroup  gfx.BindGroupID // HDR colour
+	decalGroup gfx.BindGroupID // scene depth
+	lens       lensTargets
 
 	// The lights and their clusters.
 	lb lightBuffers
@@ -251,7 +253,7 @@ func (r *Renderer) surfaceTargets(i int, st gfx.SurfaceTexture, v *gfx.View) (*v
 		r.freeCopy(t)
 	}
 	if r.hud.scale > 0 && t.hudGroup == 0 {
-		pb := postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: r.hud.texture}
+		pb := postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: r.hud.texture, AutoExposure: r.shared.white}
 		group, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label() + ".hud", Layout: r.lay.postPass, Entries: pb.entries()})
 		if err != nil {
 			return nil, err
@@ -276,7 +278,7 @@ func (r *Renderer) surfaceDirect() bool {
 	for k := range r.passes.entries {
 		if e := &r.passes.entries[k]; e.order >= gfx.PassPost {
 			switch e.pass.(type) {
-			case bloomPass, tonemapPass:
+			case lensPass, bloomPass, tonemapPass:
 			default:
 				return false
 			}
@@ -433,10 +435,15 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		Entries: ab.entries()}); err != nil {
 		return err
 	}
+	db := decalPassBindings{DecalDepth: t.depth}
+	if t.decalGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".decals", Layout: r.lay.decalPass,
+		Entries: db.entries()}); err != nil {
+		return err
+	}
 	if err := r.bloomTargets(t, label, w, h); err != nil {
 		return err
 	}
-	pb := postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: r.shared.white}
+	pb := postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: r.shared.white, AutoExposure: r.shared.white}
 	if t.postGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".post", Layout: r.lay.postPass,
 		Entries: pb.entries()}); err != nil {
 		return err
@@ -499,7 +506,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 		r.Defer(id.Resource())
 		*id = 0
 	}
-	for _, g := range []*gfx.BindGroupID{&t.litGroup, &t.aoGroup, &t.postGroup, &t.hudGroup, &t.rtTrace, &t.rtResolve} {
+	for _, g := range []*gfx.BindGroupID{&t.litGroup, &t.aoGroup, &t.postGroup, &t.hudGroup, &t.decalGroup, &t.rtTrace, &t.rtResolve} {
 		r.Defer(g.Resource())
 		*g = 0
 	}
@@ -519,6 +526,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 		t.rtOut = 0
 	}
 	t.occ.free(r)
+	t.lens.resize(r)
 	if t.copy != 0 {
 		r.freeCopy(t)
 	}
@@ -536,6 +544,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	}
 	t.shadowU, t.shadowG = nil, nil
 	t.lb.free(r)
+	t.lens.free(r)
 }
 
 // maxBloomLevels bounds the bloom chain; it stops earlier when a level

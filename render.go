@@ -160,6 +160,7 @@ type Renderer struct {
 	spheres     []mgl32.Vec4                  // each instance's world bounding sphere this frame
 	rt          rtScene                       // ray tracing
 	gi          giState                       // the irradiance volume
+	decals      decalState
 	dev         gfx.Device
 	cfg         Config
 	log         *slog.Logger
@@ -294,6 +295,8 @@ func (r *Renderer) init() error {
 			VertexEntry: b.vertex, FragmentEntry: b.fragment, BindGroupLayouts: b.groups(&r.lay)}
 		if b.mesh {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{programLayout(b.name)}
+		} else if b.name == decalShader {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
 		}
 		if b.mesh && b.name != errorShader {
 			if err := r.registerSkin(*p); err != nil {
@@ -318,8 +321,11 @@ func (r *Renderer) init() error {
 			{passRT, rtPass{r}},
 			{passCull, cullPass{r}},
 			{gfx.PassOpaque, opaquePass{r}},
+			{passDecals, decalPass{r}},
 			{gfx.PassSky, skyPass{r}},
+			{passFog, fogPass{r}},
 			{gfx.PassTransparent, quadPass{r}},
+			{gfx.PassPost, lensPass{r}},
 			{gfx.PassPost, bloomPass{r}},
 			{gfx.PassPost, tonemapPass{r}},
 		} {
@@ -684,6 +690,9 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 	}
 	if r.builtins {
 		r.prepareDepthBatches(p)
+		if err := r.prepareDecals(p); err != nil {
+			return fmt.Errorf("render: decals: %w", err)
+		}
 	}
 	if err := r.prepareRayTracing(p); err != nil {
 		return fmt.Errorf("render: ray tracing: %w", err)
@@ -1256,6 +1265,7 @@ func (r *Renderer) Close() error {
 	r.rt.free(r)
 	r.gi.free(r)
 	r.cull.free(r)
+	r.decals.free(r)
 	if r.casters.buf != 0 {
 		r.Defer(r.casters.buf.Resource())
 		r.casters = casterStream{}

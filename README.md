@@ -105,3 +105,25 @@ text stays in use if the new one fails. [particle.wgsl](shaders/particle.wgsl)
 describes the function. `scene2d.Pass` takes the same shaders.
 
 Billboards do not cast shadows and do not fade where they meet a surface.
+
+## Fog, decals and the camera's lens
+
+| Component | What it does |
+| --- | --- |
+| `gfx.fog` | Fog that thins out with height, from the entity's height up. It covers the scene and the sky, glows towards the sun with `Sun`, and particles take it at their own distance. The first one in the world counts. |
+| `gfx.decal` | Projects a material onto what lies in the entity's box, along its -Z. It takes the scene's light and shadows and fades on surfaces turned away from it. |
+| `gfx.lens` | On the camera's entity: auto exposure, vignette, film grain, and depth of field by f-stop and focus distance. |
+
+They are also plain fields of the frame packet: `Fog`, `Decals` and `View.Lens`.
+A scene without them renders the same pixels with the same passes as before.
+
+- A decal covers everything in its box, also a character walking through.
+  Keep boxes thin. One frame draws at most `gfx.MaxDecals` per view and counts
+  the rest in `Stats().Decals`.
+- Particles have no depth of their own, so depth of field blurs them like what
+  is behind them. The Low preset leaves depth of field out.
+- Captures of a world get its fog and decals but no lens.
+
+Run `go test -count=1 . -run 'Fog|Decal|Exposure|Vignette|DepthOfField'` for
+the checks against computed pixels. Set `TROGON_ATMOSPHERE_OUT` to an existing
+directory and run `TestAtmospherePictures` to save the PNGs.

@@ -60,6 +60,10 @@ func (r *Renderer) SetSurfaceHUDFade(img *image.RGBA, dpi float32, fade uint8) e
 					r.Defer(t.hudGroup.Resource())
 					t.hudGroup = 0
 				}
+				if l := &r.views[i].lens; l.postHUD {
+					r.Defer(l.post.Resource())
+					l.post = 0
+				}
 			}
 		}
 		h.image = img
