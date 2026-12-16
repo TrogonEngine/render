@@ -35,6 +35,16 @@ type Sprite struct {
 	Layer int32
 	Color color.NRGBA
 	Fixed bool
+
+	// Light is how much of the colour takes the scene's [Lighting], from 0
+	// (drawn as it is) to 1.
+	Light float32
+	// Height is how far the sprite's top stands out of the scene, in world
+	// units. A sprite with a height casts shadows on lit sprites below it.
+	Height float32
+	// Bevel is the width of the rounded edge, in world units, and Shine how
+	// strong the highlights are, from 0 to 1.
+	Bevel, Shine float32
 }
 
 // Camera maps world units to pixels: pixel = Offset + world * Scale.
@@ -99,7 +109,8 @@ func (s *Scene) Quads(dst []Quad) []Quad {
 	for _, i := range s.Order() {
 		sp := &s.Sprites[i]
 		if r := s.Camera.Pixels(sp.Rect); !r.Empty() {
-			dst = append(dst, Quad{Rect: r, Color: sp.Color})
+			dst = append(dst, Quad{Rect: r, Color: sp.Color, Layer: sp.Layer, Light: sp.Light,
+				Height: sp.Height * s.Camera.Scale, Bevel: sp.Bevel * s.Camera.Scale, Shine: sp.Shine})
 		}
 	}
 	return dst

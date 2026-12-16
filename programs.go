@@ -147,7 +147,6 @@ func builtinPrograms() []builtinProgram {
 		{ssaoShader, "ssao.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.aoPass}
 		}, false, nil},
-		{quadShader, "billboard.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame} }, false, nil},
 		{skyShader, "sky.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.litPass}
 		}, false, nil},

@@ -110,6 +110,13 @@ func (c *pipelineCache) register(p *gfx.ShaderProgram) error {
 	return nil
 }
 
+// has reports whether a program of that name is registered.
+func (c *pipelineCache) has(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.programs[name] != nil
+}
+
 // features returns the feature mask of names for a program, or an error
 // naming the first unknown one.
 func (c *pipelineCache) features(shader string, names []string) (uint32, error) {

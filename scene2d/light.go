@@ -1,0 +1,327 @@
+package scene2d
+
+import (
+	"cmp"
+	"errors"
+	"math"
+	"slices"
+
+	"github.com/go-gl/mathgl/mgl32"
+
+	"github.com/trogonengine/core/contracts/gfx"
+)
+
+// The most lights and shadow-casting sprites drawn at once. With more, the
+// first ones win.
+const (
+	MaxLights  = 16
+	MaxShadows = 16
+)
+
+const (
+	lightSize      = 48 + MaxLights*32 + MaxShadows*32
+	particleStride = 100
+	particlePrefix = ShaderName + "/"
+)
+
+// disc is the built-in particle shader.
+const disc = `fn surface(p: Particle) -> Surface {
+    return painted(vec4<f32>(p.color.rgb, p.color.a * mix(soft_disc(p.uv), 1.0, p.card)));
+}
+`
+
+// Lighting lights a 2D scene in 3D: the sprites lie in a plane and the
+// lights stand in front of it, at a height Z towards the viewer. Positions
+// are world units with Y down, as in the [Scene].
+type Lighting struct {
+	// Ambient is the linear RGB light that comes from everywhere.
+	Ambient mgl32.Vec3
+	// Sun is the light from far away. Its Direction is where the light
+	// travels: Z is negative towards the scene.
+	Sun gfx.DirectionalLight
+	// Lights are point lights; spot lights shine all round. A light's
+	// intensity falls with the square of the distance in metres.
+	Lights []gfx.Light
+	// Unit is how many world units a metre is. Zero means 1.
+	Unit float32
+}
+
+// Effects places the billboards and lights of a packet in the 2D scene. The
+// packet is only a carrier here: fill it with a particle system's Append and
+// do not publish it.
+type Effects struct {
+	Packet *gfx.FramePacket
+	// X and Y are where the packet's origin is, in world units, and Unit how
+	// many of them a metre is; zero means the Lighting's. The packet's Y
+	// points up and its Z towards the viewer.
+	X, Y, Unit float32
+	// Layer puts the effect over the sprites of that layer and below.
+	Layer int32
+}
+
+// particle is a billboard in pixels.
+type particle struct {
+	x, y, z         float32
+	right, up       mgl32.Vec2 // half axes
+	axis            mgl32.Vec2 // the direction of right
+	color, params   mgl32.Vec4
+	life, shade     mgl32.Vec4
+	look            look
+	layer, sublayer int32
+	effect          int
+	emitter         uint32
+}
+
+type look struct {
+	shader        string // program
+	lit, additive bool
+}
+
+type run struct {
+	particles    bool
+	look         look
+	first, count int
+}
+
+func (q *particle) append(b []byte, w, h float32) []byte {
+	sx, sy := 2/w, -2/h
+	return appendFloats(b, q.x*sx-1, q.y*sy+1, q.right[0]*sx, q.right[1]*sy, q.up[0]*sx, q.up[1]*sy,
+		q.axis[0], q.axis[1], q.z,
+		q.color[0], q.color[1], q.color[2], q.color[3], q.params[0], q.params[1], q.params[2], q.params[3],
+		q.life[0], q.life[1], q.life[2], q.life[3], q.shade[0], q.shade[1], q.shade[2], q.shade[3])
+}
+
+// Show draws a scene from the next frame on: its sprites, lit by l and by the
+// lights of the effects, and the effects' particles. A nil l is darkness for
+// whatever takes light. Call it each frame, after the camera is set.
+func (p *Pass) Show(s *Scene, l *Lighting, fx ...Effects) {
+	p.quads, p.particles = s.Quads(p.quads[:0]), p.particles[:0]
+	if l == nil {
+		l = &Lighting{}
+	}
+	p.setLight(s.Camera, l, fx)
+	for i := range fx {
+		p.place(s.Camera, l, i, &fx[i])
+	}
+	slices.SortStableFunc(p.particles, func(a, b particle) int {
+		return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.effect, b.effect),
+			cmp.Compare(a.sublayer, b.sublayer), cmp.Compare(a.emitter, b.emitter), cmp.Compare(a.z, b.z))
+	})
+	p.order(p.particles)
+}
+
+func orOne(v float32) float32 {
+	if v == 0 {
+		return 1
+	}
+	return v
+}
+
+func (e *Effects) unit(l *Lighting) float32 { return orOne(cmp.Or(e.Unit, l.Unit)) }
+
+func (p *Pass) setLight(cam Camera, l *Lighting, fx []Effects) {
+	var lights, boxes int
+	b := p.light[:0:lightSize]
+	clear(p.light[:])
+	head := b[:48]
+	b = b[:48]
+	add := func(g *gfx.Light, at mgl32.Vec3, unit float32) {
+		if lights == MaxLights || g.Range <= 0 || g.Intensity <= 0 {
+			return
+		}
+		lights++
+		px := unit * cam.Scale
+		c := g.Color.Mul(g.Intensity * px * px)
+		b = appendFloats(b, cam.OffsetX+at[0]*cam.Scale, cam.OffsetY+at[1]*cam.Scale, at[2]*cam.Scale, g.Range*px,
+			c[0], c[1], c[2], .04*px*px) // The falloff stops at 20 cm, as in 3D.
+	}
+	for i := range l.Lights {
+		// A light's Range is in metres and its Position in world units.
+		add(&l.Lights[i], l.Lights[i].Position, orOne(l.Unit))
+	}
+	for i := range fx {
+		unit := fx[i].unit(l)
+		for j := range fx[i].Packet.Lights {
+			g := &fx[i].Packet.Lights[j]
+			// A light in the scene's plane would graze it: lift it half a metre.
+			at := mgl32.Vec3{fx[i].X + g.Position[0]*unit, fx[i].Y - g.Position[1]*unit, (g.Position[2] + .5) * unit}
+			add(g, at, unit)
+		}
+	}
+	b = p.light[:48+MaxLights*32]
+	lo, hi := b, p.light[:48+MaxLights*32+MaxShadows*16]
+	for _, q := range p.quads {
+		if q.Height <= 0 || boxes == MaxShadows {
+			continue
+		}
+		boxes++
+		r := q.Rect
+		lo = appendFloats(lo, float32(r.Min.X), float32(r.Min.Y), 0, 0)
+		hi = appendFloats(hi, float32(r.Max.X), float32(r.Max.Y), q.Height, 0)
+	}
+	toward := l.Sun.Direction.Mul(-1)
+	if n := toward.Len(); n > 0 {
+		toward = toward.Mul(1 / n)
+	}
+	c := l.Sun.Color
+	appendFloats(head[:0], l.Ambient[0], l.Ambient[1], l.Ambient[2], float32(lights),
+		toward[0], toward[1], toward[2], float32(boxes), c[0], c[1], c[2], 0)
+}
+
+// place converts an effect's billboards to pixels.
+func (p *Pass) place(cam Camera, l *Lighting, effect int, e *Effects) {
+	unit := e.unit(l)
+	px := unit * cam.Scale
+	for i := range e.Packet.Billboards {
+		b := &e.Packet.Billboards[i]
+		var g gfx.ParticleLook
+		if b.Look > 0 && int(b.Look) <= len(e.Packet.Looks) {
+			g = e.Packet.Looks[b.Look-1]
+		}
+		q := particle{
+			x: cam.OffsetX + (e.X+b.Position[0]*unit)*cam.Scale, y: cam.OffsetY + (e.Y-b.Position[1]*unit)*cam.Scale, z: b.Position[2] * px,
+			color: b.Color, params: g.Params, life: mgl32.Vec4{b.Age, b.Seconds, b.Seed, 0},
+			shade: mgl32.Vec4{g.Light, g.Scatter, g.Round, 0}, layer: e.Layer, sublayer: b.Layer, effect: effect, emitter: b.Emitter,
+			look: look{shader: p.program(g.Shader), lit: g.Light > 0, additive: g.Additive},
+		}
+		if g.Additive {
+			q.shade[3] = 1
+		}
+		// Axes with Y up, then flipped to pixels.
+		right, up := mgl32.Vec2{cos(b.Spin), sin(b.Spin)}, mgl32.Vec2{-sin(b.Spin), cos(b.Spin)}
+		switch {
+		case b.Right != (mgl32.Vec3{}):
+			right, up, q.life[3] = b.Right.Vec2(), b.Up.Vec2(), 1
+		case b.Up != (mgl32.Vec3{}):
+			up = b.Up.Vec2()
+			right = mgl32.Vec2{1, 0}
+			if n := up.Len(); n > 1e-4 {
+				right = mgl32.Vec2{up[1] / n, -up[0] / n}
+			}
+		}
+		q.right = mgl32.Vec2{right[0], -right[1]}.Mul(b.HalfSize[0] * px)
+		q.up = mgl32.Vec2{up[0], -up[1]}.Mul(b.HalfSize[1] * px)
+		q.axis = mgl32.Vec2{1, 0}
+		if n := right.Len(); n > 1e-4 {
+			q.axis = mgl32.Vec2{right[0] / n, -right[1] / n}
+		}
+		p.particles = append(p.particles, q)
+	}
+}
+
+// order merges the sorted quads and particles into draws.
+func (p *Pass) order(particles []particle) {
+	p.runs = p.runs[:0]
+	i := 0
+	quads := func(until int) {
+		if until > i {
+			p.runs = append(p.runs, run{first: i, count: until - i})
+			i = until
+		}
+	}
+	for j := range particles {
+		q := &particles[j]
+		n := i
+		for n < len(p.quads) && p.quads[n].Layer <= q.layer {
+			n++
+		}
+		quads(n)
+		if k := len(p.runs) - 1; k >= 0 && p.runs[k].particles && p.runs[k].look == q.look {
+			p.runs[k].count++
+		} else {
+			p.runs = append(p.runs, run{particles: true, look: q.look, first: j, count: 1})
+		}
+	}
+	quads(len(p.quads))
+}
+
+// shader is a registered particle shader.
+type shader struct {
+	program string
+	ok      bool // it has compiled once
+}
+
+func particleKey(l look, out gfx.TextureFormat) gfx.PipelineKey {
+	k := Key(out)
+	k.Shader = l.shader
+	if l.lit {
+		k.Features |= 2
+	}
+	if l.additive {
+		k.Blend = gfx.BlendAdditive
+	}
+	return k
+}
+
+func (s *shader) keys(out gfx.TextureFormat) []gfx.PipelineKey {
+	var keys []gfx.PipelineKey
+	for i := range 4 {
+		keys = append(keys, particleKey(look{shader: s.program, lit: i&1 != 0, additive: i&2 != 0}, out))
+	}
+	return keys
+}
+
+// program returns the program of a particle shader. One that was never
+// added, or never compiled, draws as the built-in disc.
+func (p *Pass) program(name string) string {
+	if s := p.shaders[name]; s.ok {
+		return s.program
+	}
+	return particlePrefix
+}
+
+var _ gfx.ParticleShaders = (*Pass)(nil)
+
+// AddParticleShader implements [gfx.ParticleShaders] for the effects of
+// [Pass.Show]. It takes the same shaders as the 3D renderer.
+func (p *Pass) AddParticleShader(name, wgsl string) error {
+	if name == "" {
+		return errors.New("scene2d: particle shader has no name")
+	}
+	return p.register(name, wgsl)
+}
+
+func (p *Pass) register(name, wgsl string) error {
+	text := wgsl + "\n#include \"particle.wgsl\"\n" + lightWGSL + particleWGSL
+	s, known := p.shaders[name]
+	if known {
+		if err := p.r.ReloadShader(s.program, text); err != nil {
+			return err
+		}
+	} else {
+		s.program = particlePrefix + name
+		if err := p.r.RegisterShader(&gfx.ShaderProgram{
+			Name: s.program, WGSL: text, Features: []string{"LINEAR_OUT", "LIT"},
+			VertexEntry: "vs_main", FragmentEntry: "fs_main", BindGroupLayouts: []gfx.BindGroupLayoutID{p.layout},
+			VertexLayouts: [][]gfx.VertexBufferLayout{{{Stride: particleStride, Instance: true, Attributes: []gfx.VertexAttribute{
+				{Format: gfx.VertexFloat32x4, Location: 0},
+				{Format: gfx.VertexFloat32x2, Offset: 16, Location: 1},
+				{Format: gfx.VertexFloat32x3, Offset: 24, Location: 2},
+				{Format: gfx.VertexFloat32x4, Offset: 36, Location: 3},
+				{Format: gfx.VertexFloat32x4, Offset: 52, Location: 4},
+				{Format: gfx.VertexFloat32x4, Offset: 68, Location: 5},
+				{Format: gfx.VertexFloat32x4, Offset: 84, Location: 6},
+			}}}},
+		}); err != nil {
+			return err
+		}
+		p.shaders[name] = s
+	}
+	// Compile it for the formats in use, or for an offscreen view, to report
+	// the author's mistakes here and not in a frame.
+	outputs := p.outputs
+	if len(outputs) == 0 {
+		outputs = []gfx.TextureFormat{gfx.FormatRGBA8Unorm}
+	}
+	for _, f := range outputs {
+		if err := p.r.Pipelines().Prewarm(s.keys(f)...); err != nil {
+			return err
+		}
+	}
+	s.ok = true
+	p.shaders[name] = s
+	return nil
+}
+
+func cos(v float32) float32 { return float32(math.Cos(float64(v))) }
+func sin(v float32) float32 { return float32(math.Sin(float64(v))) }
