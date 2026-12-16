@@ -153,13 +153,13 @@ type Renderer struct {
 	jointData   []byte
 	cull        cullState // cluster culling
 	quadOrder   []quadDepth
-	quadRuns    []quadRun         // this frame's draws, view by view
-	particles   map[string]string // particle shader to program
-	instLOD     []uint8           // each instance's level this frame
-	mirror      []bool            // each instance's transform mirrors (negative determinant) this frame
-	spheres     []mgl32.Vec4      // each instance's world bounding sphere this frame
-	rt          rtScene           // ray tracing
-	gi          giState           // the irradiance volume
+	quadRuns    []quadRun                     // this frame's draws, view by view
+	particles   map[gfx.ParticleShader]string // particle shader to program
+	instLOD     []uint8                       // each instance's level this frame
+	mirror      []bool                        // each instance's transform mirrors (negative determinant) this frame
+	spheres     []mgl32.Vec4                  // each instance's world bounding sphere this frame
+	rt          rtScene                       // ray tracing
+	gi          giState                       // the irradiance volume
 	dev         gfx.Device
 	cfg         Config
 	log         *slog.Logger

@@ -97,9 +97,9 @@ func (r *Renderer) AddParticleShader(name, wgsl string) error {
 		}
 	}
 	if r.particles == nil {
-		r.particles = make(map[string]string)
+		r.particles = make(map[gfx.ParticleShader]string)
 	}
-	r.particles[name] = program.Name
+	r.particles[gfx.ParticleShaderOf(name)] = program.Name
 	return nil
 }
 
@@ -124,10 +124,8 @@ func lookOf(p *gfx.FramePacket, q *gfx.Billboard) (look gfx.ParticleLook) {
 // added, or whose first text does not compile, draws as the built-in disc.
 func (r *Renderer) lookKey(l *gfx.ParticleLook) gfx.PipelineKey {
 	program := quadShader
-	if l.Shader != "" {
-		if p, ok := r.particles[l.Shader]; ok {
-			program = p
-		}
+	if p, ok := r.particles[l.Shader]; ok {
+		program = p
 	}
 	return r.sceneKey(particleKey(program, l.Light > 0, l.Additive), false)
 }
