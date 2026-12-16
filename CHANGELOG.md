@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.1.0-alpha.8 - 2026-12-16
+
+### Added
+
+- feat(scenerender): choose which camera draws ([#35](https://github.com/TrogonEngine/render/pull/35))
+- feat: pose about a thousand characters a frame, with levels of detail ([#34](https://github.com/TrogonEngine/render/pull/34))
+- feat: morph targets in every mesh pass ([#29](https://github.com/TrogonEngine/render/pull/29))
+- feat: fog, projected decals, auto exposure and depth of field ([#27](https://github.com/TrogonEngine/render/pull/27))
+
+### Fixed
+
+- fix(window): lock the pointer on X11 at every scale ([#31](https://github.com/TrogonEngine/render/pull/31))
+
+### Changed
+
+- Move to the platform with KeyEvent callbacks ([#30](https://github.com/TrogonEngine/render/pull/30))
+
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0-alpha.7...v0.1.0-alpha.8)
+
 ## v0.1.0-alpha.7 - 2026-12-16
 
 ### Breaking changes
