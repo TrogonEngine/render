@@ -33,8 +33,6 @@ import (
 	"fmt"
 	"image"
 	"log/slog"
-	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -138,7 +136,6 @@ type Stats struct {
 type Plugin struct {
 	core.BasePlugin
 	cfg Config
-	x11 bool
 	log *slog.Logger
 	gc  gogpu.Config
 	gp  *gogpu.App
@@ -232,7 +229,7 @@ func New(cfg Config) *Plugin {
 		WithOptionalFeatures(gpupolicy.OptionalFeatures).
 		WithContinuousRender(cfg.NeedsDraw == nil)
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
-	p := &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc), x11: runtime.GOOS == "linux" && os.Getenv("WAYLAND_DISPLAY") == "" && os.Getenv("DISPLAY") != ""}
+	p := &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc)}
 	p.display = p.gp
 	p.vsync.Store(!cfg.NoVSync)
 	p.SetMaxFPS(cfg.MaxFPS)
@@ -369,7 +366,7 @@ func (p *Plugin) PointerLocked() bool { return p.pointerMode.Load() == cursorLoc
 // SetPointerLocked implements [platform.Window] with gogpu's locked cursor
 // mode. gogpu v0.56 locks on Windows, X11 and Wayland, and not on macOS.
 func (p *Plugin) SetPointerLocked(on bool) {
-	p.syncPointerAtScale(p.gp, on, p.ScaleFactor())
+	p.syncPointerWith(p.gp, on)
 }
 
 const (
@@ -387,24 +384,13 @@ type cursorHost interface {
 // A lock request can be declined. Keep accepting position differences
 // until the backend reports relative motion, without reissuing a lock
 // request every tick on a compositor without pointer constraints.
-func (p *Plugin) syncPointerAtScale(host cursorHost, on bool, scale float64) {
+func (p *Plugin) syncPointerWith(host cursorHost, on bool) {
 	old := p.pointerMode.Load()
 	if !on {
 		if old != cursorFree {
 			host.SetCursorMode(gpucontext.CursorModeNormal)
 			host.SetCursor(gpucontext.CursorDefault)
 			p.pointerMode.Store(cursorFree)
-		}
-		return
-	}
-	// gogpu#623 compares the physical X11 warp centre with logical
-	// positions. A stationary cursor then emits motion indefinitely.
-	// Confine without warping and use the normal logical-delta fallback.
-	if p.x11 && scale != 1 {
-		if old != cursorFallback {
-			host.SetCursorMode(gpucontext.CursorModeConfined)
-			host.SetCursor(gpucontext.CursorNone)
-			p.pointerMode.Store(cursorFallback)
 		}
 		return
 	}
