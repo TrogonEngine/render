@@ -2,7 +2,7 @@
 
 Draws Trogon worlds in 3D and 2D, in a window or straight to a picture. It runs on the GPU or in software, with no C compiler. Windows come from [platform](https://github.com/TrogonEngine/platform) and GPU access from [gpu](https://github.com/TrogonEngine/gpu).
 
-[Guide](https://trogonengine.github.io/guide/#render) · [All modules](https://trogonengine.github.io/#modules) · [Changelog](CHANGELOG.md)
+[Documentation](https://trogonengine.github.io/docs/render/) · [All modules](https://trogonengine.github.io/docs/#modules) · [Changelog](CHANGELOG.md)
 
 ## Install
 
