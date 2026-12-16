@@ -12,7 +12,17 @@ struct PickOut {
 };
 
 @vertex
-fn vs_main(in: VSIn, @location(13) code: u32) -> PickOut {
+fn vs_main(
+#ifdef MORPHED
+    raw: VSIn,
+#else
+    in: VSIn,
+#endif
+    @location(13) code: u32,
+) -> PickOut {
+#ifdef MORPHED
+    let in = morph(raw);
+#endif
     var out: PickOut;
     out.clip = clip_position(in);
     out.uv = in.uv;

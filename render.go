@@ -117,6 +117,7 @@ type Config struct {
 
 type mesh struct {
 	joints     uint32
+	morphs     *meshMorphs // nil without morph targets
 	vbuf, ibuf gfx.BufferID
 	submeshes  []gfx.IndexRange // at least one
 	// levels are the mesh's levels of detail, level 0 the full mesh;
@@ -139,6 +140,7 @@ type batch struct {
 	submesh                  uint32
 	lod                      uint8
 	mirrored                 bool // the instances' transforms have a negative determinant
+	morphed                  bool // the instances have active morph targets
 	first, count             uint32
 	job                      int32 // the first cull job of its instances, or -1
 }
@@ -151,6 +153,7 @@ type Renderer struct {
 	opts        playerOptions
 	aa          AntiAliasing
 	jointData   []byte
+	morphs      morphs
 	cull        cullState // cluster culling
 	quadOrder   []quadDepth
 	quadRuns    []quadRun                     // this frame's draws, view by view
@@ -411,6 +414,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 			keys = append(keys, skinKey(k))
 		}
 	}
+	if r.morphs.registered {
+		keys = append(keys, r.morphSceneKeys()...)
+	}
 	if r.msaa() || r.anyMSAA() {
 		keys = append(keys, r.msKeys()...)
 	}
@@ -466,6 +472,10 @@ func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
 			return 0, fmt.Errorf("render: mesh %q: submesh %d is indices %d+%d of %d", m.Label, k, s.First, s.Count, len(m.Indices))
 		}
 	}
+	targets, deltas, err := packMorphs(m, verts)
+	if err != nil {
+		return 0, err
+	}
 	vb := widenVertices(m)
 	all, levels := levelIndices(m)
 	ib := uint32Bytes(all)
@@ -474,14 +484,12 @@ func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
 		if len(m.Skin) != int(verts) || len(levels) > 0 {
 			return 0, fmt.Errorf("render: invalid skin size or rigid LODs on %q", m.Label)
 		}
-		var err error
 		if vb, msh.joints, err = skinVertices(vb, m.Skin); err != nil {
 			return 0, err
 		}
 	}
 	msh.levels = levels
 	msh.center, msh.radius = boundingSphere(m)
-	var err error
 	if msh.vbuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)),
 		Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemMesh}); err != nil {
 		return 0, err
@@ -495,6 +503,13 @@ func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
 		_ = r.dev.Release(msh.vbuf.Resource())
 		_ = r.dev.Release(msh.ibuf.Resource())
 		return 0, err
+	}
+	if targets != nil {
+		if msh.morphs, err = r.createMorphs(m.Label, targets, deltas, msh.joints != 0); err != nil {
+			_ = r.dev.Release(msh.vbuf.Resource())
+			_ = r.dev.Release(msh.ibuf.Resource())
+			return 0, err
+		}
 	}
 	msh.submeshes = subs
 	id := gfx.MeshID(r.meshes.Insert(msh))
@@ -538,12 +553,13 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	if !ok {
 		return fmt.Errorf("%w: mesh %x", gfx.ErrInvalidHandle, uint64(id))
 	}
-	vb, ib := m.vbuf, m.ibuf
+	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
 	r.meshes.Remove(meshHandle(id))
 	r.rt.removeMesh(id)
 	r.cull.removeMesh(id)
 	r.Defer(vb.Resource())
 	r.Defer(ib.Resource())
+	shapes.free(r)
 	return nil
 }
 
@@ -676,7 +692,7 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 	}()
 
 	r.incomplete = false
-	r.stats.Lights = gfx.LightStats{}
+	r.stats.Lights, r.stats.Morphs = gfx.LightStats{}, gfx.MorphStats{}
 	if err := r.prepareInstances(p); err != nil {
 		return err
 	}
@@ -827,13 +843,22 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	}
 	r.order = r.order[:0]
 	r.draws.reset()
+	r.morphs.reset()
 	r.instLOD = slices.Grow(r.instLOD[:0], len(p.Instances))[:len(p.Instances)]
 	r.mirror = slices.Grow(r.mirror[:0], len(p.Instances))[:len(p.Instances)]
 	r.spheres = slices.Grow(r.spheres[:0], len(p.Instances))[:len(p.Instances)]
 	r.lod.reset(p, r.views)
 	for i := range p.Instances {
 		if m, ok := r.meshes.Get(meshHandle(p.Instances[i].Mesh)); ok && int(p.Instances[i].Submesh) < len(m.submeshes) {
-			radius := m.radius
+			var shape morphed
+			if m.morphs != nil && p.Instances[i].Morphs.Count != 0 {
+				var err error
+				if shape, err = r.morphInstance(p, i, m); err != nil {
+					return err
+				}
+			}
+			bind := m.radius + shape.grow
+			radius := bind
 			if m.joints != 0 {
 				if material, found := r.material(p.Instances[i].Material); found && material.lit.Shader != LitShader {
 					return fmt.Errorf("render: skinning requires the built-in PBR shader")
@@ -851,7 +876,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				for j := range m.joints {
 					joint := p.Palettes[idx-1].Matrices[j]
 					delta := joint.Mul4x1(m.center.Vec4(1)).Vec3().Sub(m.center)
-					radius = max(radius, delta.Len()+m.radius*maxScale(joint))
+					radius = max(radius, delta.Len()+bind*maxScale(joint))
 				}
 			}
 			t := p.Instances[i].Transform
@@ -864,10 +889,10 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				}
 			}
 			r.order = append(r.order, int32(i))
-			r.instLOD[i] = r.lod.level(m, t)
+			r.instLOD[i] = r.lod.level(m, t, shape)
 			r.mirror[i] = t.Mat3().Det() < 0
 			r.spheres[i] = t.Mul4x1(m.center.Vec4(1)).Vec3().Vec4(radius * maxScale(t))
-			r.draws.add(m, newGroupKey(&p.Instances[i], r.instLOD[i], r.mirror[i]))
+			r.draws.add(m, newGroupKey(&p.Instances[i], r.instLOD[i], r.mirror[i], shape.state != 0))
 		}
 	}
 	inst := p.Instances
@@ -900,34 +925,43 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		if in.Palette != 0 {
 			putU32(o[84:], (in.Palette-1)*gfx.MaxPaletteJoints)
 		}
-		l, mir := r.instLOD[i], r.mirror[i]
+		l, mir, shape := r.instLOD[i], r.mirror[i], r.morphs.state(i)
+		if shape != 0 {
+			putU32(o[92:], shape)
+		}
 		if k := len(r.batches) - 1; k >= 0 && r.batches[k].mesh == in.Mesh && r.batches[k].submesh == in.Submesh &&
-			r.batches[k].lod == l && r.batches[k].material == in.Material && r.batches[k].mirrored == mir {
+			r.batches[k].lod == l && r.batches[k].material == in.Material && r.batches[k].mirrored == mir && r.batches[k].morphed == (shape != 0) {
 			r.batches[k].count++
 		} else {
 			r.batches = append(r.batches, batch{mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: l,
-				mirrored: mir, first: uint32(j), count: 1, job: -1})
+				mirrored: mir, morphed: shape != 0, first: uint32(j), count: 1, job: -1})
 		}
 	}
 	r.packQuads(p)
+	if err := r.uploadMorphs(); err != nil {
+		return err
+	}
 	return r.dev.WriteBuffer(r.instBuf, 0, r.instData)
 }
 
 // groupKey is the draw state instances are batched by, as a sort key:
-// by mesh, submesh, LOD, material, then unmirrored before mirrored. When
-// sorting, tail also holds the group's number, which makes every key
-// distinct.
+// by mesh, unmorphed before morphed, submesh, LOD, material, then unmirrored
+// before mirrored. When sorting, tail also holds the group's number, which
+// makes every key distinct.
 type groupKey struct {
 	mesh     gfx.MeshID
-	sub      uint64 // submesh << 8 | LOD
+	sub      uint64 // morphed << 63 | submesh << 8 | LOD
 	material gfx.MaterialID
 	tail     uint64 // mirrored << 32 | group number
 }
 
-func newGroupKey(in *gfx.Instance, lod uint8, mirrored bool) groupKey {
+func newGroupKey(in *gfx.Instance, lod uint8, mirrored, morphed bool) groupKey {
 	k := groupKey{mesh: in.Mesh, sub: uint64(in.Submesh)<<8 | uint64(lod), material: in.Material}
 	if mirrored {
 		k.tail = 1 << 32
+	}
+	if morphed {
+		k.sub |= 1 << 63
 	}
 	return k
 }
@@ -1239,6 +1273,7 @@ func (r *Renderer) Close() error {
 	for h, m := range r.meshes.All() {
 		r.Defer(m.vbuf.Resource())
 		r.Defer(m.ibuf.Resource())
+		m.morphs.free(r)
 		handles = append(handles, h)
 	}
 	for _, h := range handles {
@@ -1266,6 +1301,7 @@ func (r *Renderer) Close() error {
 	r.gi.free(r)
 	r.cull.free(r)
 	r.decals.free(r)
+	r.morphs.free(r)
 	if r.casters.buf != 0 {
 		r.Defer(r.casters.buf.Resource())
 		r.casters = casterStream{}

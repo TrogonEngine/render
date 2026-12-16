@@ -8,8 +8,8 @@ import (
 
 // prepareDepthBatches joins consecutive opaque submeshes for depth-only
 // shaders, of one instance or of several drawn alike (each part's batch
-// holding the same instances, in packet order). They read position and (for a skin) joint data, never material,
-// picking ID or tint. Keep the original batches for colour, picking and
+// holding the same instances, in packet order). They read position, joint and
+// morph data, never material, picking ID or tint. Keep the original batches for colour, picking and
 // cluster culling. The same list serves every light and camera.
 func (r *Renderer) prepareDepthBatches(p *gfx.FramePacket) {
 	r.depthBatches = r.depthBatches[:0]
@@ -22,12 +22,12 @@ func (r *Renderer) prepareDepthBatches(p *gfx.FramePacket) {
 }
 
 func (r *Renderer) joinDepth(p *gfx.FramePacket, prev *batch, b batch) bool {
-	if prev.mesh != b.mesh || prev.count != b.count || prev.job >= 0 || b.job >= 0 || prev.mirrored != b.mirrored || prev.submesh == b.submesh {
+	if prev.mesh != b.mesh || prev.count != b.count || prev.job >= 0 || b.job >= 0 || prev.mirrored != b.mirrored || prev.morphed != b.morphed || prev.submesh == b.submesh {
 		return false
 	}
 	for k := range b.count {
 		a, d := &p.Instances[r.order[prev.first+k]], &p.Instances[r.order[b.first+k]]
-		if a.Transform != d.Transform || a.Palette != d.Palette {
+		if a.Transform != d.Transform || a.Palette != d.Palette || b.morphed && a.Morphs != d.Morphs {
 			return false
 		}
 	}

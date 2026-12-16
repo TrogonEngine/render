@@ -22,7 +22,8 @@ type entities struct {
 	all   []map[core.ComponentID]any
 }
 
-func (s *entities) Types() *world.Types { return s.types }
+func (s *entities) Types() *world.Types         { return s.types }
+func (s *entities) ID(e world.Entity) uuid.UUID { return uuid.UUID{15: byte(e.Index())} }
 func (s *entities) Get(e world.Entity, c core.ComponentID) any {
 	return s.all[e.Index()][c]
 }
@@ -56,6 +57,7 @@ func TestExtractAtmosphere(t *testing.T) {
 	for _, c := range []world.ComponentType{world.Define[gfx.MeshInstance](gfx.MeshInstance{}), world.Define[gfx.SceneLight](gfx.DefaultSceneLight()),
 		world.Define[gfx.Camera](gfx.DefaultCamera()), world.Define[gfx.Sun](gfx.DefaultSun()), world.Define[gfx.SceneFog](gfx.DefaultSceneFog()),
 		world.Define[gfx.SceneDecal](gfx.DefaultSceneDecal()), world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
+		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()),
 		world.Define[world.GlobalTransform](world.GlobalTransform{})} {
 		if err := s.types.Add(c); err != nil {
 			t.Fatal(err)

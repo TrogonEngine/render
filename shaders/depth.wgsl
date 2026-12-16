@@ -13,7 +13,16 @@ struct DepthOut {
 };
 
 @vertex
-fn vs_main(in: VSIn) -> DepthOut {
+fn vs_main(
+#ifdef MORPHED
+    raw: VSIn,
+#else
+    in: VSIn,
+#endif
+) -> DepthOut {
+#ifdef MORPHED
+    let in = morph(raw);
+#endif
     var out: DepthOut;
     out.clip = clip_position(in);
     out.uv = in.uv;

@@ -199,5 +199,6 @@ func (r *Renderer) requestSamples(k gfx.PipelineKey) {
 	r.cache.Request(multisampled(k, true))
 	if k.Shader == LitShader {
 		r.cache.Request(multisampled(skinKey(k), true))
+		r.cache.Request(r.morphKeys(multisampled(k, true))...)
 	}
 }

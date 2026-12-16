@@ -51,7 +51,7 @@ func (r *Renderer) ReadIDs(p *gfx.FramePacket) (*gfx.IDBuffer, error) {
 			k.Shader = pickMaskShader
 		}
 		k.ColorFormat = gfx.FormatRGBA8Unorm
-		k = msh.key(k)
+		k = msh.key(k, b)
 		if b.mirrored {
 			k = mirrorKey(k)
 		}

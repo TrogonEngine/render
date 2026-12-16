@@ -23,7 +23,16 @@ struct LitOut {
 };
 
 @vertex
-fn vs_main(in: VSIn) -> LitOut {
+fn vs_main(
+#ifdef MORPHED
+    raw: VSIn,
+#else
+    in: VSIn,
+#endif
+) -> LitOut {
+#ifdef MORPHED
+    let in = morph(raw);
+#endif
     let model = model_of(in);
     var out: LitOut;
     out.clip = clip_position(in);
