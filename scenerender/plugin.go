@@ -12,7 +12,9 @@
 // mesh's own material for that submesh otherwise.
 //
 // The first gfx.camera (in storage order) becomes the packet's view, and
-// the first gfx.sun its sun. Where the view draws is configuration: into
+// the first gfx.sun its sun and the first gfx.fog its fog. A gfx.lens on the
+// camera's entity is the view's lens; gfx.decal components become decals
+// once their material has loaded. Where the view draws is configuration: into
 // the window's swapchain image, or offscreen at a fixed size. A world
 // without a camera adds no view: the composition root, or an agent API
 // capture, says where to look.
@@ -137,15 +139,22 @@ type Plugin struct {
 	lights      world.View[gfx.SceneLight, *gfx.SceneLight]               //god3:borrowed
 	cameras     world.View[gfx.Camera, *gfx.Camera]                       //god3:borrowed
 	suns        world.View[gfx.Sun, *gfx.Sun]                             //god3:borrowed
+	fogs        world.View[gfx.SceneFog, *gfx.SceneFog]                   //god3:borrowed
+	decals      world.View[gfx.SceneDecal, *gfx.SceneDecal]               //god3:borrowed
+	lenses      world.View[gfx.SceneLens, *gfx.SceneLens]                 //god3:borrowed
 	global      world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
 	withMesh    []core.ComponentID
 	withLight   []core.ComponentID
 	withCamera  []core.ComponentID
 	withSun     []core.ComponentID
+	withFog     []core.ComponentID
+	withDecal   []core.ComponentID
 	visitMesh   func(world.Entity) bool
 	visitLight  func(world.Entity) bool
 	visitCamera func(world.Entity) bool
 	visitSun    func(world.Entity) bool
+	visitFog    func(world.Entity) bool
+	visitDecal  func(world.Entity) bool
 	viewRect    image.Rectangle // the camera's physical rectangle this frame
 	alpha       float32         // the blend from previous to current; 1 draws current
 	play        bool            // a play world: draw only what a tick has placed
@@ -180,11 +189,15 @@ func New(cfg Config) *Plugin {
 		withLight:  []core.ComponentID{gfx.SceneLightComponentID, world.GlobalTransformComponentID},
 		withCamera: []core.ComponentID{gfx.CameraComponentID, world.GlobalTransformComponentID},
 		withSun:    []core.ComponentID{gfx.SunComponentID, world.GlobalTransformComponentID},
+		withFog:    []core.ComponentID{gfx.SceneFogComponentID, world.GlobalTransformComponentID},
+		withDecal:  []core.ComponentID{gfx.SceneDecalComponentID, world.GlobalTransformComponentID},
 	}
 	p.visitMesh = p.drawMesh
 	p.visitLight = p.drawLight
 	p.visitCamera = p.drawCamera
 	p.visitSun = p.drawSun
+	p.visitFog = p.drawFog
+	p.visitDecal = p.drawDecal
 	p.textureID = p.uploadedTexture
 	return p
 }
@@ -208,6 +221,9 @@ func (p *Plugin) Build(app *core.App) error {
 		world.Define[gfx.SceneLight](gfx.DefaultSceneLight()),
 		world.Define[gfx.Camera](gfx.DefaultCamera()),
 		world.Define[gfx.Sun](gfx.DefaultSun()),
+		world.Define[gfx.SceneFog](gfx.DefaultSceneFog()),
+		world.Define[gfx.SceneDecal](gfx.DefaultSceneDecal()),
+		world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
 	); err != nil {
 		return err
 	}
@@ -222,6 +238,7 @@ func (p *Plugin) Build(app *core.App) error {
 			After:  []string{"world.propagate_edit"},
 			Before: []string{"render.publish"},
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
+				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -365,6 +382,7 @@ func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	}
 	p.viewRect = p.bounds(ctx.Resource[platform.Window]())
 	p.draw(ctx, r, s, pk.Back())
+	pk.Back().Elapsed = float32(ctx.Time().Delta.Seconds())
 	p.extracted++
 	if p.pending != p.last.pending && p.cfg.OnPendingChanged != nil {
 		p.cfg.OnPendingChanged()
@@ -404,16 +422,22 @@ func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *g
 	p.lights = world.Read[gfx.SceneLight](ctx, s)
 	p.cameras = world.Read[gfx.Camera](ctx, s)
 	p.suns = world.Read[gfx.Sun](ctx, s)
+	p.fogs = world.Read[gfx.SceneFog](ctx, s)
+	p.decals = world.Read[gfx.SceneDecal](ctx, s)
+	p.lenses = world.Read[gfx.SceneLens](ctx, s)
 	p.global = world.Read[world.GlobalTransform](ctx, s)
 	if !p.viewRect.Empty() {
 		s.Each(p.withCamera, p.visitCamera)
 	}
 	s.Each(p.withSun, p.visitSun)
+	s.Each(p.withFog, p.visitFog)
 	s.Each(p.withMesh, p.visitMesh)
 	s.Each(p.withLight, p.visitLight)
+	s.Each(p.withDecal, p.visitDecal)
 	p.packet, p.store = nil, nil
 	p.inst, p.lights, p.cameras = world.View[gfx.MeshInstance, *gfx.MeshInstance]{}, world.View[gfx.SceneLight, *gfx.SceneLight]{}, world.View[gfx.Camera, *gfx.Camera]{}
 	p.suns, p.global = world.View[gfx.Sun, *gfx.Sun]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
+	p.fogs, p.decals, p.lenses = world.View[gfx.SceneFog, *gfx.SceneFog]{}, world.View[gfx.SceneDecal, *gfx.SceneDecal]{}, world.View[gfx.SceneLens, *gfx.SceneLens]{}
 }
 
 // drawCamera adds the view of the first camera and stops.
@@ -430,6 +454,10 @@ func (p *Plugin) drawCamera(e world.Entity) bool {
 			target = gfx.TargetPanel
 		}
 	}
+	var lens gfx.Lens
+	if l := p.lenses.Get(e); l != nil {
+		lens = l.Lens()
+	}
 	rect := p.viewRect
 	p.packet.Views = append(p.packet.Views, gfx.View{
 		Width: uint32(rect.Dx()), Height: uint32(rect.Dy()), Target: target,
@@ -437,6 +465,7 @@ func (p *Plugin) drawCamera(e world.Entity) bool {
 		View:  viewMatrix(g),
 		Proj:  gfx.PerspectiveReverseZ(c.FovY, float32(rect.Dx())/float32(rect.Dy()), c.Near),
 		Clear: gfx.Color{R: float64(c.Clear[0]), G: float64(c.Clear[1]), B: float64(c.Clear[2]), A: float64(c.Clear[3])},
+		Lens:  lens,
 	})
 	return false
 }
@@ -512,6 +541,44 @@ func viewMatrix(g *world.GlobalTransform) mgl32.Mat4 {
 	m := inv.Mat4()
 	m[12], m[13], m[14] = t[0], t[1], t[2]
 	return m
+}
+
+// drawFog sets the packet's fog from the first gfx.fog and stops.
+func (p *Plugin) drawFog(e world.Entity) bool {
+	g := p.pose(e)
+	if g == nil || !finite3(g.Position) {
+		return true
+	}
+	f := p.fogs.Get(e)
+	p.packet.Fog = gfx.Fog{Color: f.Color, Density: f.Density, Falloff: f.Falloff, Height: g.Position[1],
+		Start: f.Start, MaxOpacity: f.MaxOpacity, Sun: f.Sun}
+	return false
+}
+
+func (p *Plugin) drawDecal(e world.Entity) bool {
+	d := p.decals.Get(e)
+	g := p.pose(e)
+	if g == nil {
+		return true
+	}
+	mat := p.materialFor(d.Material)
+	if mat == 0 && d.Material != (uuid.UUID{}) {
+		// Unlike a mesh, a decal without its picture is better not drawn.
+		if p.loadingMaterial(d.Material) {
+			p.pending++
+		}
+		return true
+	}
+	box := *g
+	for i := range 3 {
+		box.Scale[i] *= d.Size[i]
+	}
+	m, ok := modelMatrix(&box)
+	if !ok {
+		return true
+	}
+	p.packet.Decals = append(p.packet.Decals, gfx.Decal{Transform: m, Material: mat, Color: d.Color, MaxAngle: d.MaxAngle, Order: d.Order})
+	return true
 }
 
 func (p *Plugin) drawMesh(e world.Entity) bool {

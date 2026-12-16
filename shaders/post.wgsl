@@ -1,7 +1,7 @@
 // Tone mapping (god3.tonemap): bloom mixed in, exposure, then the ACES filmic curve
 // (Narkowicz's fit), from the linear HDR target to the output. Feature
 // key: SRGB_OUT encodes sRGB in the shader, for outputs that are not an
-// sRGB format.
+// sRGB format; LENS applies the view's auto exposure, vignette and grain.
 #include "frame.wgsl"
 #include "post_pass.wgsl"
 #include "fullscreen.wgsl"
@@ -20,6 +20,35 @@ fn srgb(c: vec3<f32>) -> vec3<f32> {
     let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
     return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
+
+#ifdef LENS
+// gain is the exposure at p, in output UV.
+fn gain(p: vec2<f32>) -> f32 {
+    // 1 at the corners.
+    let corner = frame.output_size.xy;
+    let d = (p * 2.0 - 1.0) * corner;
+    let r2 = dot(d, d) / dot(corner, corner);
+    var g = frame.env.y * (1.0 - frame.lens.x * r2 * r2);
+    if (frame.lens.w > 0.5) {
+        g = g * exp2(textureLoad(auto_exposure, vec2<i32>(0), 0).r);
+    }
+    return g;
+}
+
+// grain returns c with noise added where the eye sees it evenly: on the
+// square root of the light.
+fn grain(c: vec3<f32>, pos: vec2<f32>) -> vec3<f32> {
+    var q = fract(vec3<f32>(pos.x, pos.y, frame.lens.z) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    q = q + vec3<f32>(dot(q, q.yzx + vec3<f32>(33.33)));
+    let noise = fract((q.x + q.y) * q.z) - 0.5;
+    let s = clamp(sqrt(c) + noise * frame.lens.y * 0.25, vec3<f32>(0.0), vec3<f32>(1.0));
+    return s * s;
+}
+#else
+fn gain(p: vec2<f32>) -> f32 {
+    return frame.env.y;
+}
+#endif
 
 #ifdef FXAA
 #include "fxaa.wgsl"
@@ -42,10 +71,15 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         glow = textureSampleLevel(bloom, post_sampler, b / vec2<f32>(textureDimensions(bloom)), 0.0).rgb * frame.post.y;
         hdr_c = mix(hdr_c, glow, frame.post.x);
     }
-    let c = hdr_c * frame.env.y;
+    let c = hdr_c * gain(screen_uv);
     var m = aces(c);
 #ifdef FXAA
     m = fxaa(screen_uv * frame.viewport.xy, m, glow);
+#endif
+#ifdef LENS
+    if (frame.lens.y > 0.0) {
+        m = grain(m, pos.xy);
+    }
 #endif
     // Composite in display-linear space. Filtering opaque pixels next
     // to transparent black gives premultiplied colour at the edges.

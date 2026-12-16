@@ -41,6 +41,11 @@ struct Frame {
     output_size: vec4<f32>,     // native width, height and reciprocals
     hud: vec4<f32>,             // origin in pixels, inverse size (zero when hidden)
     hud_opacity: f32,           // scales both colour and coverage after tone mapping
+    fog: vec4<f32>,             // density at the camera (0: no fog), falloff per metre, clear distance, sun glow
+    fog_color: vec4<f32>,       // rgb, w most opacity
+    lens: vec4<f32>,            // vignette, grain, grain seed, auto exposure on
+    exposure: vec4<f32>,        // least and most EV, this frame's share of the way to a brighter and to a darker scene
+    focus: vec4<f32>,           // x focus distance, y blur radius at infinity and z the most, in pixels
     soft: vec4<f32>,            // x sun penumbra per metre (0: hard), y contact shadow length (0: off), z AO on, w ray tracing on
     cascade_depth: vec4<f32>,   // metres per shadow-depth unit, per cascade
     gi_min: vec4<f32>,          // irradiance volume: xyz box min, w 1 when there is one

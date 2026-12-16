@@ -111,6 +111,8 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		f.HudOpacity = r.hud.opacity
 	}
 	r.fillIrradiance(p, f)
+	r.fillFog(p)
+	r.fillLens(p, v, t)
 	t.bloomOn = !p.Environment.NoBloom && !r.opts.noBloom && t.bloomN > 0
 	if t.bloomOn {
 		s := p.Environment.Bloom

@@ -3,7 +3,7 @@
 // so an oversized allocation cannot contribute stale pixels at the edges.
 fn fxaa_sample(p: vec2<f32>, glow: vec3<f32>) -> vec3<f32> {
     let sample_rgb = textureSampleLevel(hdr, post_sampler, target_uv(p), 0.0).rgb;
-    return aces(mix(sample_rgb, glow, frame.post.x) * frame.env.y);
+    return aces(mix(sample_rgb, glow, frame.post.x) * gain(p * frame.viewport.zw));
 }
 
 fn fxaa_luma(rgb: vec3<f32>) -> f32 {

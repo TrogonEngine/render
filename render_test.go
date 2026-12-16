@@ -268,7 +268,7 @@ func TestPipelineCache(t *testing.T) {
 	closeAll(t, r, dev)
 }
 
-func waitSettled(t *testing.T, pc gfx.PipelineCache) {
+func waitSettled(t testing.TB, pc gfx.PipelineCache) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for !pc.Settled() {

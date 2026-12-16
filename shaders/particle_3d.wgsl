@@ -4,6 +4,7 @@
 #include "frame.wgsl"
 #include "lit_pass.wgsl"
 #include "pbr.wgsl"
+#include "fog.wgsl"
 #include "particle.wgsl"
 
 struct QuadOut {
@@ -136,6 +137,13 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
     color = color * mix(vec3<f32>(1.0), particle_light(in.world, n, look.y, (in.shading >> 24u) & 15u, in.clip.xy), look.x);
 #endif
     color = color + s.glow;
+    let additive = (in.shading >> 31u) == 1u;
+    if (frame.fog.x > 0.0) {
+        // What an additive particle is laid over has its fog already.
+        let ray = in.world - frame.camera_pos.xyz;
+        let dir = normalize(ray);
+        color = mix(color, select(fog_light(dir), vec3<f32>(0.0), additive), fog_cover(dir, length(ray)));
+    }
     // Adding ignores the output's alpha: bit 31 applies it here.
-    return vec4<f32>(color * select(1.0, s.color.a, (in.shading >> 31u) == 1u), s.color.a);
+    return vec4<f32>(color * select(1.0, s.color.a, additive), s.color.a);
 }
