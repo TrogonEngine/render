@@ -29,10 +29,10 @@ func (p *Plugin) bindInput(in *core.Input) {
 	es := p.gp.EventSource()
 	push := func(ev core.InputEvent) { in.PushAt(ev, time.Now()) }
 	es.OnResize(func(int, int) { p.eventThread() })
-	key := func(kind core.InputKind) func(gpucontext.Key, gpucontext.Modifiers) {
-		return func(k gpucontext.Key, _ gpucontext.Modifiers) {
+	key := func(kind core.InputKind) func(gpucontext.KeyEvent) {
+		return func(ev gpucontext.KeyEvent) {
 			p.eventThread()
-			if code, ok := hidKey(k); ok {
+			if code, ok := hidKey(ev.Key); ok {
 				push(core.InputEvent{Kind: kind, Device: core.DeviceKeyboard, Code: code})
 			} else {
 				p.count(func(s *Stats) { s.UnknownKeys++ })
