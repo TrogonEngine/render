@@ -14,7 +14,8 @@
 // The first gfx.camera (in storage order) becomes the packet's view, and
 // the first gfx.sun its sun and the first gfx.fog its fog. A gfx.lens on the
 // camera's entity is the view's lens; gfx.decal components become decals
-// once their material has loaded. Where the view draws is configuration: into
+// once their material has loaded. A gfx.morph_weights blends the mesh of its
+// entity towards its morph targets. Where the view draws is configuration: into
 // the window's swapchain image, or offscreen at a fixed size. A world
 // without a camera adds no view: the composition root, or an agent API
 // capture, says where to look.
@@ -136,6 +137,7 @@ type Plugin struct {
 	packet      *gfx.FramePacket
 	store       world.Store                                               //god3:borrowed
 	inst        world.View[gfx.MeshInstance, *gfx.MeshInstance]           //god3:borrowed
+	morphs      world.View[gfx.MorphWeights, *gfx.MorphWeights]           //god3:borrowed
 	lights      world.View[gfx.SceneLight, *gfx.SceneLight]               //god3:borrowed
 	cameras     world.View[gfx.Camera, *gfx.Camera]                       //god3:borrowed
 	suns        world.View[gfx.Sun, *gfx.Sun]                             //god3:borrowed
@@ -159,8 +161,9 @@ type Plugin struct {
 	alpha       float32         // the blend from previous to current; 1 draws current
 	play        bool            // a play world: draw only what a tick has placed
 	blended     world.GlobalTransform
-	pending     int  // instances left out this frame: an asset still loading
-	moving      bool // an entity drawn has a previous pose unlike its current one
+	scratch     []float32 // weights, by target
+	pending     int       // instances left out this frame: an asset still loading
+	moving      bool      // an entity drawn has a previous pose unlike its current one
 	last        lastFrame
 	extracted   uint64
 	textureID   func(assets.GUID) gfx.TextureID
@@ -224,6 +227,7 @@ func (p *Plugin) Build(app *core.App) error {
 		world.Define[gfx.SceneFog](gfx.DefaultSceneFog()),
 		world.Define[gfx.SceneDecal](gfx.DefaultSceneDecal()),
 		world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
+		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()),
 	); err != nil {
 		return err
 	}
@@ -238,7 +242,7 @@ func (p *Plugin) Build(app *core.App) error {
 			After:  []string{"world.propagate_edit"},
 			Before: []string{"render.publish"},
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
-				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](),
+				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -419,6 +423,7 @@ func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *g
 	p.refresh()
 	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
 	p.inst = world.Read[gfx.MeshInstance](ctx, s)
+	p.morphs = world.Read[gfx.MorphWeights](ctx, s)
 	p.lights = world.Read[gfx.SceneLight](ctx, s)
 	p.cameras = world.Read[gfx.Camera](ctx, s)
 	p.suns = world.Read[gfx.Sun](ctx, s)
@@ -435,6 +440,7 @@ func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *g
 	s.Each(p.withLight, p.visitLight)
 	s.Each(p.withDecal, p.visitDecal)
 	p.packet, p.store = nil, nil
+	p.morphs = world.View[gfx.MorphWeights, *gfx.MorphWeights]{}
 	p.inst, p.lights, p.cameras = world.View[gfx.MeshInstance, *gfx.MeshInstance]{}, world.View[gfx.SceneLight, *gfx.SceneLight]{}, world.View[gfx.Camera, *gfx.Camera]{}
 	p.suns, p.global = world.View[gfx.Sun, *gfx.Sun]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
 	p.fogs, p.decals, p.lenses = world.View[gfx.SceneFog, *gfx.SceneFog]{}, world.View[gfx.SceneDecal, *gfx.SceneDecal]{}, world.View[gfx.SceneLens, *gfx.SceneLens]{}
@@ -600,6 +606,7 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 	}
 	// Every submesh, with the instance's material or else the mesh's own.
 	waiting := false
+	morphs := p.weights(e, &me.morphs)
 	for i, own := range me.mats {
 		g := cmp.Or(mi.Material, own)
 		mat := p.materialFor(g)
@@ -611,6 +618,7 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 			Submesh:   uint32(i),
 			Transform: m,
 			Color:     mi.Color,
+			Morphs:    morphs,
 		})
 	}
 	if waiting {

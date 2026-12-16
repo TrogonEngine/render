@@ -44,9 +44,7 @@ func (r *Renderer) drawBatch(b batch, m *mesh, mode drawMode) {
 	if mode == drawLate && !culled {
 		return // drawn by the first phase
 	}
-	if m.joints != 0 {
-		c.SetBindGroup(groupSkin, r.shared.skinGroup)
-	}
+	r.bindShape(b, m)
 	c.SetVertexBuffer(0, m.vbuf, 0)
 	if culled {
 		base := uint32(b.job)
@@ -109,7 +107,7 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4) {
 		if !ok || m.noCast {
 			continue
 		}
-		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask)))
+		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask), b))
 		if !ok {
 			r.stats.SkippedDraws++
 			continue
@@ -143,9 +141,7 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4) {
 			bound = pipe
 		}
 		c.SetBindGroup(2, m.group)
-		if msh.joints != 0 {
-			c.SetBindGroup(groupSkin, r.shared.skinGroup)
-		}
+		r.bindShape(b, msh)
 		c.SetVertexBuffer(0, msh.vbuf, 0)
 		if len(runs) > 1 {
 			if first, ok := r.compactCasters(submitted); ok {
@@ -233,7 +229,7 @@ func (r *Renderer) drawDepth(key func(mask bool) gfx.PipelineKey, casting bool, 
 		if !ok || casting && m.noCast || !casting && !r.batchInView(b, r.cur) {
 			continue
 		}
-		pipe, ok, _ := r.readyFor(msh.key(key(m.mask)), b.mirrored)
+		pipe, ok, _ := r.readyFor(msh.key(key(m.mask), b), b.mirrored)
 		if !ok {
 			r.stats.SkippedDraws++
 			continue
@@ -372,7 +368,7 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 		if !ok || !r.batchInView(b, t) {
 			continue
 		}
-		pipe, ok, failed := r.readyFor(r.sceneKey(msh.key(m.lit), true), b.mirrored)
+		pipe, ok, failed := r.readyFor(r.sceneKey(msh.key(m.lit, b), true), b.mirrored)
 		if failed {
 			if pipe, ok, _ = r.readyFor(r.sceneKey(errorKey(false), true), b.mirrored); ok {
 				r.stats.Shaders.ErrorDraws++

@@ -106,6 +106,24 @@ describes the function. `scene2d.Pass` takes the same shaders.
 
 Billboards do not cast shadows and do not fade where they meet a surface.
 
+## Morph targets
+
+`gfx.morph_weights` on a `gfx.mesh_instance` blends the mesh towards its morph
+targets. In a frame packet, `AddMorphs` adds the weights and `Instance.Morphs`
+names them. The vertex shader morphs before it skins, in every pass: depth,
+shadows, colour, picking and probes.
+
+- An instance takes its `gfx.MaxActiveMorphs` strongest weights, whatever their
+  sign. `Stats().Morphs` counts the rest.
+- Bounds grow by what the weights can move, and a morphed instance picks finer
+  LODs when its targets stretch it. It draws whole, without meshlet culling.
+- A scene without morph targets builds no extra program and draws the same.
+- Materials with a shader of their own draw the base shape. Ray tracing leaves
+  morphed instances out.
+
+Set `TROGON_MORPH_OUT` to an existing directory and run `TestMorphPicture` to
+save a strip of one shape at several weights.
+
 ## Fog, decals and the camera's lens
 
 | Component | What it does |

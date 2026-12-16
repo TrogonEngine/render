@@ -18,7 +18,8 @@ type meshEntry struct {
 	logged bool
 	// mats is each submesh's default material, from the mesh asset; the
 	// zero GUID is the renderer's default material.
-	mats []uuid.UUID
+	mats   []uuid.UUID
+	morphs meshMorphs
 }
 
 type textureEntry struct {
@@ -206,6 +207,7 @@ func (p *Plugin) updateMesh(g uuid.UUID, e *meshEntry) bool {
 		_ = p.r.DestroyMesh(e.id)
 	}
 	e.id, e.logged = id, false
+	e.morphs.load(m)
 	e.mats = e.mats[:0]
 	for _, s := range m.Submeshes {
 		e.mats = append(e.mats, uuid.UUID(m.Materials[s.Material]))

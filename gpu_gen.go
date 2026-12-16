@@ -11,6 +11,28 @@ import (
 
 var _ = mgl32.Vec4{} // used by some generated structs
 
+// gpuMorphActive is WGSL struct MorphActive (morph.wgsl:4).
+type gpuMorphActive struct {
+	Scale  mgl32.Vec3
+	Blocks uint32
+	Deltas uint32
+	Stride uint32
+}
+
+// gpuMorphActiveSize is the size of MorphActive in bytes.
+const gpuMorphActiveSize = 32
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuMorphActiveSize bytes; padding is left as it is.
+func (s *gpuMorphActive) Encode(b []byte) {
+	_ = b[gpuMorphActiveSize-1]
+	for i := range 3 {
+		putF32(b[0+i*4:], (s.Scale[i]))
+	}
+	putU32(b[12:], s.Blocks)
+	putU32(b[16:], s.Deltas)
+	putU32(b[20:], s.Stride)
+}
+
 // gpuLight is WGSL struct Light (types.wgsl:6).
 type gpuLight struct {
 	PositionRange mgl32.Vec4
@@ -512,6 +534,12 @@ func (s *gpuBlitPass) Encode(b []byte) {
 // gpuStructLayouts is the WGSL layout of every generated struct.
 func gpuStructLayouts() []wgsl.StructLayout {
 	return []wgsl.StructLayout{
+		{Name: "MorphActive", Size: 32, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "scale", Offset: 0, Size: 12},
+			{Name: "blocks", Offset: 12, Size: 4},
+			{Name: "deltas", Offset: 16, Size: 4},
+			{Name: "stride", Offset: 20, Size: 4},
+		}},
 		{Name: "Light", Size: 64, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "position_range", Offset: 0, Size: 16},
 			{Name: "direction_type", Offset: 16, Size: 16},
@@ -952,6 +980,31 @@ func (r *materialBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 4, Texture: r.OcclusionTex},
 		{Binding: 5, Texture: r.EmissiveTex},
 		{Binding: 6, Sampler: r.MaterialSampler},
+	}
+}
+
+// groupMorph is the bind group morph.wgsl declares its bindings in.
+const groupMorph = 3
+
+// layoutMorph is the layout of the bindings declared in morph.wgsl.
+func layoutMorph() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "morph", Entries: []gfx.BindingLayout{
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+	}}
+}
+
+// morphBindings are the resources of the bindings declared in morph.wgsl.
+type morphBindings struct {
+	MorphDeltas gfx.BufferID // @binding(1) morph_deltas: array<u32, 0>
+	MorphActive gfx.BufferID // @binding(2) morph_active: array<MorphActive, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *morphBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 1, Buffer: r.MorphDeltas, Size: 0},
+		{Binding: 2, Buffer: r.MorphActive, Size: 0},
 	}
 }
 

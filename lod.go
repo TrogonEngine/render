@@ -138,7 +138,9 @@ func (l *lodViews) reset(p *gfx.FramePacket, drawn []viewTargets) {
 
 // level picks an instance's level: the coarsest whose error, seen from the
 // nearest-needing view, stays under lodPixels. Without views it is 0.
-func (l *lodViews) level(m *mesh, t mgl32.Mat4) uint8 {
+// Morph targets let the mesh grow past its radius, and a level stray further
+// from it by their spread.
+func (l *lodViews) level(m *mesh, t mgl32.Mat4, shape morphed) uint8 {
 	if len(l.views) == 0 || len(m.levels) < 2 {
 		return 0
 	}
@@ -146,10 +148,10 @@ func (l *lodViews) level(m *mesh, t mgl32.Mat4) uint8 {
 	c := t.Mul4x1(m.center.Vec4(1)).Vec3()
 	pick := uint8(len(m.levels) - 1)
 	for _, lv := range l.views {
-		d := max(c.Sub(lv.eye).Len()-m.radius*s, 0.01)
+		d := max(c.Sub(lv.eye).Len()-(m.radius+shape.grow)*s, 0.01)
 		k := uint8(0)
 		for n := 1; n < int(pick)+1; n++ {
-			if m.levels[n].err*s/d*lv.scale > lodPixels {
+			if (m.levels[n].err+shape.spread)*s/d*lv.scale > lodPixels {
 				break
 			}
 			k = uint8(n)
@@ -389,8 +391,8 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		b := &r.batches[bi]
 		b.job = -1
 		cm, ok := c.meshes[b.mesh]
-		if !ok || int(b.lod) >= len(cm.levels) || len(cm.levels[b.lod].meshlets) == 0 {
-			continue
+		if !ok || int(b.lod) >= len(cm.levels) || len(cm.levels[b.lod].meshlets) == 0 || b.morphed {
+			continue // without meshlets, or they do not bound its shape
 		}
 		l := &cm.levels[b.lod]
 		if !c.multiDraw && b.count > maxSingleCulled {

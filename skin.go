@@ -11,17 +11,21 @@ const skinStride = meshVertexStride + 32
 
 // The rigid path keeps its original vertex bandwidth and bind groups.
 func (r *Renderer) registerSkin(p gfx.ShaderProgram) error {
-	v := programLayout(p.Name)
+	p.VertexLayouts = [][]gfx.VertexBufferLayout{skinLayout(p.Name)}
+	p.Name += ".skin"
+	p.Features = append(slices.Clone(p.Features), "SKINNED")
+	p.BindGroupLayouts = append(slices.Clone(p.BindGroupLayouts), r.lay.skin)
+	return r.cache.register(&p)
+}
+
+func skinLayout(program string) []gfx.VertexBufferLayout {
+	v := programLayout(program)
 	v[0].Stride = skinStride
 	v[0].Attributes = append(v[0].Attributes,
 		gfx.VertexAttribute{Location: 10, Offset: meshVertexStride, Format: gfx.VertexFloat32x4},
 		gfx.VertexAttribute{Location: 11, Offset: meshVertexStride + 16, Format: gfx.VertexFloat32x4})
 	v[1].Attributes = append(v[1].Attributes, gfx.VertexAttribute{Location: 12, Offset: 84, Format: gfx.VertexUint32})
-	p.VertexLayouts = [][]gfx.VertexBufferLayout{v}
-	p.Name += ".skin"
-	p.Features = append(slices.Clone(p.Features), "SKINNED")
-	p.BindGroupLayouts = append(slices.Clone(p.BindGroupLayouts), r.lay.skin)
-	return r.cache.register(&p)
+	return v
 }
 
 func skinKey(k gfx.PipelineKey) gfx.PipelineKey {
@@ -50,11 +54,15 @@ func skinKey(k gfx.PipelineKey) gfx.PipelineKey {
 	return k
 }
 
-func (m *mesh) key(k gfx.PipelineKey) gfx.PipelineKey {
-	if m.joints == 0 {
-		return k
+// key is the key that draws batch b of mesh m as k draws a rigid one.
+func (m *mesh) key(k gfx.PipelineKey, b batch) gfx.PipelineKey {
+	switch {
+	case b.morphed:
+		return morphKey(k, m.joints != 0)
+	case m.joints != 0:
+		return skinKey(k)
 	}
-	return skinKey(k)
+	return k
 }
 
 func skinVertices(v []byte, skin []gfx.Influence) ([]byte, uint32, error) {

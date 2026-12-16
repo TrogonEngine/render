@@ -12,7 +12,16 @@ struct ShadowOut {
 };
 
 @vertex
-fn vs_main(in: VSIn) -> ShadowOut {
+fn vs_main(
+#ifdef MORPHED
+    raw: VSIn,
+#else
+    in: VSIn,
+#endif
+) -> ShadowOut {
+#ifdef MORPHED
+    let in = morph(raw);
+#endif
     var out: ShadowOut;
     out.clip = shadow.view_proj * world_position(in);
     out.uv = in.uv;

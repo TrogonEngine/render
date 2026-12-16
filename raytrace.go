@@ -473,7 +473,7 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 		r.incomplete = true // a mesh's BVH is still being built
 		traced := false
 		for i := range p.Instances {
-			if _, ok := s.meshes[p.Instances[i].Mesh]; ok {
+			if _, ok := s.meshes[p.Instances[i].Mesh]; ok && r.morphs.state(int32(i)) == 0 {
 				traced = true
 				break
 			}
@@ -533,8 +533,8 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 	for i := range p.Instances {
 		in := &p.Instances[i]
 		m, ok := s.meshes[in.Mesh]
-		if !ok {
-			continue
+		if !ok || r.morphs.state(int32(i)) != 0 {
+			continue // the rays know no morphed shape
 		}
 		lo, hi := transformBox(in.Transform, m.lo, m.hi)
 		t.lo, t.hi = append(t.lo, lo), append(t.hi, hi)
