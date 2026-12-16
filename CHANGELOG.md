@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.0-alpha.7 - 2026-12-16
+
+### Breaking changes
+
+- fix!: name particle shaders by a pointer-free identifier ([#25](https://github.com/TrogonEngine/render/pull/25))
+
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0-alpha.6...v0.1.0-alpha.7)
+
 ## v0.1.0-alpha.6 - 2026-12-16
 
 ### Breaking changes
