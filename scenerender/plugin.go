@@ -11,7 +11,8 @@
 // mesh is drawn with the instance's material if it names one, and with the
 // mesh's own material for that submesh otherwise.
 //
-// The first gfx.camera (in storage order) becomes the packet's view, and
+// The gfx.camera of Config.Camera, or else the first one in storage order,
+// becomes the packet's view, and
 // the first gfx.sun its sun and the first gfx.fog its fog. A gfx.lens on the
 // camera's entity is the view's lens; gfx.decal components become decals
 // once their material has loaded. A gfx.morph_weights blends the mesh of its
@@ -88,6 +89,10 @@ type Config struct {
 	// World names the world to draw. Empty draws the first live world, in
 	// creation order.
 	World string
+	// Camera is the entity whose gfx.camera to draw. The zero UUID draws the
+	// first one, in storage order. Where several people play in one world,
+	// each has a camera in it, and each machine draws its own.
+	Camera uuid.UUID
 	// Surface makes the camera draw into the window's swapchain image,
 	// sized from the platform.Window resource. Otherwise it draws offscreen
 	// at Width by Height; a zero size adds no view.
@@ -432,7 +437,11 @@ func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *g
 	p.lenses = world.Read[gfx.SceneLens](ctx, s)
 	p.global = world.Read[world.GlobalTransform](ctx, s)
 	if !p.viewRect.Empty() {
-		s.Each(p.withCamera, p.visitCamera)
+		if p.cfg.Camera == (uuid.UUID{}) {
+			s.Each(p.withCamera, p.visitCamera)
+		} else if e, ok := s.Lookup(p.cfg.Camera); ok && p.cameras.Get(e) != nil {
+			p.drawCamera(e)
+		}
 	}
 	s.Each(p.withSun, p.visitSun)
 	s.Each(p.withFog, p.visitFog)
@@ -446,7 +455,7 @@ func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *g
 	p.fogs, p.decals, p.lenses = world.View[gfx.SceneFog, *gfx.SceneFog]{}, world.View[gfx.SceneDecal, *gfx.SceneDecal]{}, world.View[gfx.SceneLens, *gfx.SceneLens]{}
 }
 
-// drawCamera adds the view of the first camera and stops.
+// drawCamera adds the view of a camera and stops.
 func (p *Plugin) drawCamera(e world.Entity) bool {
 	c := p.cameras.Get(e)
 	g := p.pose(e)

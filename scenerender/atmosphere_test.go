@@ -24,6 +24,9 @@ type entities struct {
 
 func (s *entities) Types() *world.Types         { return s.types }
 func (s *entities) ID(e world.Entity) uuid.UUID { return uuid.UUID{15: byte(e.Index())} }
+func (s *entities) Lookup(id uuid.UUID) (world.Entity, bool) {
+	return world.MakeEntity(uint32(id[15]), 1), int(id[15]) < len(s.all)
+}
 func (s *entities) Get(e world.Entity, c core.ComponentID) any {
 	return s.all[e.Index()][c]
 }
@@ -99,6 +102,49 @@ func TestExtractAtmosphere(t *testing.T) {
 	}
 	if want := (gfx.Lens{AutoExposure: true, Vignette: .3, FStop: 2, FocusDistance: 4}); out.Views[0].Lens != want {
 		t.Errorf("lens %+v, want %+v", out.Views[0].Lens, want)
+	}
+}
+
+// With several cameras in a world, the configuration says which one draws.
+func TestWhichCamera(t *testing.T) {
+	p := New(Config{Width: 64, Height: 36, Log: slog.New(slog.DiscardHandler)})
+	p.reg, p.log = emptyRegistry{}, p.cfg.Log
+	p.viewRect, p.alpha = image.Rect(0, 0, 64, 36), 1
+	s := &entities{types: world.NewTypes()}
+	for _, c := range []world.ComponentType{world.Define[gfx.MeshInstance](gfx.MeshInstance{}), world.Define[gfx.SceneLight](gfx.DefaultSceneLight()),
+		world.Define[gfx.Camera](gfx.DefaultCamera()), world.Define[gfx.Sun](gfx.DefaultSun()), world.Define[gfx.SceneFog](gfx.DefaultSceneFog()),
+		world.Define[gfx.SceneDecal](gfx.DefaultSceneDecal()), world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
+		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()), world.Define[world.GlobalTransform](world.GlobalTransform{})} {
+		if err := s.types.Add(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	camera := gfx.DefaultCamera()
+	s.at(mgl32.Vec3{0, 0, 1}, gfx.CameraComponentID, &camera)
+	s.at(mgl32.Vec3{0, 0, 2}, gfx.CameraComponentID, &camera)
+	fog := gfx.DefaultSceneFog()
+	s.at(mgl32.Vec3{0, 0, 3}, gfx.SceneFogComponentID, &fog)
+	for _, c := range []struct {
+		name string
+		id   uuid.UUID
+		z    float32 // of the camera that draws; 0 for none
+	}{
+		{"none named", uuid.UUID{}, 1},
+		{"the second", uuid.UUID{15: 1}, 2},
+		{"no camera", uuid.UUID{15: 2}, 0},
+		{"no entity", uuid.UUID{15: 9}, 0},
+	} {
+		p.cfg.Camera = c.id
+		out := &gfx.FramePacket{}
+		p.draw(nil, nil, s, out)
+		switch {
+		case c.z == 0:
+			if len(out.Views) != 0 {
+				t.Errorf("%s: %d views", c.name, len(out.Views))
+			}
+		case len(out.Views) != 1 || out.Views[0].View[14] != -c.z:
+			t.Errorf("%s: views %+v, want the one at %v", c.name, out.Views, c.z)
+		}
 	}
 }
 
