@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.1.0-alpha.6 - 2026-12-16
+
+### Breaking changes
+
+- refactor(worldui)!: show the screens of any UI, without gameui ([#21](https://github.com/TrogonEngine/render/pull/21))
+
+### Added
+
+- feat: lit and custom particles, and 3D light in 2D scenes ([#24](https://github.com/TrogonEngine/render/pull/24))
+- feat(window): lend the window's frame to a GPU overlay ([#22](https://github.com/TrogonEngine/render/pull/22))
+- feat: run-time video settings, displays, frame pacing and a faster lit pass ([#20](https://github.com/TrogonEngine/render/pull/20))
+- feat: a surface HUD may change its size ([#23](https://github.com/TrogonEngine/render/pull/23))
+- feat(window): pass the application ID to the window ([#18](https://github.com/TrogonEngine/render/pull/18))
+
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0-alpha.5...v0.1.0-alpha.6)
+
 ## v0.1.0-alpha.5 - 2026-12-14
 
 ### Changed
