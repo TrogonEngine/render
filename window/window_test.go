@@ -165,3 +165,11 @@ func TestWindowRequestsRendererFeatures(t *testing.T) {
 		t.Fatalf("window request = %#x, want %#x", got, want)
 	}
 }
+
+func TestNoFocus(t *testing.T) {
+	for _, no := range []bool{false, true} {
+		if got := New(Config{NoFocus: no}).gc.NoFocus; got != no {
+			t.Errorf("NoFocus %v reached the window as %v", no, got)
+		}
+	}
+}
