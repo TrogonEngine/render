@@ -21,6 +21,9 @@ func TestBeforeRun(t *testing.T) {
 	if !slices.Contains(p.Provides(), platform.CapWindow) || !slices.Contains(p.Provides(), gfx.CapSurface) {
 		t.Fatalf("Provides = %v", p.Provides())
 	}
+	if p.IsMaximized() {
+		t.Fatal("maximized before a window exists")
+	}
 	if h := p.Host(); h != nil {
 		t.Fatalf("Host before Run = %v, want nil", h)
 	}

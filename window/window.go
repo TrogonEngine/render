@@ -69,6 +69,12 @@ type Config struct {
 	// still pumps updates for safe-point jobs and watchdogs. This callback
 	// runs after FrameUpdate, before gogpu decides whether to draw.
 	NeedsDraw func() bool
+	// OnCloseRequest handles a user request to close the primary window.
+	// Return false to keep it open. For an asynchronous confirmation,
+	// signal the app, return false, then call core.App.RequestQuit after
+	// approval. The platform may invoke this on its event thread. Forced
+	// window destruction and display loss cannot be canceled.
+	OnCloseRequest func() bool
 	// NoVSync turns vertical sync off.
 	NoVSync bool
 	// LowPower asks gogpu for the power-saving adapter (an integrated
@@ -357,6 +363,10 @@ func (p *Plugin) Restore() bool { return p.native.restore() }
 // ToggleMaximize implements [platform.Window].
 func (p *Plugin) ToggleMaximize() { p.gp.Maximize() }
 
+// IsMaximized reports the current window manager state, including changes
+// made outside the application.
+func (p *Plugin) IsMaximized() bool { return p.gp.IsMaximized() }
+
 // SetTitle implements [platform.Window].
 func (p *Plugin) SetTitle(title string) { p.gp.SetTitle(title) }
 
@@ -582,8 +592,15 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 	var packets *gfx.Packets
 	var timing perf.InputPresenter
 	var drawn core.InputStamp
+	// The primary window is created inside Run. Install its veto before
+	// the first update, independently of the shutdown callback below.
+	onClose := p.cfg.OnCloseRequest
 	p.gp.OnUpdate(func(float64) {
 		p.updateThread.Store(threadID())
+		if onClose != nil && p.gp.PrimaryWindow() != nil {
+			p.gp.PrimaryWindow().SetOnClose(onClose)
+			onClose = nil
+		}
 		// gogpu initializes the animation controller inside Run. Hold a token
 		// for updates while idle, leaving presentation driven by invalidation.
 		if p.cfg.NeedsDraw != nil && token == nil {
