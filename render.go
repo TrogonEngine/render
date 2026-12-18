@@ -62,6 +62,8 @@ const (
 
 // Config configures a Renderer.
 type Config struct {
+	Upscaler           Upscaler
+	TemporalAtmosphere bool
 	// AntiAliasing overrides the preset. The zero value preserves the
 	// original sample count and never filters the resolved image. Use
 	// AAAuto to enable FXAA on otherwise single-sampled views.
@@ -174,6 +176,7 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
+	motion          motionStream
 	oceanRegistered bool
 	shadowOnly      []bool
 	autoScale       bool
@@ -279,6 +282,9 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	if cfg.ProbeSize == 0 {
 		cfg.ProbeSize = DefaultProbeSize
 	}
+	if err := cfg.validateUpscaler(); err != nil {
+		return nil, err
+	}
 	autoScale := cfg.ResolutionScale == 0
 	switch cfg.ResolutionScale {
 	case 0:
@@ -339,7 +345,7 @@ func (r *Renderer) init() error {
 		} else if b.name == decalShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
 		}
-		if b.mesh && b.name != errorShader {
+		if b.mesh && b.name != errorShader && b.name != motionShader {
 			if err := r.registerSkin(*p); err != nil {
 				return err
 			}
@@ -452,8 +458,17 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 			keys = append(keys, skinKey(k))
 		}
 	}
+	if r.temporal() {
+		keys = append(keys, temporalKey(), motionKey())
+	}
+	if r.cfg.TemporalAtmosphere {
+		keys = append(keys, airFilterKey())
+	}
 	if r.spatial() {
 		keys = append(keys, r.edgeInputKey())
+		if r.fsr() {
+			keys = append(keys, easuKey())
+		}
 	}
 	if r.morphs.registered {
 		keys = append(keys, r.morphSceneKeys()...)
@@ -742,6 +757,17 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 	var captures environmentCaptures
 	defer func() {
 		captures.finish(r, err)
+		if r.cfg.TemporalAtmosphere || r.temporal() {
+			for i := range r.views {
+				if r.temporal() {
+					r.views[i].taa.finish(r.stats.Frames, err == nil && !r.incomplete)
+				}
+				if h := r.views[i].volume.filter; h != nil {
+					h.finish(err == nil && !r.incomplete && h.next.camera.frame == r.stats.Frames)
+				}
+			}
+		}
+
 		// A failed or skipped frame submits nothing. Objects it deferred
 		// only need to wait for the previous successful submission.
 		r.deletion.seal(r.last)
@@ -751,10 +777,17 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 
 	r.incomplete = false
 	r.stats.Lights, r.stats.Morphs = gfx.LightStats{}, gfx.MorphStats{}
+	if r.temporal() {
+		r.motion.begin()
+		defer func() { r.motion.finish(err == nil && !r.incomplete) }()
+	}
 	if err := r.prepareInstances(p); err != nil {
 		return err
 	}
 	if r.builtins {
+		if err := r.motion.upload(r); err != nil {
+			return err
+		}
 		if err := r.prepareIrradiance(p); err != nil {
 			return fmt.Errorf("render: irradiance volume: %w", err)
 		}
@@ -1056,6 +1089,12 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		}
 		l, mir := r.instLOD[i], r.mirror[i]
 		shadowOnly := split && r.shadowOnly[i]
+		if in.MotionID != 0 && !shadowOnly && shape == 0 && in.Palette == 0 && r.temporal() {
+			if err := r.motion.add(in, l, packed[:]); err != nil {
+				return err
+			}
+		}
+
 		if k := len(r.batches) - 1; k >= 0 && r.batches[k].mesh == in.Mesh && r.batches[k].submesh == in.Submesh &&
 			r.batches[k].lod == l && r.batches[k].material == in.Material && r.batches[k].mirrored == mir && r.batches[k].shadowOnly == shadowOnly && r.batches[k].morphed == (shape != 0) {
 			r.batches[k].count++
@@ -1484,6 +1523,7 @@ func (r *Renderer) Close() error {
 		r.Defer(r.casters.buf.Resource())
 		r.casters = casterStream{}
 	}
+	r.motion.release(r)
 	if r.instBuf != 0 {
 		r.Defer(r.instBuf.Resource())
 		r.instBuf, r.instCap = 0, 0

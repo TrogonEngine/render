@@ -82,6 +82,12 @@ struct Frame {
     shutter: vec4<f32>, // open fraction, max streak pixels, protected depth, sample pairs
     defocus: vec4<f32>, // focal depth, radius at infinity in output pixels
     grade: vec4<f32>, // reserved, contrast, vibrance
+    air_filter: vec4<f32>,
+    temporal_clip: mat4x4<f32>, // current stable clip space to prior stable clip space
+    temporal_jitter: vec4<f32>, // XY current, ZW previous raster shift in NDC
+    motion_previous: mat4x4<f32>, // prior stable view-projection in the prior local origin
+    motion_active: u32,
+    temporal_weight: f32, // zero for a new sequence or camera cut
 };
 
 // A material's parameters: bind group 2.

@@ -26,6 +26,7 @@ fn vs_main(
 #endif
     var out: PickOut;
     out.clip = clip_position(in);
+    out.clip -= vec4<f32>(frame.temporal_jitter.xy*out.clip.w,0.0,0.0);
     out.fade = in.fade;
     out.uv = in.uv;
     out.color = in.color;

@@ -1,8 +1,4 @@
-fn srgb(c: vec3<f32>) -> vec3<f32> {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= vec3<f32>(0.0031308));
-}
+#include "srgb.wgsl"
 
 fn present_scene(pos: vec2<f32>, scene: vec3<f32>) -> vec4<f32> {
     var m = scene;

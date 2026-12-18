@@ -506,6 +506,11 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		c.Draw(3, 1, 0, 0)
 		c.EndPass()
 		group, hud = t.volume.post, t.volume.hud
+		if h := t.volume.filter; h != nil && h.pipe != 0 {
+			h.encode(ctx, t.w, t.h)
+			dst := &h.frames[h.write]
+			group, hud = dst.post, dst.hud
+		}
 	}
 	if t.surface && r.hud.scale > 0 {
 		group = hud
@@ -528,10 +533,23 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		if err != nil {
 			return err
 		}
-		c.BeginPass(gfx.RenderPassDesc{Label: "aa.scene", Color: gfx.ColorAttachment{Target: t.edges.color, Load: gfx.LoadClear}, Width: ctx.Width, Height: ctx.Height})
 		if lens {
 			input = lensPipe
 		}
+		if r.fsr() {
+			easu, ok, failed := r.ready(easuKey())
+			if failed {
+				return errBuiltinFailed
+			}
+			if !ok {
+				return nil
+			}
+			if err := r.encodeLow(ctx, t, input, group); err != nil {
+				return err
+			}
+			input, group = easu, t.edges.upscale
+		}
+		c.BeginPass(gfx.RenderPassDesc{Label: "aa.scene", Color: gfx.ColorAttachment{Target: t.edges.color, Load: gfx.LoadClear}, Width: ctx.Width, Height: ctx.Height})
 		c.SetPipeline(input)
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, group)
@@ -541,6 +559,12 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		c.Draw(3, 1, 0, 0)
 		c.EndPass()
 		group = final
+		if r.temporal() {
+			ready, err := r.resolveTemporal(ctx, t, &group)
+			if err != nil || !ready {
+				return err
+			}
+		}
 	}
 	c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: ctx.Color, Load: gfx.LoadClear, Clear: ctx.ClearColor},
 		Width: ctx.Width, Height: ctx.Height})

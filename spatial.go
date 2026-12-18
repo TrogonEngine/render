@@ -5,11 +5,15 @@ import "github.com/trogonengine/core/contracts/gfx"
 // Spatial AA needs the finished scene on both sides of an edge. The
 // intermediate holds display-linear colour and perceptual luma, before HUD.
 type edgeTargets struct {
+	low        gfx.TextureID
+	upscale    gfx.BindGroupID
 	color      gfx.TextureID
 	plain, hud gfx.BindGroupID
 }
 
 func (e *edgeTargets) release(r *Renderer) {
+	r.Defer(e.upscale.Resource())
+	r.Defer(e.low.Resource())
 	r.Defer(e.hud.Resource())
 	r.Defer(e.plain.Resource())
 	r.Defer(e.color.Resource())
@@ -17,6 +21,13 @@ func (e *edgeTargets) release(r *Renderer) {
 }
 
 func (r *Renderer) edgeInputKey() gfx.PipelineKey {
+	if r.fsr() {
+		f := uint32(4 | 32) // EDGE_INPUT and FSR_INPUT
+		if r.aa == AAFXAA {
+			f |= 2
+		}
+		return r.scenePostKey(f, hdrFormat)
+	}
 	return r.scenePostKey(4, hdrFormat) // EDGE_INPUT
 }
 

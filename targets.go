@@ -83,6 +83,7 @@ func (r *Renderer) bucketFor(t *viewTargets, w, h uint32) (bw, bh uint32, reallo
 // viewTargets are the GPU objects of one view slot. A surface slot borrows
 // its output from the window for one frame.
 type viewTargets struct {
+	taa                temporalTargets
 	edges              edgeTargets
 	volume             volumeTargets
 	history            lensHistory
@@ -488,6 +489,9 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		return err
 	}
 	pb := r.postBindings(t, r.shared.white)
+	if r.shared.airNoise != 0 {
+		pb.AirBuffer = r.shared.airNoise
+	}
 	if t.postGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".post", Layout: r.lay.postPass,
 		Entries: pb.entries()}); err != nil {
 		return err
@@ -545,6 +549,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	if t.out != 0 && !t.surface {
 		r.Defer(t.out.Resource())
 	}
+	t.taa.release(r)
 	t.edges.release(r)
 	t.volume.release(r)
 	r.Defer(t.airSamples.Resource())
