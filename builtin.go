@@ -107,7 +107,7 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4) {
 		if !ok || m.noCast {
 			continue
 		}
-		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask), b))
+		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading), b))
 		if !ok {
 			r.stats.SkippedDraws++
 			continue
@@ -182,6 +182,9 @@ func casterPlanes(m mgl32.Mat4) casterFrustum {
 // batch wholly outside would draw nothing after the cull pass; leaving it
 // out saves its draw.
 func (r *Renderer) batchInView(b batch, t *viewTargets) bool {
+	if b.shadowOnly {
+		return false
+	}
 	near, n := t.viewNear, t.viewNear.Vec3().Len()
 	for k := range b.count {
 		s := r.spheres[r.order[b.first+k]]
@@ -205,20 +208,17 @@ func reaches(s, reach mgl32.Vec4) bool {
 // inside is false when the sphere (xyz centre, w radius) is wholly
 // outside one of the planes.
 func (planes *casterFrustum) inside(s mgl32.Vec4) bool {
-	center := s.Vec3()
 	for i := range planes {
 		p := &planes[i]
-		if p.normal.Dot(center)+p.offset < -s[3]*p.length {
+		if p.normal[0]*s[0]+p.normal[1]*s[1]+p.normal[2]*s[2]+p.offset < -s[3]*p.length {
 			return false
 		}
 	}
 	return true
 }
 
-// drawDepth draws every batch with the depth program key(mask) returns.
-// A batch whose pipeline is not built yet is left out.
-// Casting leaves out the materials that cast no shadows.
-func (r *Renderer) drawDepth(key func(mask bool) gfx.PipelineKey, casting bool, mode drawMode) {
+// drawDepth matches the material's colour pass winding and coverage.
+func (r *Renderer) drawDepth(mode drawMode) {
 	c := &r.cmds
 	var bound gfx.PipelineID
 	for _, b := range r.depthBatches {
@@ -226,10 +226,10 @@ func (r *Renderer) drawDepth(key func(mask bool) gfx.PipelineKey, casting bool, 
 			continue
 		}
 		m, msh, ok := r.batchObjects(b)
-		if !ok || casting && m.noCast || !casting && !r.batchInView(b, r.cur) {
+		if !ok || !r.batchInView(b, r.cur) {
 			continue
 		}
-		pipe, ok, _ := r.readyFor(msh.key(key(m.mask), b), b.mirrored)
+		pipe, ok, _ := r.readyFor(msh.key(m.depthKey(b.fading), b), b.mirrored)
 		if !ok {
 			r.stats.SkippedDraws++
 			continue
@@ -252,7 +252,9 @@ func (shadowPass) OwnTargets() bool { return true }
 
 func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 	r, t := p.r, p.r.cur
-	if len(r.batches) == 0 {
+	// Clear the previous view's shadow layers even for a sky-only
+	// camera when the fog still samples them.
+	if len(r.batches) == 0 && r.frame.FogColor[3] <= 0 {
 		return nil
 	}
 	write := func(layer int) error {
@@ -300,7 +302,7 @@ func (p depthPrepass) Encode(ctx *gfx.PassContext) error {
 		Depth: gfx.DepthAttachment{Target: ctx.DepthTarget, Load: ctx.DepthLoad, Clear: gfx.DepthClearReverseZ}})
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, t.litGroup)
-	r.drawDepth(depthKey, false, drawCulled)
+	r.drawDepth(drawCulled)
 	c.EndPass()
 	ctx.DepthLoad = gfx.LoadKeep
 	if !r.cull.active || !t.occ.on {
@@ -312,7 +314,7 @@ func (p depthPrepass) Encode(ctx *gfx.PassContext) error {
 		Depth: gfx.DepthAttachment{Target: ctx.DepthTarget, Load: gfx.LoadKeep}})
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, t.litGroup)
-	r.drawDepth(depthKey, false, drawLate)
+	r.drawDepth(drawLate)
 	c.EndPass()
 	return nil
 }
@@ -494,18 +496,60 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		return err
 	}
 	c := ctx.Cmds
-	c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: ctx.Color, Load: gfx.LoadClear, Clear: ctx.ClearColor},
-		Width: ctx.Width, Height: ctx.Height})
-	group := t.postGroup
+	group, hud := t.postGroup, t.hudGroup
+	if t.volume.pipe != 0 {
+		c.BeginPass(gfx.RenderPassDesc{Label: "atmosphere", Color: gfx.ColorAttachment{Target: t.volume.air, Load: gfx.LoadClear},
+			Width: (t.w + 1) / 2, Height: (t.h + 1) / 2})
+		c.SetPipeline(t.volume.pipe)
+		c.SetBindGroup(0, ctx.FrameGroup)
+		c.SetBindGroup(1, t.postGroup)
+		c.Draw(3, 1, 0, 0)
+		c.EndPass()
+		group, hud = t.volume.post, t.volume.hud
+	}
 	if t.surface && r.hud.scale > 0 {
-		group = t.hudGroup
+		group = hud
 	}
 	if lens {
-		pipe, group = lensPipe, lensGroup
+		group = lensGroup
+		if !r.spatial() {
+			pipe = lensPipe
+		}
 	}
+	if r.spatial() {
+		input, ready, failed := r.ready(r.edgeInputKey())
+		if failed {
+			return errBuiltinFailed
+		}
+		if !ready {
+			return nil
+		}
+		final, err := r.edgeGroup(t)
+		if err != nil {
+			return err
+		}
+		c.BeginPass(gfx.RenderPassDesc{Label: "aa.scene", Color: gfx.ColorAttachment{Target: t.edges.color, Load: gfx.LoadClear}, Width: ctx.Width, Height: ctx.Height})
+		if lens {
+			input = lensPipe
+		}
+		c.SetPipeline(input)
+		c.SetBindGroup(0, ctx.FrameGroup)
+		c.SetBindGroup(1, group)
+		if t.airSamples != 0 {
+			c.SetBindGroup(groupAirSamples, t.airSamples)
+		}
+		c.Draw(3, 1, 0, 0)
+		c.EndPass()
+		group = final
+	}
+	c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: ctx.Color, Load: gfx.LoadClear, Clear: ctx.ClearColor},
+		Width: ctx.Width, Height: ctx.Height})
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, group)
+	if t.airSamples != 0 && !r.spatial() {
+		c.SetBindGroup(groupAirSamples, t.airSamples)
+	}
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
 	ctx.ColorLoad = gfx.LoadKeep

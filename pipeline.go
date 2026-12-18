@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math/bits"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,12 +25,27 @@ var errReloaded = errors.New("reloaded during the build")
 // the permutation count).
 const DefaultMaxVariants = 64
 
+// The module cache retains all 32 public material bits. Shaders using
+// the built-in coverage switch also get a distinct 4x variant.
+type moduleKey uint64
+
+const msaaModule moduleKey = 1 << 32
+const coverageSwitch = "TROGON_SAMPLE_COVERAGE"
+
+func (c *pipelineCache) shaderModule(src *gfx.ShaderProgram, k gfx.PipelineKey) moduleKey {
+	m := moduleKey(k.Features)
+	if c.sampleCoverage && k.SampleCount == 4 && strings.Contains(src.WGSL, coverageSwitch) {
+		m |= msaaModule
+	}
+	return m
+}
+
 // program is a registered shader program and its compiled variants.
 type program struct {
-	src      gfx.ShaderProgram       // WGSL with includes expanded
-	where    source                  // line map of src.WGSL
-	variants map[uint32]gfx.ShaderID // feature mask -> module
-	gen      int                     // bumped by each reload
+	src      gfx.ShaderProgram          // WGSL with includes expanded
+	where    source                     // line map of src.WGSL
+	variants map[moduleKey]gfx.ShaderID // feature mask -> module
+	gen      int                        // bumped by each reload
 }
 
 // pipelineCache implements [gfx.PipelineCache]. Pipelines are built by
@@ -37,11 +53,12 @@ type program struct {
 // Request, or by Get on a miss. A build inside a frame is counted and
 // logged: on Metal one costs about 50 ms (S0).
 type pipelineCache struct {
-	dev         gfx.Device
-	log         *slog.Logger
-	maxVariants int
-	include     IncludeFunc
-	inFrame     atomic.Bool
+	dev            gfx.Device
+	log            *slog.Logger
+	maxVariants    int
+	sampleCoverage bool
+	include        IncludeFunc
+	inFrame        atomic.Bool
 
 	mu            sync.Mutex
 	programs      map[string]*program
@@ -101,6 +118,8 @@ func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool) erro
 		return errors.New("render: shader program has no name")
 	case len(p.Features) > 32:
 		return fmt.Errorf("render: shader %q: %d feature keys, at most 32", p.Name, len(p.Features))
+	case slices.Contains(p.Features, coverageSwitch):
+		return fmt.Errorf("render: shader %q: %s is reserved for sample coverage", p.Name, coverageSwitch)
 	case len(p.VertexLayouts) > 256:
 		return fmt.Errorf("render: shader %q: too many vertex layouts", p.Name)
 	}
@@ -123,7 +142,7 @@ func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool) erro
 	src.Features = append([]string(nil), p.Features...)
 	src.BindGroupLayouts = append([]gfx.BindGroupLayoutID(nil), p.BindGroupLayouts...)
 	src.VertexLayouts = append([][]gfx.VertexBufferLayout(nil), p.VertexLayouts...)
-	c.programs[p.Name] = &program{src: src, where: where, variants: make(map[uint32]gfx.ShaderID)}
+	c.programs[p.Name] = &program{src: src, where: where, variants: make(map[moduleKey]gfx.ShaderID)}
 	return nil
 }
 
@@ -497,7 +516,8 @@ func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, e
 		c.mu.Unlock()
 		return nil, 0, fmt.Errorf("render: shader %q: feature bits %#x are not defined", key.Shader, key.Features)
 	}
-	mod, ok := p.variants[key.Features]
+	variant := c.shaderModule(&p.src, key)
+	mod, ok := p.variants[variant]
 	if !ok && len(p.variants) >= c.maxVariants {
 		c.mu.Unlock()
 		return nil, 0, fmt.Errorf("%w: %q has %d variants already (cap %d)", gfx.ErrTooManyVariants, key.Shader, len(p.variants), c.maxVariants)
@@ -506,12 +526,12 @@ func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, e
 	c.mu.Unlock()
 
 	if !ok {
-		m, err := c.compile(key.Shader, &src, &where, key.Features)
+		m, err := c.compile(key.Shader, &src, &where, variant)
 		if err != nil {
 			return nil, gen, err
 		}
 		c.mu.Lock()
-		if prev, dup := p.variants[key.Features]; c.closed || dup || p.gen != gen {
+		if prev, dup := p.variants[variant]; c.closed || dup || p.gen != gen {
 			closed := c.closed
 			release := c.dropModuleLocked(m)
 			c.mu.Unlock()
@@ -525,8 +545,16 @@ func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, e
 				return nil, gen, fmt.Errorf("render: shader %q: %w", key.Shader, errReloaded)
 			}
 			m = prev
+		} else if len(p.variants) >= c.maxVariants {
+			// A different permutation may have finished while we compiled.
+			release := c.dropModuleLocked(m)
+			c.mu.Unlock()
+			if release {
+				_ = c.dev.Release(m.Resource())
+			}
+			return nil, gen, fmt.Errorf("%w: %q reached cap %d", gfx.ErrTooManyVariants, key.Shader, c.maxVariants)
 		} else {
-			p.variants[key.Features] = m
+			p.variants[variant] = m
 			c.mu.Unlock()
 		}
 		mod = m
@@ -537,15 +565,23 @@ func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, e
 
 // compile preprocesses one variant of a program and creates its module.
 // Errors name the source file and line.
-func (c *pipelineCache) compile(name string, src *gfx.ShaderProgram, where *source, features uint32) (gfx.ShaderID, error) {
+func (c *pipelineCache) compile(name string, src *gfx.ShaderProgram, where *source, variant moduleKey) (gfx.ShaderID, error) {
+	features := uint32(variant)
 	wgsl, err := preprocess(src.WGSL, func(n string) bool {
+		if n == coverageSwitch {
+			return variant&msaaModule != 0
+		}
 		i := slices.Index(src.Features, n)
 		return i >= 0 && features&(1<<i) != 0
 	})
 	if err != nil {
 		return 0, fmt.Errorf("render: shader %q: %w", name, where.locate(err))
 	}
-	desc := &gfx.ShaderDesc{Label: variantLabel(name, features), WGSL: wgsl}
+	label := variantLabel(name, features)
+	if variant&msaaModule != 0 {
+		label += ".msaa4x"
+	}
+	desc := &gfx.ShaderDesc{Label: label, WGSL: wgsl}
 	var m gfx.ShaderID
 	if where.builtin {
 		m, err = c.compileBuiltin(desc)
@@ -600,7 +636,7 @@ type reloadBuild struct {
 	gen   int // the program's generation it was built against
 	src   gfx.ShaderProgram
 	where source
-	mods  map[uint32]gfx.ShaderID
+	mods  map[moduleKey]gfx.ShaderID
 	pipes map[gfx.PipelineKey]gfx.PipelineID
 }
 
@@ -636,21 +672,33 @@ func (c *pipelineCache) prepareReload(name, wgsl string) (*reloadBuild, error) {
 	}
 	b := &reloadBuild{name: name, p: p, gen: p.gen, src: p.src, where: where}
 	b.src.WGSL = where.text
-	masks := slices.Collect(maps.Keys(p.variants))
+	// Adding the switch can split one module in two. Removing it merges
+	// them. Derive variants from the new source and actual sample counts.
+	orphan := maps.Clone(p.variants)
+	var masks []moduleKey
 	var keys []gfx.PipelineKey
 	for k := range c.pipes {
 		if k.Shader == name {
 			keys = append(keys, k)
-			if _, ok := p.variants[k.Features]; !ok {
-				masks = append(masks, k.Features)
-			}
+			delete(orphan, c.shaderModule(&p.src, k))
+			masks = append(masks, c.shaderModule(&b.src, k))
 		}
 	}
 	c.mu.Unlock()
+	// A compiled module can also exist without a finished pipeline.
+	for m := range orphan {
+		if !strings.Contains(b.src.WGSL, coverageSwitch) {
+			m &^= msaaModule
+		}
+		masks = append(masks, m)
+	}
 	slices.Sort(masks)
 	masks = slices.Compact(masks)
+	if len(masks) > c.maxVariants {
+		return nil, fmt.Errorf("%w: reload %q requires %d variants (cap %d)", gfx.ErrTooManyVariants, name, len(masks), c.maxVariants)
+	}
 
-	b.mods = make(map[uint32]gfx.ShaderID, len(masks))
+	b.mods = make(map[moduleKey]gfx.ShaderID, len(masks))
 	b.pipes = make(map[gfx.PipelineKey]gfx.PipelineID, len(keys))
 	for _, f := range masks {
 		m, err := c.compile(name, &b.src, &b.where, f)
@@ -661,7 +709,7 @@ func (c *pipelineCache) prepareReload(name, wgsl string) (*reloadBuild, error) {
 		b.mods[f] = m
 	}
 	for _, k := range keys {
-		id, err := c.dev.CreatePipeline(pipelineDesc(&b.src, k, b.mods[k.Features]))
+		id, err := c.dev.CreatePipeline(pipelineDesc(&b.src, k, b.mods[c.shaderModule(&b.src, k)]))
 		if err != nil {
 			b.release(c.dev)
 			return nil, fmt.Errorf("render: reload %q: pipeline: %w", name, b.where.locate(err))

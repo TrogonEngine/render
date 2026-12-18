@@ -14,6 +14,10 @@ const (
 	AAOff    AntiAliasing = "off"
 	AAFXAA   AntiAliasing = "fxaa"
 	AAMSAA4x AntiAliasing = "msaa4x"
+	// AASpatial reconstructs edges after lens effects, atmosphere and grading.
+	AASpatial AntiAliasing = "spatial"
+	// AAQuality adds four-sample geometry coverage where supported.
+	AAQuality AntiAliasing = "quality"
 )
 
 func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAliasing, error) {
@@ -31,7 +35,12 @@ func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAlias
 			return AAFXAA, nil
 		}
 		return AAMSAA4x, nil
-	case AAOff, AAFXAA:
+	case AAQuality:
+		if backend == gfx.BackendSoftware {
+			return AASpatial, nil
+		}
+		return mode, nil
+	case AAOff, AAFXAA, AASpatial:
 		return mode, nil
 	case AAMSAA4x:
 		if backend == gfx.BackendSoftware {
@@ -39,7 +48,7 @@ func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAlias
 		}
 		return mode, nil
 	default:
-		return "", fmt.Errorf("render: invalid anti-aliasing %q (auto, off, fxaa, msaa4x)", mode)
+		return "", fmt.Errorf("render: invalid anti-aliasing %q (auto, off, fxaa, msaa4x, spatial, quality)", mode)
 	}
 }
 
@@ -93,10 +102,16 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 	if aa == r.aa && name == r.stats.Preset {
 		return nil
 	}
+	wasLow := r.low()
 	wasMS := r.msaa()
-	wasFX := r.aa == AAFXAA
-	r.aa = aa
-	if wasFX != (aa == AAFXAA) {
+	wasSpatial := r.spatial()
+	wasPost := r.tonemapKey(r.cfg.ColorFormat)
+	wasInput := r.edgeInputKey()
+	r.aa, r.stats.Preset = aa, name
+	if wasPost != r.tonemapKey(r.cfg.ColorFormat) || (r.spatial() && wasInput != r.edgeInputKey()) {
+		if r.spatial() {
+			r.cache.Request(r.edgeInputKey())
+		}
 		r.cache.Request(r.tonemapKey(r.cfg.ColorFormat))
 		for i := range r.views {
 			if f := r.views[i].outFormat; f != gfx.FormatUndefined {
@@ -111,14 +126,18 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 			r.requestSamples(m.lit)
 		}
 	}
-	if (name == "Low") != r.low() || four != wasMS {
+	if wasSpatial && !r.spatial() && four == wasMS {
+		for i := range r.views {
+			r.views[i].edges.release(r)
+		}
+	}
+	if wasLow != r.low() || four != wasMS {
 		// Both the size buckets and the first bloom level may change.
 		for i := range r.views {
 			r.freeTargets(&r.views[i], true)
 		}
 	}
 	r.invalidate()
-	r.stats.Preset = name
 	return nil
 }
 
@@ -158,7 +177,11 @@ func (r *Renderer) bloomLevels(w, h uint32, dst *[maxBloomLevels][2]uint32) int 
 }
 
 func (r *Renderer) msaa() bool {
-	return r.aa == AAMSAA4x
+	return r.aa == AAMSAA4x || r.aa == AAQuality
+}
+
+func (r *Renderer) spatial() bool {
+	return r.aa == AASpatial || r.aa == AAQuality
 }
 
 // PrewarmSettings makes the renderer build the pipelines every value of

@@ -33,6 +33,10 @@ It opens a window with sprites over a 3D scene. Drag a tile with the left button
 | [`worldui`](worldui) | Screens on panels in the 3D scene |
 | [`testscene`](testscene) | Shared reference geometry |
 
+## Sun shadow range
+
+`gfx.Sun.ShadowDistance` sets the maximum view depth covered by the sun's shadow maps. Zero uses 40 metres. Lit surfaces fade the final cascade over its last 13%, matching foliage. Cloud shadows remain active past the end of the maps. [TestSunRange](sun_range_test.go) checks a shaded floor on both sides of the boundary.
+
 ## Camera looks and dynamic resolution
 
 Run `CGO_ENABLED=0 go run ./cmd/looks`. Move with **Left/Right** between [post-process volumes](docs/post-processing.md) and press **Space** to compare the original. The sample applies exposure, colour grading, sharpening and chromatic aberration to the scene before the HUD.
@@ -57,6 +61,10 @@ and High on supported hardware and leaves all other views unfiltered.
 Use `AAAuto` to opt into filtering for single-sampled views as well.
 FXAA uses viewport-clamped samples, including at reduced resolution. It can
 soften high-contrast texture details. Neither mode uses temporal history.
+
+For mist behind leaves, enable `Config.SampleAtmosphere` as well. With
+native 4× MSAA the tone mapper separates [fog at silhouettes](ATMOSPHERE.md#fog-at-silhouettes)
+using the scene colour and depth samples. This also works with half-resolution fog.
 
 Run `go test -count=1 -v . -run '^TestAntiAliasing'` for the software check.
 On a Vulkan machine, set `GOD3_GFX_BACKEND=vulkan` to include MSAA. Set
@@ -172,6 +180,16 @@ A scene without them renders the same pixels with the same passes as before.
 Run `go test -count=1 . -run 'Fog|Decal|Exposure|Vignette|DepthOfField'` for
 the checks against computed pixels. Set `TROGON_ATMOSPHERE_OUT` to an existing
 directory and run `TestAtmospherePictures` to save the PNGs.
+
+## Vulkan device lifetime on Linux
+
+Render owns headless instances and their adapters and devices. A window lends its platform device to `wgpu.Adopt`. Closing Render drains its submissions and releases the resources it created. The platform then closes the swapchain, surface, device and instance. Repeated Close calls are safe. A failed preflight leaves teardown with the original owner.
+
+On Linux amd64 and arm64 the Vulkan backend checks for NVIDIA's already loaded thread-local storage helper while its first Vulkan adapter is live. It keeps one reference for the process lifetime to prevent static TLS exhaustion across window restarts. The lookup uses `RTLD_NOLOAD`. Failure to find the helper leaves the normal loader behavior intact. The integrated GPU module applies the same rule to direct adapter requests, headless rendering and window creation.
+
+Run `TROGON_LIFETIME=1 GOD3_GFX_BACKEND=vulkan xvfb-run -a go test -count=1 -v ./cmd/internal/integration -run '^TestVulkanWindowReopen$'` from the SDK. Run `TestVulkanReopen` and `TestVulkanOpenRecovery` in separate processes to exercise headless startup and recovery after a rejected adapter.
+
+For opaque custom materials, use `clip_position(in)` from `mesh.wgsl` with `@builtin(position) @invariant` on the vertex output. The depth prepass uses the same calculation and precision. A mismatch can leave holes where the color pass fails its depth test.
 
 ## Native GPU roadmap
 

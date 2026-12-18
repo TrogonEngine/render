@@ -193,7 +193,7 @@ const customShader = `#include "frame.wgsl"
 #include "lit_pass.wgsl"
 #include "material.wgsl"
 #include "mesh.wgsl"
-@vertex fn vs_main(in: VSIn) -> @builtin(position) vec4<f32> { return clip_position(in); }
+@vertex fn vs_main(in: VSIn) -> @builtin(position) @invariant vec4<f32> { return clip_position(in); }
 @fragment fn fs_main() -> @location(0) vec4<f32> { return material.base_color; }
 `
 

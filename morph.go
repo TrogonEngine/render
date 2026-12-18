@@ -128,7 +128,7 @@ func (r *Renderer) registerMorphs() error {
 				v.Name += ".skin"
 			}
 			v.Name += ".morph"
-			layout[1].Attributes = append(layout[1].Attributes, gfx.VertexAttribute{Location: 14, Offset: 92, Format: gfx.VertexUint32})
+			layout[1].Attributes = append(layout[1].Attributes, gfx.VertexAttribute{Location: 15, Offset: 96, Format: gfx.VertexUint32})
 			v.VertexLayouts = [][]gfx.VertexBufferLayout{layout}
 			v.Features = append(slices.Clone(b.features), features...)
 			v.BindGroupLayouts = append(b.groups(&r.lay), group)
