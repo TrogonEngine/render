@@ -47,6 +47,7 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/core/contracts/perf"
 	"github.com/trogonengine/core/contracts/platform"
+	"github.com/trogonengine/render/internal/gpulimits"
 	"github.com/trogonengine/render/internal/gpupolicy"
 )
 
@@ -511,7 +512,7 @@ func (p *Plugin) preflight(info gputypes.AdapterInfo, granted gputypes.Limits) e
 			return err
 		}
 	}
-	return gpupolicy.CheckBaseline(info.Name, gpupolicy.FromLimits(granted))
+	return gpulimits.CheckBaseline(info.Name, gpulimits.FromLimits(granted))
 }
 
 // blocked returns an error wrapping [gfx.ErrBlocked] and

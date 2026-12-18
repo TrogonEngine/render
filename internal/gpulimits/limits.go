@@ -1,4 +1,5 @@
-package gpupolicy
+// Package gpulimits translates device limits and checks the graphics contract.
+package gpulimits
 
 import (
 	"fmt"

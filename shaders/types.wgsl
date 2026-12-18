@@ -61,14 +61,36 @@ struct Frame {
     dark_grade: vec4<f32>,      // shadow gain offsets, contrast
     mid_grade: vec4<f32>,       // midtone gain offsets, saturation
     bright_grade: vec4<f32>,    // highlight gain offsets, sharpening
+    ao_settings: vec4<f32>, // world radius, strength, depth bias
+    air_color: vec4<f32>, // ambient colour and density
+    fog_layer: vec4<f32>, // base height, falloff, start and end distance
+    fog_light: vec4<f32>, // sunlight strength, anisotropy, variation, steps
+    wind: vec4<f32>, // XZ velocity, gust, active corridor count
+    wind_phase: vec4<f32>, // XZ origin, seconds, active
+    wind_paths: array<vec4<f32>, 4>, // segment endpoints
+    wind_flows: array<vec4<f32>, 4>, // velocity, inverse length squared, inverse radius squared
+    cloud_layer: vec4<f32>, // base, thickness, extinction, coverage
+    cloud_flow: vec4<f32>, // XZ offset, inverse scale, maximum distance
+    cloud_steps: vec4<f32>, // x cloud steps, yz reduced atmosphere size (0 for inline), w shadow strength
+    sun_shafts: vec4<f32>, // RGB additional scattering and shadow range
+    fog_bounce: vec4<f32>, // RGB ground reflectance
+    fog_noise: vec4<f32>, // world offset and frequency
+    daylight: vec4<f32>, // haze density, clear start, fade distance, sun radius
+    horizon: vec4<f32>, // linear horizon colour
+    zenith: vec4<f32>, // linear zenith colour
+    previous_clip: mat4x4<f32>, // current clip to previous clip, including world origin changes
+    shutter: vec4<f32>, // open fraction, max streak pixels, protected depth, sample pairs
+    defocus: vec4<f32>, // focal depth, radius at infinity in output pixels
+    grade: vec4<f32>, // reserved, contrast, vibrance
 };
 
 // A material's parameters: bind group 2.
 struct Material {
+    wind_bend: vec4<f32>, // constant sway, height bend, UV flutter, maximum displacement
     base_color: vec4<f32>,
     emissive: vec4<f32>,       // rgb, w unused
     params: vec4<f32>,         // metallic, roughness, normal scale, occlusion strength
-    alpha: vec4<f32>,          // x alpha cutoff, y XY normal (1 in game presets, 2 in all views)
+    alpha: vec4<f32>,          // x alpha cutoff, y XY normal (1 in game presets, 2 in all views), z alpha mask enabled
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children

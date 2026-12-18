@@ -173,7 +173,7 @@ func layoutEntry(e gfx.BindingLayout) (gputypes.BindGroupLayoutEntry, error) {
 	out := gputypes.BindGroupLayoutEntry{Binding: e.Binding, Visibility: bindingVisibility(e)}
 	switch e.Type {
 	case gfx.BindingTexture:
-		out.Texture = &gputypes.TextureBindingLayout{SampleType: sampleType(e.Sample), ViewDimension: viewDimension(e.View)}
+		out.Texture = &gputypes.TextureBindingLayout{SampleType: sampleType(e.Sample), ViewDimension: viewDimension(e.View), Multisampled: e.Multisampled}
 	case gfx.BindingSampler:
 		out.Sampler = &gputypes.SamplerBindingLayout{Type: gputypes.SamplerBindingTypeFiltering}
 	case gfx.BindingComparisonSampler:

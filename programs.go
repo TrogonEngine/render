@@ -18,7 +18,10 @@ const (
 	shadowMask      = "god3.shadow_mask"
 	ssaoShader      = "god3.ssao"
 	skyShader       = "god3.sky"
+	volumeShader    = "god3.atmosphere"
+	spatialShader   = "trogon.spatial"
 	tonemapShader   = "god3.tonemap"
+	tonemapMSShader = "trogon.tonemap_ms"
 	rtShader        = "god3.rt_trace"
 	cullShader      = "god3.cull"
 	hzbShader       = "god3.hzb"
@@ -56,7 +59,7 @@ const (
 // instance is the model matrix, the colour, and the room probe index.
 const (
 	meshVertexStride = gfx.MeshFullVertexFloats * 4
-	instanceStride   = 96
+	instanceStride   = 100
 )
 
 func meshVertexLayout() []gfx.VertexBufferLayout {
@@ -74,6 +77,7 @@ func meshVertexLayout() []gfx.VertexBufferLayout {
 			{Format: gfx.VertexFloat32x4, Offset: 48, Location: 7},
 			{Format: gfx.VertexFloat32x4, Offset: 64, Location: 8},
 			{Format: gfx.VertexUint32, Offset: 80, Location: 9},
+			{Format: gfx.VertexFloat32, Offset: 92, Location: 14},
 		}},
 	}
 }
@@ -81,6 +85,7 @@ func meshVertexLayout() []gfx.VertexBufferLayout {
 // layouts are the renderer's bind-group layouts, made from the generated
 // descriptions.
 type layouts struct {
+	airSamples                                                                 gfx.BindGroupLayoutID
 	skin                                                                       gfx.BindGroupLayoutID
 	morph, skinMorph                                                           gfx.BindGroupLayoutID // created with the first mesh that has targets
 	frame, litPass, material, shadowPass, aoPass, postPass, envPass, bloomPass gfx.BindGroupLayoutID
@@ -98,7 +103,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.envPass, layoutEnvPass()}, {&l.bloomPass, layoutBloomPass()},
 		{&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
-		{&l.blitPass, layoutBlitPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()},
+		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()},
 	} {
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
@@ -109,7 +114,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.decalPass, &l.lensPass} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.lensPass} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -152,9 +157,18 @@ func builtinPrograms() []builtinProgram {
 		{skyShader, "sky.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.litPass}
 		}, false, nil},
+		{volumeShader, "volume.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
+		}, false, nil},
 		{tonemapShader, "post.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
-		}, false, []string{"SRGB_OUT", "FXAA", "LENS"}},
+		}, false, []string{"SRGB_OUT", "FXAA", "EDGE_INPUT", "SUPERSAMPLE", "LENS"}},
+		{tonemapMSShader, "post.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass, l.airSamples}
+		}, false, []string{"SRGB_OUT", "AIR_SAMPLES", "EDGE_INPUT", "SUPERSAMPLE", "LENS"}},
+		{spatialShader, "spatial.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
+		}, false, []string{"SRGB_OUT"}},
 		{bloomDownShader, "bloom.wgsl", "vs_main", "fs_down", bloomGroups, false, []string{"FIRST"}},
 		{bloomUpShader, "bloom.wgsl", "vs_main", "fs_up", bloomGroups, false, nil},
 		{rtResolveAO, "rt_resolve.wgsl", "vs_main", "fs_ao", rtGroups, false, nil},
@@ -241,7 +255,11 @@ func skyKey() gfx.PipelineKey {
 func skyCaptureKey() gfx.PipelineKey { return skyKey() }
 
 func (r *Renderer) tonemapKey(out gfx.TextureFormat) gfx.PipelineKey {
-	return tonemapKey(out, r.aa == AAFXAA)
+	k := tonemapKey(out, r.aa == AAFXAA)
+	if r.spatial() {
+		return fullscreenKey(spatialShader, k.Features, out)
+	}
+	return r.scenePostKey(k.Features, out)
 }
 
 func tonemapKey(out gfx.TextureFormat, fxaa bool) gfx.PipelineKey {
@@ -251,6 +269,20 @@ func tonemapKey(out gfx.TextureFormat, fxaa bool) gfx.PipelineKey {
 	}
 	if fxaa {
 		f |= 2 // FXAA before compositing the HUD
+	}
+	return fullscreenKey(tonemapShader, f, out)
+}
+
+func (r *Renderer) sampleAtmosphere() bool {
+	return r.cfg.SampleAtmosphere && r.msaa() && r.sceneScale() == 1
+}
+
+func (r *Renderer) scenePostKey(f uint32, out gfx.TextureFormat) gfx.PipelineKey {
+	if r.sampleAtmosphere() {
+		return fullscreenKey(tonemapMSShader, f|2, out) // AIR_SAMPLES
+	}
+	if r.sceneScale() == 2 {
+		f |= 8 // SUPERSAMPLE
 	}
 	return fullscreenKey(tonemapShader, f, out)
 }

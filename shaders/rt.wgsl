@@ -13,6 +13,7 @@
 // Positions and normals come from the depth prepass, like SSAO.
 #include "frame.wgsl"
 #include "rt_compute.wgsl"
+#include "cloud_shadow.wgsl"
 
 const RT_STACK: u32 = 32u;
 const BOX_MISS: f32 = 3.0e38;
@@ -305,7 +306,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
             var lit = 0.0;
             let nl = dot(hn, to_sun);
             if (nl > 0.0 && !trace(hp + hn * 0.01, normalize(to_sun), RT_FAR, true).hit) {
-                lit = nl;
+                lit = nl * cloud_visibility(hp);
             }
             // Lit as the opaque pass lights a rough surface: the sun, and the
             // environment's irradiance (no point lights or probes).

@@ -1,0 +1,171 @@
+# Rendering large object populations
+
+Keep distant objects out of the frame packet where possible. Instancing reduces draw calls, but each submitted instance still costs CPU work for bounds, level selection, grouping and packing. A single draw can still submit millions of triangles.
+
+## Choose a strategy
+
+| Content | Practical approach |
+| --- | --- |
+| Fixed scenery spread across a large world | Build a StaticBatch per loaded area. Query its bounding volume hierarchy when assembling the frame. |
+| Distant forest, village or district | Use a StaticCell with progressively simpler groups of instances. Supply authored landmarks or generate clusters from vegetation. |
+| Existing large scene with stable packet order | Enable AutoInstanceIndex to build an index in the renderer. Extraction still emits all instances. |
+| Dense room where most props are visible | Use ordinary instances and shared mesh and material handles. Reuse the packet's slice capacity. |
+| Dropped items that can be picked up or thrown | Use the campaign's regional query or live entities. Keep changing transforms in the ordinary packet. |
+| Many variations of a model | Use Instance.Color for tints when possible. Distinct material handles create different draw groups. |
+| Large detailed models | Supply simplified mesh levels and meshlets for GPU visibility tests. Measure triangles, shadows and pixel cost as well as draw count. |
+| Decorative clutter | Where visually acceptable, use a material with NoCastShadows. Separate it from essential shadow casters so a whole area of tiny objects can be rejected. |
+
+## Automatic indexing for existing scenes
+
+Set `render.Config{AutoInstanceIndex: true}` when creating the renderer or its plugin. This works with ordinary frame packets. The renderer watches for at least 2,048 instances and a quarter of the packet rejected as off-camera rigid single-level meshes. On another qualifying frame, the render thread copies those candidates' bounds and identifying fields. A background worker partitions that snapshot while rendering continues. Only one build can run at a time.
+
+Each frame the renderer checks potentially skipped slots against the original mesh, submesh, material, palette and transform. A moved, reordered or replaced prop goes through normal processing immediately. Changing the camera rechecks intersecting leaves. Picking IDs and packet order stay intact. Shadow casters, room captures and multiple views retain their ordinary visibility rules. The renderer drops ineffective indices and waits at least 120 eligible frames between build attempts.
+
+This still scans the packet and uses extra memory for the snapshot. For a world that already streams independent regions, build the batches below at region load time instead. Avoid enabling both approaches for rapidly changing packets.
+
+## Use the optional static index
+
+The index is for callers assembling a `gfx.FramePacket` with a concrete `*render.Renderer`. Build it on the render thread after creating meshes and materials. The renderer copies the instances, partitions their world bounds and stores leaves of up to 16 objects. Keep the returned batch for subsequent frames.
+
+```go
+// At area load
+scenery, err := r.NewStaticBatch(props)
+if err != nil {
+    return err
+}
+```
+
+```go
+// Each frame, after setting the views, lights, probes and environment
+packet.Instances = append(packet.Instances[:0], moving...)
+if err := r.AppendStatic(packet, scenery); err != nil {
+    return err
+}
+return r.Render(packet)
+```
+
+Append each visible area once. If another system already populated the packet, preserve its instances and append only the missing sets. Exclude the same static props from per-entity extraction to avoid duplicate draws. The automatic renderer index operates after extraction.
+
+For a moving origin, build each area's batch in local coordinates. Call `r.AppendStaticAt(packet, scenery, offset)` with the area's translation relative to the current origin. The renderer shifts the query and translates only the returned instances. The tree, the packet's camera and previously appended objects stay unchanged.
+
+For a streamed area with a fixed draw distance, pass the inclusive bounds of the active region to `AppendStaticRange`. The hierarchy rejects whole subtrees before copying their instances. The bounds test uses translated instance origins in packet coordinates. Allow overlap for large crowns, buildings and shadows. This explicit range also applies to probes, shadow passes and multiple views.
+
+```go
+lo := mgl32.Vec3{-500, -100, -720}
+hi := mgl32.Vec3{500, 2500, 32}
+if err := r.AppendStaticRange(packet, scenery, offset, lo, hi); err != nil {
+    return err
+}
+```
+
+The additional range index costs 32 bytes per tree node. To measure CPU costs in the renderer checkout, run `go test -run '^$' -bench 'StaticBatchWindow|PrepareForest' -benchmem -cpu=1 .`. The benchmarks exercise a static window query and instance preparation separately.
+
+To use a custom material, include its registered shader name in `render.Config.RigidShaders` when creating the renderer. Only opt in if the vertex program keeps geometry within the original transformed bounds, including after shader reloads. A shader that displaces vertices outside them can make objects disappear near the screen edge.
+
+Provide stable `Entity` values for picking because the packet order can change with visibility. Rebuild affected areas when their transforms, colors, handles or geometry change. Keep GPU assets alive and recreate the batch on renderer replacement. Rendering a prebuilt batch saves per-frame work at the cost of a copy and a tree in memory. Splitting the world into independently loaded areas also bounds rebuild cost.
+
+## Streamed cells and distant detail
+
+For a route divided into equal-length strips, use the same window for terrain and its attached scenery. The side of a strip nearest the camera can remain visible after the origin has crossed the draw boundary.
+
+```go
+window := render.StripWindow{Size: 32, Behind: 185, Ahead: 185, Prefetch: 1}
+span := window.At(distance)
+```
+
+Keep the inclusive range `span.First` through `span.Last` loaded. Submit the terrain meshes and cell placements from `span.DrawFirst` through `span.DrawLast`. Keep route distances in double precision until computing the translation for each strip. For forward travel, `window.ForwardLimit(lastLoadedIndex)` gives a conservative stopping point while the next strip loads. Choose the rear coverage to include side views and the end of the detail fade. Extend the distant terrain and any water depth samples behind the route origin as well.
+
+Use one `StaticCell` per independently replaceable area. Prepare its instances in local coordinates. A distant level can use entirely different meshes and materials, including a single mesh representing a district. Each level replaces the entire cell. Include landmarks that must remain visible in every level.
+
+For a forest, `ClusterFoliage` groups centred crowns on a 3D grid and averages their tints. Supply crowns whose scale represents their radius, plus a unit-sized replacement crown mesh. Exclude trunks, terrain, interactive objects and anything that needs its own picking ID. The function uses only CPU data and can run on the loading worker.
+
+```go
+groups, err := render.ClusterFoliage(crowns, 10, canopyMesh, leafMaterial)
+if err != nil {
+    return err
+}
+// On the render thread, after uploading the shared assets.
+cell, err := r.NewStaticCell(full,
+    render.CellLOD{Near: 35, Far: 45, Instances: simplified},
+    render.CellLOD{Near: 100, Far: 115, Instances: groups},
+)
+if err != nil {
+    return err
+}
+placements = append(placements, render.CellPlacement{Cell: cell, Offset: origin})
+```
+
+Pass only nonempty distant levels. Use `r.NewStaticCell(nil)` for an empty area. Each frame, set the views, lighting and environment, update the placements relative to the current origin and call `stats, err := r.AppendCells(packet, placements)` once. Existing instances stay in the packet. The returned counts describe full, reduced and culled cells and the number of source and appended instances before ordinary mesh culling.
+
+The nearest active camera controls detail using its distance to the full cell's bounding box. In the example, moving out past 45 units selects the simplified trees. Returning below 35 restores full detail. Equal thresholds make selection independent of travel history. By default the change is discrete. Multiple views share the finest requested representation. Probes, ray tracing and the High preset retain full detail. Shadow-casting cells also retain full detail under shadow lighting by default. Set `cell.ShadowLOD = true` if the replacement meshes carry appropriate shadow materials. The selected levels then drive the shadow maps too, including off-camera casters. Keep the final fade well beyond the shadow distance for low sun angles.
+
+For a continuous transition, set `CrossFade: true` on the incoming level and use a nonzero interval. Both models render inside that interval with complementary pixel masks. The blend depends only on distance, so travel direction and saved camera history make no difference. A final empty level such as `render.CellLOD{Near: 142, Far: 166, CrossFade: true}` retires the scenery. Budget for both levels during overlaps. Thin features can show a fine grain.
+
+### Independent transitions in a large cell
+
+Set `cell.PivotLOD = true` and `CrossFade: true` on the first incoming level to transition trees independently. Use the same translation for a tree's trunk, foliage and replacement. The level arrays can have different lengths and orders. A detail without a replacement, such as grass, fades to empty space. An empty final level also works as the first transition. Leave the option off for grouped proxies that represent many different origins.
+
+The renderer uses the nearest active eye in three dimensions. It checks the origin bounds of each spatial subtree, copies or skips whole ranges, and calculates individual weights only in leaves that intersect the transition band. No pairing table is required. The ordinary cell blend sets a lower bound on the transition for meshes whose origins lie outside the cell's geometry. `Level()` and cell counts continue to describe the cell-wide selection. Subsequent levels, probe and ray-tracing fallbacks, and the `ShadowLOD` setting keep their usual behaviour.
+
+Run `go test -run '^$' -bench '^BenchmarkPivotLOD$' -benchmem -cpu=1 .` to compare the two modes. The benchmark places 16,384 tree origins in one shadow-casting cell with four parts per tree and one distant proxy. The null device measures packet preparation and draw submission. A separate GPU measurement is needed for rasterization cost.
+
+### Sample coverage
+
+With `Config.SampleCoverage` enabled and 4× MSAA active, built-in lit materials split the four samples between detail levels. Halfway through a transition each model receives two samples per pixel. Between quarter steps only one sample changes hands across neighbouring pixels. The renderer estimates the alpha at each sample using screen-space derivatives and intersects the cutout with the transition mask. It shades once per fragment. Differing silhouettes can still reveal the background.
+
+Custom materials can include `coverage.wgsl` after `mesh.wgsl`. Pass `VSIn.fade` through a flat float varying. Compute all implicit texture derivatives before discarding. For example, a masked unlit shader can use this fragment stage.
+
+```wgsl
+@fragment fn fs_main(v: Out) ->
+#ifdef TROGON_SAMPLE_COVERAGE
+    CoveredColor {
+#else
+    @location(0) vec4<f32> {
+#endif
+    let texel = textureSample(base_color_tex, material_sampler, v.uv);
+    let cutout = cutout_coverage(texel.a, material.alpha.x);
+    let mask = cutout & cell_coverage(v.clip.xy, v.fade);
+    if mask == 0u { discard; }
+    return covered_color(texel.rgb, mask);
+}
+```
+
+The renderer defines `TROGON_SAMPLE_COVERAGE` only for enabled four-sample pipelines. It reserves no material feature bit. Each additional module counts toward `MaxVariants`. Single-sample passes, including depth, picking and shadow maps, retain the pixel test. Effects that read that depth can still show fine grain. For a custom shader that uses only the pixel test, call `if (cell_hidden(v.clip.xy, v.fade)) { discard; }` after texture sampling.
+
+Use `cell.Replace(updated)` to discard obsolete distant meshes after an edit. Supply new levels to `Replace` when ready. A failed replacement keeps the last valid geometry. Only that cell's indices change. Remove a placement to unload a cell and release unshared GPU assets after their final use. The renderer never edits the simulation, collision geometry or source instances. Generated clusters have no per-tree identity. Keep interactive props in a separate packet list.
+
+## What runs automatically
+
+- For at least 64 instances, one view and no room probes, the built-in renderer tests eligible rigid instances against the camera before grouping. It keeps potential shadow casters for lights. Undeclared custom vertex programs, skinned geometry and meshlet levels follow their existing paths. Set `render.Config.NoInstanceCulling` to turn off early rejection and static tree traversal.
+- Static batches append all their records for multiple views, probe captures, ray tracing, the High preset, disabled early rejection, or shadows when a member casts. These passes may need off-camera geometry. The ordinary renderer can still filter camera draws separately. Set the final lighting and camera before calling AppendStatic.
+- One mesh uses a short list for up to eight draw groups, then a lookup table for further variants. Sorting preserves packet order within each group. Mesh, submesh, level, material and mirrored winding determine the group.
+- The renderer compares packed records while forming batches. Unchanged instance buffers need no upload. One changed record in a stable order costs 100 bytes (including independent fade and morph fields). The renderer skips up to seven of the largest unchanged gaps of at least 4 KiB, limiting updates to eight writes per frame. Billboards refresh their range every frame. A failed write invalidates the mirror so the next update retries all active records.
+
+## CPU measurements
+
+Linux amd64, Intel Core i7-12700, Go 1.27.1, one Go execution thread. Median of three runs on the null device. These timings exclude GPU execution, scene extraction, simulation and asset loading. The two prop tests use the same triangle mesh, one camera, no shadow maps and no probes. The sparse scene interleaves the distant props with the visible ones. The static test includes assembling the candidates from the tree. The ordinary test starts with a populated packet.
+
+| Frame preparation for 100,000 props | Prior renderer | Current ordinary packet | Current static batch |
+| --- | ---: | ---: | ---: |
+| 1,000 in view | 9.805 ms | 5.230 ms | 0.083 ms |
+| All in view | 9.807 ms | 7.170 ms | 7.952 ms |
+
+In the original 96-byte benchmark the index delivered 1,000 candidates. The packed records occupied 96,000 bytes, down from 9,600,000. Both current paths allocated zero bytes per steady frame in these tests. Building that static batch once took 61.7 ms and allocated 27.2 MB including temporary work. Avoid rebuilding it in a frame loop.
+
+For 16,384 instances sharing one mesh with 4,096 material handles, grouping alone fell from 42.44 ms to 0.452 ms. With eight variants it rose from 0.118 ms to 0.125 ms. This test isolates lookup and sorting. Unique materials still cost draw calls. The existing mixed frame benchmark with 10,000 instances and random materials fell from 2.010 ms to 1.529 ms.
+
+In a separate paired run of the sparse scene with the same processor and null backend, enabling AutoInstanceIndex reduced median frame preparation from 5.747 ms to 1.077 ms. Both paths allocated zero bytes per warmed frame. This excludes the initial snapshot and tree construction. The prebuilt region approach above can also avoid the per-slot checks.
+
+The cell benchmark uses 25 visible distant cells of 4,096 triangle instances, four mesh handles, and a single replacement mesh. The 8-unit grid deliberately packs many small objects into each group. The full path prepared 102,400 instances and four batches. The grouped path prepared 150 instances and one batch. Both allocated zero bytes per steady frame. This synthetic case measures submission work. Visual accuracy and GPU cost depend on the actual replacement art, spacing and camera path.
+
+Reproduce from the render module with the same workspace dependencies.
+
+```sh
+CGO_ENABLED=0 go test -run '^$' -bench '^(BenchmarkGroupLookup|BenchmarkPropFrame|BenchmarkStaticPropFrame|BenchmarkBuildStaticProps)$' -count=3 -benchtime=250ms -cpu=1 .
+CGO_ENABLED=0 go test -run '^$' -bench '^(BenchmarkAutomaticPropFrame|BenchmarkPropFrame)$' -benchmem -count=3 -benchtime=300ms -cpu=1 .
+CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkCellDetail$' -benchmem -count=3 -benchtime=300ms -cpu=1 .
+CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkRenderFrameMixed$/./instances=10000$' -count=3 -benchtime=250ms -cpu=1 .
+CGO_ENABLED=0 GOD3_GFX_BACKEND=vulkan go test -count=1 -run '^TestPropVisibilityImage$' .
+```
+
+Use a target GPU to measure actual frame time. Check moving cameras, shadowed interiors, the busiest outdoor view and transitions between areas. Compare the slowest frames as well as the average. The image test compares rendered pixels against the same packet with early rejection disabled.

@@ -49,6 +49,7 @@ func TestAntiAliasingPolicy(t *testing.T) {
 		mode, want AntiAliasing
 	}{
 		{"Low", AAAuto, AAFXAA}, {"High", AAAuto, AAMSAA4x}, {"Default", AAOff, AAOff},
+		{"High", AASpatial, AASpatial}, {"Low", AAQuality, AAQuality},
 		{"High", AAFXAA, AAFXAA}, {"Low", AAMSAA4x, AAMSAA4x}, {"Low", AAAuto, AAFXAA},
 	} {
 		if err := r.SetAntiAliasing(test.mode); err != nil {
@@ -57,7 +58,7 @@ func TestAntiAliasingPolicy(t *testing.T) {
 		if err := r.SetPreset(test.preset); err != nil {
 			t.Fatal(err)
 		}
-		if r.AntiAliasing() != test.want || r.msaa() != (test.want == AAMSAA4x) {
+		if r.AntiAliasing() != test.want || r.msaa() != (test.want == AAMSAA4x || test.want == AAQuality) {
 			t.Fatal(test, r.AntiAliasing())
 		}
 		for _, format := range []gfx.TextureFormat{gfx.FormatRGBA8Unorm, gfx.FormatBGRA8UnormSRGB} {
@@ -73,6 +74,9 @@ func TestAntiAliasingPolicy(t *testing.T) {
 	if a, err := resolveAA(AAAuto, "High", gfx.BackendSoftware); err != nil || a != AAFXAA {
 		t.Fatal(a, err)
 	}
+	if a, err := resolveAA(AAQuality, "High", gfx.BackendSoftware); err != nil || a != AASpatial {
+		t.Fatal(a, err)
+	}
 	if _, err := resolveAA(AAMSAA4x, "Low", gfx.BackendSoftware); err == nil {
 		t.Fatal("accepted unsupported sample count")
 	}
@@ -81,6 +85,15 @@ func TestAntiAliasingPolicy(t *testing.T) {
 // Exercise the public device path with an oblique edge, flat interiors and
 // an odd-sized viewport smaller than its allocation bucket.
 func TestAntiAliasingImage(t *testing.T) {
+	testEdgeImage(t, 0)
+}
+
+func TestSupersamplingImage(t *testing.T) {
+	testEdgeImage(t, 2)
+}
+
+func testEdgeImage(t *testing.T, scale float32) {
+	t.Helper()
 	backend := gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))
 	if backend == "" {
 		backend = gfx.BackendSoftware
@@ -96,7 +109,7 @@ func TestAntiAliasingImage(t *testing.T) {
 	}()
 	caps := dev.Caps()
 	t.Log(caps.String())
-	r, err := New(dev, Config{AntiAliasing: AAFXAA, ShadowSize: 64, ProbeSize: 16, TargetBucket: 32})
+	r, err := New(dev, Config{ResolutionScale: scale, AntiAliasing: AAFXAA, ShadowSize: 64, ProbeSize: 16, TargetBucket: 32})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +145,7 @@ func TestAntiAliasingImage(t *testing.T) {
 		if err := r.ReadView(0, img.Pix); err != nil {
 			t.Fatal(err)
 		}
-		if dir := os.Getenv("TROGON_AA_OUT"); dir != "" && r.Preset() == "" {
+		if dir := os.Getenv("TROGON_AA_OUT"); dir != "" && r.Preset() == "" && scale == 0 {
 			f, err := os.Create(filepath.Join(dir, string(backend)+"-"+string(mode)+".png"))
 			if err != nil {
 				t.Fatal(err)
@@ -149,6 +162,31 @@ func TestAntiAliasingImage(t *testing.T) {
 	dark, lit := base.NRGBAAt(0, 0), base.NRGBAAt(29, 42)
 	if int(lit.R)-int(dark.R) < 150 {
 		t.Fatal("missing contrast", lit, dark)
+	}
+	if scale == 2 {
+		s := r.Stats()
+		if s.InternalWidth != 2*w || s.InternalHeight != 2*h || s.SceneSamples != 1 {
+			t.Fatal("unexpected supersampling dimensions", s.InternalWidth, s.InternalHeight, s.SceneSamples)
+		}
+		// Even without MSAA or any edge filter, true subpixel coverage
+		// must survive the final resolve into a native-sized readback.
+		levels := map[byte]int{}
+		for y := range h {
+			for x := range w {
+				v := base.NRGBAAt(x, y).R
+				if v > dark.R+3 && v < lit.R-3 {
+					levels[v]++
+				}
+			}
+		}
+		t.Log("intermediate red levels", levels)
+		if len(levels) < 3 {
+			t.Fatal("missing partial coverage", levels)
+		}
+		if bytes.Equal(base.Pix, draw(AASpatial).Pix) {
+			t.Fatal("missing post filter after supersampling")
+		}
+		return
 	}
 	check := func(mode AntiAliasing) {
 		t.Helper()
@@ -175,6 +213,8 @@ func TestAntiAliasingImage(t *testing.T) {
 		}
 	}
 	check(AAFXAA)
+	check(AASpatial)
+	check(AAQuality)
 	if backend == gfx.BackendVulkan {
 		check(AAMSAA4x)
 	}
@@ -197,6 +237,15 @@ func TestAntiAliasingImage(t *testing.T) {
 	for y := range h {
 		if low.NRGBAAt(w-1, y) != filtered.NRGBAAt(w-1, y) {
 			t.Fatal("filtered padded texels at row", y)
+		}
+	}
+	spatial := draw(AASpatial)
+	if bytes.Equal(low.Pix, spatial.Pix) || r.views[0].edges.color == 0 {
+		t.Fatal("missing scaled spatial resolve")
+	}
+	for y := range h {
+		if spatial.NRGBAAt(w-1, y) != spatial.NRGBAAt(w-2, y) {
+			t.Fatal("spatial resolve sampled padding", y)
 		}
 	}
 }

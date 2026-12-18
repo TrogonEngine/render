@@ -94,7 +94,13 @@ func TestDepthSubmeshes(t *testing.T) {
 	if joined != 1+r.cfg.Cascades || separate != 3 {
 		t.Fatal(joined, separate)
 	}
-	for _, mat := range []gfx.MaterialID{mask, noShadow} {
+	d := defaultMaterialDesc()
+	d.DoubleSided = true
+	sheet, err := r.CreateMaterial(&d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mat := range []gfx.MaterialID{mask, noShadow, sheet} {
 		p.Instances[1].Material = mat
 		check(3)
 	}
@@ -285,5 +291,27 @@ func TestShadowCompaction(t *testing.T) {
 	layers := len(p.Views) * r.cfg.Cascades
 	if draws != 2*layers-1 || instances != casterCapacity*layers {
 		t.Fatal("incomplete direct fallback", draws, instances)
+	}
+}
+
+func TestPrewarmMaterials(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{NoBackgroundPrewarm: true})
+	defer closeAll(t, r, dev)
+	for _, alpha := range []gfx.AlphaMode{gfx.AlphaOpaque, gfx.AlphaMask} {
+		desc := defaultMaterialDesc()
+		desc.DoubleSided, desc.Alpha = true, alpha
+		id, err := r.CreateMaterial(&desc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.PrewarmMaterials(); err != nil {
+			t.Fatal(err)
+		}
+		m, _ := r.material(id)
+		for _, key := range append(m.keys(), m.depthKey(true), shadowKey(true), r.sceneKey(m.lit, true)) {
+			if _, ok := r.cache.peek(key); !ok {
+				t.Fatalf("missing %s at start", key.Shader)
+			}
+		}
 	}
 }
