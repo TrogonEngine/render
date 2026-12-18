@@ -17,7 +17,10 @@ import (
 type material struct {
 	uniform gfx.BufferID
 	group   gfx.BindGroupID
-	mask    bool            // alpha-tested: the masked depth and shadow programs
+	mask    bool // alpha-tested: the masked depth and shadow programs
+	wind    gfx.WindBend
+	margin  float32
+	rigid   bool            // declared safe to cull against the original mesh bounds
 	noCast  bool            // left out of shadow maps
 	base    mgl32.Vec4      // base colour, for ray-traced reflections
 	rough   float32         // roughness, for ray-traced reflections
@@ -33,9 +36,15 @@ func (m *material) free(r *Renderer) {
 	m.group, m.uniform = 0, 0
 }
 
+func (m *material) depthKey(fading bool) gfx.PipelineKey {
+	k := depthKey(m.mask || fading)
+	k.Cull = m.lit.Cull
+	return k
+}
+
 // keys returns every pipeline key the material can draw with.
 func (m *material) keys() []gfx.PipelineKey {
-	return []gfx.PipelineKey{m.lit, m.capture, depthKey(m.mask), shadowKey(m.mask)}
+	return []gfx.PipelineKey{m.lit, m.capture, m.depthKey(false), shadowKey(m.mask)}
 }
 
 // defaultMaterialDesc is material 0: white, dielectric, roughness 0.6,
@@ -63,6 +72,32 @@ func (r *Renderer) material(id gfx.MaterialID) (*material, bool) {
 		return &r.defMat, true
 	}
 	return r.materials.Get(materialHandle(id))
+}
+
+// PrewarmMaterials waits for the current scene's material pipelines, including
+// cutouts, both sides of fading transitions, and the active sample count.
+// Call at a loading boundary after creating materials, alongside PrewarmBuiltins.
+// This covers unskinned, unmirrored draws. Other variants remain on demand.
+func (r *Renderer) PrewarmMaterials() error {
+	if r.closed {
+		return gfx.ErrClosed
+	}
+	seen := make(map[gfx.PipelineKey]bool)
+	var keys []gfx.PipelineKey
+	add := func(m *material) {
+		needed := append(m.keys(), m.depthKey(true), shadowKey(true), r.sceneKey(m.lit, true))
+		for _, key := range needed {
+			if !seen[key] {
+				keys = append(keys, key)
+				seen[key] = true
+			}
+		}
+	}
+	add(&r.defMat)
+	for _, m := range r.materials.All() {
+		add(m)
+	}
+	return r.cache.Prewarm(keys...)
 }
 
 // CreateMaterial implements [gfx.Renderer]. The material's pipelines are
@@ -119,7 +154,13 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		}
 	}
 	p := d.Params
+	bend := d.Wind
+	margin := bend.Sway + bend.Bend + bend.Flutter
+	if !(bend.Sway >= 0 && bend.Bend >= 0 && bend.Flutter >= 0 && margin <= 10000) {
+		return material{}, fmt.Errorf("render: invalid wind displacement for material %q", d.Label)
+	}
 	u := gpuMaterial{
+		WindBend:  mgl32.Vec4{bend.Sway, bend.Bend, bend.Flutter, margin},
 		BaseColor: p.BaseColor,
 		Emissive:  p.Emissive.Vec4(0),
 		Params:    mgl32.Vec4{p.Metallic, p.Roughness, orOne(p.NormalScale), orOne(p.Occlusion)},
@@ -134,10 +175,16 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	if u.Alpha[0] == 0 {
 		u.Alpha[0] = 0.5
 	}
+	if d.Alpha == gfx.AlphaMask {
+		u.Alpha[2] = 1
+	}
 	var data [gpuMaterialSize]byte
 	u.Encode(data[:])
-	m := material{mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness,
+	m := material{wind: bend, margin: margin, rigid: shader == LitShader || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness,
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
+	if d.DoubleSided {
+		m.lit.Cull, m.capture.Cull = gfx.CullNone, gfx.CullNone
+	}
 	if m.uniform, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: d.Label + ".material", Size: gpuMaterialSize,
 		Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
 		return material{}, err

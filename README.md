@@ -6,6 +6,12 @@ Copy the [fork replacements](go.mod) into your app, including [platform](https:/
 
 Go 1.27.1 · `GOWORK=off CGO_ENABLED=0 go test -short ./...`
 
+See [Rendering large object populations](OBJECTS.md) for static scenery, moving props, instancing, visibility and CPU benchmarks.
+
+See [Outdoor lighting, wind, clouds and oceans](ATMOSPHERE.md) for material settings, weather, terrain relief and animated water.
+
+See [Camera effects](LENS.md) for motion blur, depth of field, vignette and colour controls.
+
 ## Native GPU roadmap
 
 Windowed and headless rendering request the same [optional features](internal/gpupolicy/features.go). Vulkan uses the adapter’s limits and checks the minimum for built-in passes. Multi-draw culling needs both `MultiDrawIndirect` and `IndirectFirstInstance`. If either is missing, [batches above 32 instances](lod.go) skip meshlet culling.
@@ -37,15 +43,42 @@ the active filter. Explicit choices persist when the preset changes.
 | `AAAuto` | FXAA for Low, software and views without a preset. MSAA 4× for Default and High on supported devices. |
 | `AAFXAA` | Directional edge filtering in the tone mapper, before HUD composition. One scene sample per pixel. |
 | `AAMSAA4x` | Four geometry samples per pixel and a resolve into HDR. The software backend rejects this choice. |
+| `AASpatial` | One geometry sample per pixel. Reconstruct edges at output resolution after lens effects, fog and grading. |
+| `AAQuality` | Combine 4× MSAA with the spatial pass. On the software backend this resolves to `AASpatial`. |
 | `AAOff` | One sample per pixel with no edge filter. |
 
 The zero value preserves reference rendering. It uses MSAA 4× for Default
 and High on supported hardware and leaves all other views unfiltered.
 Use `AAAuto` to opt into filtering for single-sampled views as well.
 FXAA uses viewport-clamped samples, including at reduced resolution. It can
-soften high-contrast texture details. Neither mode uses temporal history.
+soften high-contrast texture details. All of these modes work on the current frame alone. Fine moving details
+can still shimmer. The spatial pass uses one extra RGBA16F target per view
+at the output bucket size (8 bytes per pixel). The HUD is composited
+afterwards and retains its native sharpness.
 
-Run `go test -count=1 -v . -run '^TestAntiAliasing'` for the software check.
+For foliage and fading geometry, set `Config{AntiAliasing: AAQuality, SampleCoverage: true}`.
+On 4× MSAA targets, built-in lit materials estimate leaf coverage at each
+sample and divide the samples between detail levels. This can reduce visible
+grain during transitions. It adds fragment work and may shade more edges.
+Single-sample targets keep the ordinary alpha test and pixel fades.
+See [custom shader integration](OBJECTS.md#sample-coverage).
+
+For mist behind leaves, enable `Config.SampleAtmosphere` as well. With
+native 4× MSAA the tone mapper separates [fog at silhouettes](ATMOSPHERE.md#fog-at-silhouettes)
+using the scene colour and depth samples. This also works with half-resolution fog.
+Enable [temporal atmosphere filtering](ATMOSPHERE.md#filtering-moving-mist)
+to reduce grain in the half-resolution fog and cloud pass. It keeps separate
+history per view and works with any scene AA mode.
+
+For stills and offline sequences, `Config{ResolutionScale: 2, AntiAliasing: AAOff}`
+shades four independent samples in a 2×2 grid per output pixel. Each gets
+its own depth, atmosphere, lens and tone mapping before averaging in
+display-linear space. Readback and the HUD retain the requested dimensions.
+Allow four times the scene pixels and ensure the doubled allocation bucket
+fits the device texture limit. Adding MSAA on top costs 16 geometry samples
+per output pixel. For scaled interactive views use 0.75 or 0.5 instead.
+
+Run `go test -count=1 -v . -run '^Test(AntiAliasing|Supersampling)'` for the software check.
 On a Vulkan machine, set `GOD3_GFX_BACKEND=vulkan` to include MSAA. Set
 `TROGON_AA_OUT` to an existing directory to save the native-resolution PNGs.
 

@@ -7,6 +7,7 @@
 #include "mesh.wgsl"
 
 struct DepthOut {
+    @location(6) @interpolate(flat) fade: f32,
     @builtin(position) @invariant clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
@@ -16,6 +17,7 @@ struct DepthOut {
 fn vs_main(in: VSIn) -> DepthOut {
     var out: DepthOut;
     out.clip = clip_position(in);
+    out.fade = in.fade;
     out.uv = in.uv;
     out.color = in.color;
     return out;
@@ -24,7 +26,7 @@ fn vs_main(in: VSIn) -> DepthOut {
 @fragment
 fn fs_mask(in: DepthOut) {
     let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, in.uv).a;
-    if (a < material.alpha.x) {
+    if ((material.alpha.z > 0.5 && a < material.alpha.x) || cell_hidden(in.clip.xy, in.fade)) {
         discard;
     }
 }

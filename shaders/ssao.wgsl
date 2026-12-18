@@ -9,7 +9,7 @@
 #include "ao_pass.wgsl"
 #include "fullscreen.wgsl"
 
-const AO_RADIUS: f32 = 0.6;
+
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -53,6 +53,8 @@ fn contact_shadow(px: vec2<i32>, p: vec3<f32>) -> f32 {
     let jitter = f32((px.x & 3) * 4 + (px.y & 3)) / 16.0;
     // Thin bias in proportion to the distance, against self-shadowing.
     let bias = 0.002 * -p.z + 0.01;
+    // Once the bias reaches the thickness no sample can pass both tests.
+    if (bias >= CONTACT_THICKNESS) { return 1.0; }
     for (var i = 0; i < CONTACT_STEPS; i = i + 1) {
         let s = p + l * (step * (f32(i) + jitter + 0.5));
         let c = frame.proj * vec4<f32>(s, 1.0);
@@ -93,7 +95,9 @@ fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
     if (dot(d, d) <= 0.0 || (dot(u, u) > 0.0 && abs(u.z) < abs(d.z))) {
         dy = u;
     }
-    var n = normalize(cross(dy, dx));
+    let normal = cross(dy, dx);
+    if (dot(normal,normal) <= 0.0) { return 1.0; }
+    var n = normalize(normal);
     if (dot(n, -p) < 0.0) {
         n = -n;
     }
@@ -116,18 +120,21 @@ fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
     var occluded = 0.0;
     for (var i = 0; i < 12; i = i + 1) {
         let k = kernel[i];
-        let s = p + (t * k.x + b * k.y + n * k.z) * AO_RADIUS;
+        let s = p + (t * k.x + b * k.y + n * k.z) * frame.ao_settings.x;
         let c = frame.proj * vec4<f32>(s, 1.0);
         if (c.w <= 0.0) {
             continue;
         }
         let uv = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+        // A sample outside the viewport has no occluder. Clamping to
+        // the edge repeats a foreground silhouette across the border.
+        if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { continue; }
         let q = view_pos(vec2<i32>(uv * frame.viewport.xy));
-        let range = clamp(AO_RADIUS / max(abs(p.z - q.z), 1e-4), 0.0, 1.0);
-        if (q.z >= s.z + 0.03) {
+        let range = clamp(frame.ao_settings.x / max(abs(p.z - q.z), 1e-4), 0.0, 1.0);
+        if (q.z >= s.z + frame.ao_settings.z) {
             occluded = occluded + range;
         }
     }
     let ao = 1.0 - occluded / 12.0;
-    return ao * ao;
+    return clamp(1.0 - (1.0 - ao * ao) * frame.ao_settings.y, 0.0, 1.0);
 }

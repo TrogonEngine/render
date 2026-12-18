@@ -2,7 +2,7 @@
 // space, unlit, for draws whose shader never compiled (§3 error policy).
 // Keep it trivial: it must always compile.
 #include "frame.wgsl"
-#include "mesh.wgsl"
+#include "mesh_input.wgsl"
 
 struct ErrorOut {
     @builtin(position) clip: vec4<f32>,
@@ -12,8 +12,9 @@ struct ErrorOut {
 @vertex
 fn vs_main(in: VSIn) -> ErrorOut {
     var out: ErrorOut;
-    out.clip = clip_position(in);
-    out.world = world_position(in).xyz;
+    let world = model_of(in)*vec4<f32>(in.pos,1.0);
+    out.clip = frame.view_proj*world;
+    out.world = world.xyz;
     return out;
 }
 

@@ -6,6 +6,7 @@
 #include "mesh.wgsl"
 
 struct ShadowOut {
+    @location(6) @interpolate(flat) fade: f32,
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
@@ -15,6 +16,7 @@ struct ShadowOut {
 fn vs_main(in: VSIn) -> ShadowOut {
     var out: ShadowOut;
     out.clip = shadow.view_proj * world_position(in);
+    out.fade = in.fade;
     out.uv = in.uv;
     out.color = in.color;
     return out;
@@ -23,7 +25,7 @@ fn vs_main(in: VSIn) -> ShadowOut {
 @fragment
 fn fs_mask(in: ShadowOut) {
     let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, in.uv).a;
-    if (a < material.alpha.x) {
+    if ((material.alpha.z > 0.5 && a < material.alpha.x) || cell_hidden(in.clip.xy, in.fade)) {
         discard;
     }
 }

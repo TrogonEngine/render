@@ -1,0 +1,261 @@
+package render
+
+import (
+	"bytes"
+	"math"
+	"os"
+	"testing"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/null"
+	"github.com/trogonengine/render/wgpu"
+)
+
+func TestTemporalCamera(t *testing.T) {
+	v := gfx.View{View: mgl32.Ident4(), Proj: gfx.PerspectiveReverseZ(1, 2, .1)}
+	v.Lens.Origin[0] = 1e10
+	var h temporalTargets
+	size := mgl32.Vec4{128, 64, 1. / 128, 1. / 64}
+	step := func(frame uint64, active, submitted bool) gpuFrame {
+		t.Helper()
+		f := gpuFrame{Proj: v.Proj, ViewProj: v.Proj.Mul4(v.View), InvProj: v.Proj.Inv(), InvViewProj: v.Proj.Mul4(v.View).Inv(), OutputSize: size}
+		h.fill(&f, &v, frame)
+		if (f.TemporalWeight > 0) != active || (f.TemporalJitter != (mgl32.Vec4{})) != active {
+			t.Fatal(frame, f.TemporalJitter, f.TemporalWeight)
+		}
+		for _, m := range []mgl32.Mat4{f.ViewProj.Mul4(f.InvViewProj), f.Proj.Mul4(f.InvProj)} {
+			for _, delta := range m.Sub(mgl32.Ident4()) {
+				if !(mgl32.Abs(delta) < 1e-5) {
+					t.Fatal("unprojection disagrees with jittered camera", frame, m)
+				}
+			}
+		}
+		h.encoded = true
+		h.finish(frame, submitted)
+		return f
+	}
+	step(1, false, true)
+	v.Lens.Origin[0] += .25
+	var sum, prev mgl32.Vec2
+	for i := uint64(2); i <= 9; i++ {
+		f := step(i, true, true)
+		if i == 2 {
+			point := mgl32.Vec4{0, 0, -4, 1}
+			old := f.TemporalClip.Mul4x1(v.Proj.Mul4x1(point))
+			point[0] += .25
+			if !old.ApproxEqualThreshold(v.Proj.Mul4x1(point), 1e-5) {
+				t.Fatal("origin movement", old)
+			}
+		}
+		j := f.TemporalJitter
+		if prev != (mgl32.Vec2{j[2], j[3]}) {
+			t.Fatal("previous jitter", prev, j)
+		}
+		prev = mgl32.Vec2{j[0], j[1]}
+		sum = sum.Add(prev)
+	}
+	if sum != (mgl32.Vec2{}) {
+		t.Fatal("camera drift", sum)
+	}
+	step(10, true, false)
+	step(11, false, true)
+	step(13, false, true)
+	v.Lens.Cut = true
+	step(14, false, true)
+	v.Lens.Cut = false
+	step(15, true, true)
+	v.Target = gfx.TargetSurface
+	step(16, false, true)
+	size[0]++
+	step(17, false, true)
+	v.Proj = gfx.PerspectiveReverseZ(.9, 2, .1)
+	step(18, false, true)
+	v.Lens.Origin[2] += 100
+	step(19, false, true)
+	v.View = mgl32.HomogRotate3DZ(2)
+	step(20, false, true)
+}
+
+func TestTemporalTargets(t *testing.T) {
+	if got, err := resolveAA(AATemporal4x, "High", gfx.BackendSoftware); err != nil || got != AATemporal {
+		t.Fatal(got, err)
+	}
+	r, dev := newRenderer(t, null.Config{}, Config{AntiAliasing: AATemporal, TargetBucket: 32})
+	defer closeAll(t, r, dev)
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	p := packet(nil, 0)
+	p.Views[0].Width, p.Views[0].Height = 97, 63
+	p.Views = append(p.Views, p.Views[0])
+	draw := func() {
+		t.Helper()
+		p.Frame++
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	draw()
+	h := &r.views[0].taa
+	if h.write != 1 || h.frames[0].color == 0 || h.frames[0].color == h.frames[1].color || h.frames[0].color == r.views[1].taa.frames[0].color {
+		t.Fatal("missing independent view histories")
+	}
+	draw()
+	draw()
+	before := dev.Counts().Creates
+	draw()
+	draw()
+	if dev.Counts().Creates != before || r.frame.TemporalWeight == 0 {
+		t.Fatal("unstable warm frames")
+	}
+	p.Views[1].Width++
+	draw()
+	if r.frame.TemporalWeight != 0 || h.last.age == 0 {
+		t.Fatal("resize did not reset only the resized view")
+	}
+	if err := r.SetAntiAliasing(AAOff); err != nil {
+		t.Fatal(err)
+	}
+	if *h != (temporalTargets{}) {
+		t.Fatal("stale history after disabling temporal AA")
+	}
+}
+
+func TestTemporalImage(t *testing.T) {
+	backend := gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))
+	if backend == "" {
+		backend = gfx.BackendSoftware
+	}
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := dev.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	r, err := New(dev, Config{AntiAliasing: AATemporal, ShadowSize: 64, ProbeSize: 16, TargetBucket: 32, NoBackgroundPrewarm: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	mesh, err := r.CreateMesh(cube())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := defaultMaterialDesc()
+	desc.Features = []string{"UNLIT"}
+	mat, err := r.CreateMaterial(&desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PrewarmMaterials(); err != nil {
+		t.Fatal(err)
+	}
+	const w, h = 97, 63
+	p := packet([]gfx.MeshID{mesh}, 1)
+	p.Instances[0].Material = mat
+	p.Instances[0].Transform = mgl32.Translate3D(-1.15, -.78, -2).Mul4(mgl32.Scale3D(2.3, 1.55, 1))
+	p.Views[0].Width, p.Views[0].Height = w, h
+	p.Views[0].Proj = gfx.PerspectiveReverseZ(1, float32(w)/h, .1)
+	p.Environment = gfx.Environment{NoAO: true, NoBloom: true, NoContactShadows: true}
+	draw := func() []byte {
+		t.Helper()
+		p.Frame++
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+		img := make([]byte, w*h*4)
+		if err := r.ReadView(0, img); err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	ids := func() []byte {
+		t.Helper()
+		b, err := r.ReadIDs(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.Pixels
+	}
+	first := draw()
+	stable := ids()
+	var img []byte
+	for range 8 {
+		img = draw()
+		if !bytes.Equal(stable, ids()) {
+			t.Fatal("jittered picking")
+		}
+	}
+	const inside = 4 * (42*w + 29)
+	dark, lit := int(first[0]), int(first[inside])
+	if lit-dark < 150 || img[inside] != first[inside] || img[0] != first[0] {
+		t.Fatal("changed flat interiors", lit, dark, img[inside], img[0])
+	}
+	partial := 0
+	for i := 0; i < len(img); i += 4 {
+		if int(img[i]) > dark+3 && int(img[i]) < lit-3 {
+			partial++
+		}
+	}
+	t.Log("partial pixels", partial)
+	if partial < 45 || bytes.Equal(first, img) {
+		t.Fatal("missing accumulated subpixel coverage")
+	}
+	// A straight edge between pixel centres cannot be located from one
+	// binary sample. Compare its reconstructed linear coverage with the
+	// projected triangle, away from the corners and the diagonal.
+	left := float64(w)*.5 - 1.15*float64(p.Views[0].Proj[0])*w/4
+	x := int(left)
+	coverage := 1 - (left - float64(x))
+	linear := func(v byte) float64 {
+		s := float64(v) / 255
+		if s <= .04045 {
+			return s / 12.92
+		}
+		return math.Pow((s+.055)/1.055, 2.4)
+	}
+	edgeError := func(pixels []byte) float64 {
+		var total float64
+		for y := 20; y < 46; y++ {
+			v := linear(pixels[4*(y*w+x)])
+			got := (v - linear(first[0])) / (linear(first[inside]) - linear(first[0]))
+			total += math.Abs(got - coverage)
+		}
+		return total / 26
+	}
+	baseline, filtered := edgeError(first), edgeError(img)
+	t.Logf("straight edge mean absolute coverage error %.3f -> %.3f", baseline, filtered)
+	if filtered >= baseline*.75 {
+		t.Fatal("temporal coverage failed to improve on a centred spatial sample")
+	}
+
+	p.Views[0].Lens.Cut = true
+	if !bytes.Equal(first, draw()) {
+		t.Fatal("camera cut retained history")
+	}
+	p.Views[0].Lens.Cut = false
+	draw()
+	p.Instances[0].Color = mgl32.Vec4{0, 1, 0, 1}
+	img = draw()
+	if int(img[inside]) > dark+3 || int(img[inside+1]) < lit-3 {
+		t.Fatal("stale surface colour", img[inside:inside+4])
+	}
+	p.Instances[0].Transform = mgl32.Translate3D(8, 0, -2)
+	img = draw()
+	for i := 0; i < len(img); i += 4 {
+		if !bytes.Equal(img[i:i+4], first[:4]) {
+			t.Fatal("trail after disocclusion", i, img[i:i+4])
+		}
+	}
+}

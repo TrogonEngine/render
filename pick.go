@@ -45,7 +45,7 @@ func (r *Renderer) ReadIDs(p *gfx.FramePacket) (*gfx.IDBuffer, error) {
 		if !ok {
 			continue
 		}
-		k := depthKey(m.mask)
+		k := m.depthKey(false)
 		k.Shader = pickShader
 		if m.mask {
 			k.Shader = pickMaskShader

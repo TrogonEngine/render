@@ -5,6 +5,7 @@
 #include "mesh.wgsl"
 
 struct PickOut {
+    @location(6) @interpolate(flat) fade: f32,
     @builtin(position) @invariant clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
@@ -15,6 +16,9 @@ struct PickOut {
 fn vs_main(in: VSIn, @location(13) code: u32) -> PickOut {
     var out: PickOut;
     out.clip = clip_position(in);
+    // ID queries use the stable camera, regardless of the AA sample.
+    out.clip -= vec4<f32>(frame.temporal_jitter.xy*out.clip.w,0.0,0.0);
+    out.fade = in.fade;
     out.uv = in.uv;
     out.color = in.color;
     out.id = vec4<f32>(f32(code & 255u), f32((code >> 8u) & 255u), f32((code >> 16u) & 255u), 255.0) / 255.0;
@@ -23,6 +27,7 @@ fn vs_main(in: VSIn, @location(13) code: u32) -> PickOut {
 
 @fragment
 fn fs_main(in: PickOut) -> @location(0) vec4<f32> {
+    if (cell_hidden(in.clip.xy, in.fade)) { discard; }
     return in.id;
 }
 
@@ -32,5 +37,6 @@ fn fs_mask(in: PickOut) -> @location(0) vec4<f32> {
     if (a < material.alpha.x) {
         discard;
     }
+    if (cell_hidden(in.clip.xy, in.fade)) { discard; }
     return in.id;
 }

@@ -22,7 +22,7 @@ func (r *Renderer) prepareDepthBatches(p *gfx.FramePacket) {
 }
 
 func (r *Renderer) joinDepth(p *gfx.FramePacket, prev *batch, b batch) bool {
-	if prev.mesh != b.mesh || prev.count != b.count || prev.job >= 0 || b.job >= 0 || prev.mirrored != b.mirrored || prev.submesh == b.submesh {
+	if prev.shadowOnly != b.shadowOnly || prev.fading || b.fading || prev.mesh != b.mesh || prev.count != b.count || prev.job >= 0 || b.job >= 0 || prev.mirrored != b.mirrored || prev.submesh == b.submesh {
 		return false
 	}
 	for k := range b.count {
@@ -33,7 +33,7 @@ func (r *Renderer) joinDepth(p *gfx.FramePacket, prev *batch, b batch) bool {
 	}
 	mat, m, ok := r.batchObjects(b)
 	other, found := r.material(prev.material)
-	if !ok || !found || mat.mask || other.mask || mat.noCast != other.noCast || len(m.levels) != 0 {
+	if !ok || !found || mat.mask || other.mask || mat.lit.Cull != other.lit.Cull || mat.wind != other.wind || mat.noCast != other.noCast || len(m.levels) != 0 {
 		return false
 	}
 	first, next := m.submeshes[prev.submesh], m.submeshes[b.submesh]

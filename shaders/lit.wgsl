@@ -10,9 +10,11 @@
 #include "lit_pass.wgsl"
 #include "material.wgsl"
 #include "mesh.wgsl"
+#include "coverage.wgsl"
 #include "pbr.wgsl"
 
 struct LitOut {
+    @location(6) @interpolate(flat) fade: f32,
     @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -28,8 +30,10 @@ fn vs_main(in: VSIn) -> LitOut {
     var out: LitOut;
     out.clip = clip_position(in);
     out.world = world_position(in).xyz;
-    out.normal = (model * vec4<f32>(in.normal, 0.0)).xyz;
-    out.tangent = vec4<f32>((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w);
+    let surface = surface_normal(model,in.normal);
+    out.normal = surface.xyz;
+    out.tangent = vec4<f32>((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w*surface.w);
+    out.fade = in.fade;
     out.uv = in.uv;
     out.color = in.color;
     out.probe = in.probe;
@@ -65,7 +69,12 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs_main(in: LitOut) -> @location(0) vec4<f32> {
+fn fs_main(in: LitOut) ->
+#ifdef TROGON_SAMPLE_COVERAGE
+    CoveredColor {
+#else
+    @location(0) vec4<f32> {
+#endif
     // Every implicit-LOD sample comes first, in uniform control flow.
     let base_tex = textureSample(base_color_tex, material_sampler, in.uv);
     let mr_tex = textureSample(metal_rough_tex, material_sampler, in.uv);
@@ -80,13 +89,13 @@ fn fs_main(in: LitOut) -> @location(0) vec4<f32> {
     let ny = dpdy(geometric);
     var variance = (dot(nx, nx) + dot(ny, ny)) / 12.0;
     let base = material.base_color * in.color * base_tex;
+    var mask = cell_coverage(in.clip.xy, in.fade);
 #ifdef ALPHA_MASK
-    if (base.a < material.alpha.x) {
-        discard;
-    }
+    mask &= cutout_coverage(base.a, material.alpha.x);
 #endif
+    if mask == 0u { discard; }
 #ifdef UNLIT
-    return vec4<f32>(base.rgb, 1.0);
+    return covered_color(base.rgb, mask);
 #else
     var n = geometric;
 #ifdef NORMAL_MAP
@@ -170,6 +179,6 @@ fn fs_main(in: LitOut) -> @location(0) vec4<f32> {
     }
     color = color + ambient * diffuse * occ + reflected * (f0 * ab.x + ab.y);
     color = color + material.emissive.rgb * emissive_tex_c.rgb;
-    return vec4<f32>(color, 1.0);
+    return covered_color(color, mask);
 #endif
 }

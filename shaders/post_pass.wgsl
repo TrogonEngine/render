@@ -3,3 +3,7 @@
 @group(1) @binding(1) var bloom: texture_2d<f32>; // the bloom chain's first level, half size
 @group(1) @binding(2) var post_sampler: sampler;
 @group(1) @binding(3) var prompt: texture_2d<f32>;
+@group(1) @binding(4) var fog_depth: texture_depth_2d;
+@group(1) @binding(5) var fog_shadows: texture_depth_2d_array;
+@group(1) @binding(6) var fog_compare: sampler_comparison;
+@group(1) @binding(7) var air_buffer: texture_2d<f32>;
