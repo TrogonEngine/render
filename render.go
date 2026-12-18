@@ -123,6 +123,9 @@ type Config struct {
 	// GPUShadowCulling compacts large caster batches on the GPU before each
 	// shadow layer. Unsupported devices and small draws use CPU culling.
 	GPUShadowCulling bool
+	// DisableRayTracing skips building mesh acceleration structures and
+	// ignores ray tracing requests, including those from quality presets.
+	DisableRayTracing bool
 	// AutoInstanceIndex builds a background spatial index for large,
 	// mostly off-camera packets with stable instance ordering.
 	AutoInstanceIndex bool
@@ -589,7 +592,9 @@ func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID,
 	msh.submeshes = subs
 	id := gfx.MeshID(r.meshes.Insert(msh))
 	if staticGeometry && r.builtins && msh.joints == 0 {
-		r.rt.addMesh(id, m, r.log)
+		if !r.cfg.DisableRayTracing {
+			r.rt.addMesh(id, m, r.log)
+		}
 		if len(m.Meshlets) > 0 || slices.ContainsFunc(m.LODs, func(l gfx.MeshLOD) bool { return len(l.Meshlets) > 0 }) {
 			r.cull.addMesh(id, m)
 		}
