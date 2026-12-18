@@ -1,11 +1,9 @@
-// Morph targets (blend shapes), which move vertices before skinning. Each
-// target stores only the vertices it moves: a bitmask over blocks of 32
-// vertices finds a vertex's deltas, two snorm16 to a word.
+// Morph targets move vertices before skinning. Two snorm16 components
+// share a word. The low two address bits encode the target format:
+// 0 dense positions, 1 sparse positions, 2 with normals, 3 with tangents.
 struct MorphActive {
-    scale: vec3<f32>, // the weight times the largest position, normal and tangent delta
-    blocks: u32,      // first block in morph_deltas: a mask, and the deltas before it
-    deltas: u32,      // first delta in morph_deltas
-    stride: u32,      // words per delta: 3, or 5 with a tangent
+    scale: vec3<f32>, // weight times the largest position, normal and tangent delta
+    address: u32,     // tagged word offset into morph_deltas
 };
 @group(3) @binding(1) var<storage, read> morph_deltas: array<u32>;
 @group(3) @binding(2) var<storage, read> morph_active: array<MorphActive>;
@@ -19,18 +17,26 @@ fn morph(raw: VSIn) -> VSIn {
     let bit = 1u << (raw.vertex & 31u);
     for (var i = first; i < first + (raw.morphs & 31u); i++) {
         let m = morph_active[i];
-        let block = m.blocks + (raw.vertex >> 5u) * 2u;
-        let mask = morph_deltas[block];
-        if ((mask & bit) == 0u) {
-            continue;
+        let kind = m.address & 3u;
+        let base = m.address & 0xfffffffcu;
+        var at = base + raw.vertex * 2u;
+        if (kind != 0u) {
+            let block = base + (raw.vertex >> 5u) * 2u;
+            let mask = morph_deltas[block];
+            if ((mask & bit) == 0u) {
+                continue;
+            }
+            let stride = select(kind + 1u, 5u, kind == 3u);
+            at = morph_deltas[block + 1u] + countOneBits(mask & (bit - 1u)) * stride;
         }
-        let at = m.deltas + (morph_deltas[block + 1u] + countOneBits(mask & (bit - 1u))) * m.stride;
         let a = unpack2x16snorm(morph_deltas[at]);
         let b = unpack2x16snorm(morph_deltas[at + 1u]);
-        let c = unpack2x16snorm(morph_deltas[at + 2u]);
         pos += vec3<f32>(a, b.x) * m.scale.x;
-        normal += vec3<f32>(b.y, c) * m.scale.y;
-        if (m.stride == 5u) {
+        if (kind >= 2u) {
+            let c = unpack2x16snorm(morph_deltas[at + 2u]);
+            normal += vec3<f32>(b.y, c) * m.scale.y;
+        }
+        if (kind == 3u) {
             let d = unpack2x16snorm(morph_deltas[at + 3u]);
             let e = unpack2x16snorm(morph_deltas[at + 4u]);
             tangent += vec3<f32>(d, e.x) * m.scale.z;
