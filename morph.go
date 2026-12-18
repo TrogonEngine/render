@@ -1,7 +1,6 @@
 package render
 
 import (
-	"cmp"
 	"fmt"
 	"math"
 	"math/bits"
@@ -14,24 +13,26 @@ import (
 )
 
 // Morph targets (blend shapes). A mesh's deltas are in a buffer of its own,
-// and the active weights of every instance in one that is written each frame.
+// and the active weights of every instance share a buffer with range updates.
 // Instances with an active weight draw in batches of their own with programs
 // that morph each vertex (morph.wgsl); everything else draws as if there
 // were no morph targets.
 
 // morphs is the renderer's state for them.
 type morphs struct {
-	registered     bool     // the programs are
-	rigid, skinned bool     // some mesh, without or with a skin, has targets
-	states         []uint32 // what morphs each of the packet's instances (see morphed); empty if nothing does
-	last           morphed  // the last instance's
-	lastMesh       gfx.MeshID
-	lastRange      gfx.MorphRange
-	count          uint32 // weights in data
-	data           []byte
-	buf            gfx.BufferID
-	capacity       uint32 // weights
-	gen            uint32 // of buf and the joint buffer
+	valid, previous int // bytes mirrored on the device, then available for comparison during packing
+	uploads         instanceUploads
+	registered      bool     // the programs are
+	rigid, skinned  bool     // some mesh, without or with a skin, has targets
+	states          []uint32 // what morphs each of the packet's instances (see morphed); empty if nothing does
+	last            morphed  // the last instance's
+	lastMesh        gfx.MeshID
+	lastRange       gfx.MorphRange
+	count           uint32 // weights in data
+	data            []byte
+	buf             gfx.BufferID
+	capacity        uint32 // weights
+	gen             uint32 // of buf and the joint buffer
 }
 
 // meshMorphs is what a mesh with targets has of its own.
@@ -43,10 +44,10 @@ type meshMorphs struct {
 }
 
 type morphTarget struct {
-	blocks, deltas, stride uint32
-	scale                  mgl32.Vec3 // of the position, normal and tangent deltas
-	reach                  float32    // the furthest a vertex moves
-	spread                 float32    // the furthest two vertices part
+	address, stride uint32
+	scale           mgl32.Vec3 // of the position, normal and tangent deltas
+	reach           float32    // the furthest a vertex moves
+	spread          float32    // the furthest two vertices part
 }
 
 // morphed is how an instance is morphed: where its weights are, as the
@@ -238,19 +239,37 @@ func packMorphs(m *gfx.MeshData, verts uint32) ([]morphTarget, []uint32, error) 
 		t.reach *= 1.0001
 		t.spread = hi.Sub(lo).Len() * 1.0001
 
-		t.blocks = uint32(len(words))
-		words = append(words, make([]uint32, (verts+31)/32*2)...)
-		t.deltas, t.stride = uint32(len(words)), 3
-		if t.scale[2] > 0 {
-			t.stride = 5
+		// Four-word alignment leaves two bits in the word address for
+		// the format. See morph.wgsl. Only position-only targets can
+		// bypass the masks entirely when every vertex moves.
+		for len(words)%4 != 0 {
+			words = append(words, 0)
 		}
-		for _, v := range src.Vertices {
-			words[t.blocks+v/32*2] |= 1 << (v % 32)
+		var format uint32
+		switch {
+		case t.scale[2] > 0:
+			format, t.stride = 3, 5
+		case t.scale[1] > 0:
+			format, t.stride = 2, 3
+		case uint32(n) != verts:
+			format, t.stride = 1, 2
+		default:
+			format, t.stride = 0, 2
 		}
-		var before uint32
-		for b := t.blocks; b < t.deltas; b += 2 {
-			words[b+1] = before
-			before += uint32(bits.OnesCount32(words[b]))
+		blocks := uint32(len(words))
+		t.address = blocks | format
+		if format != 0 {
+			words = append(words, make([]uint32, (verts+31)/32*2)...)
+			for _, v := range src.Vertices {
+				words[blocks+v/32*2] |= 1 << (v % 32)
+			}
+			// Store the absolute offset of each block's first delta.
+			// The per-frame record needs only the tagged block address.
+			first := uint32(len(words))
+			for b := blocks; b < uint32(len(words)); b += 2 {
+				words[b+1] = first
+				first += uint32(bits.OnesCount32(words[b])) * t.stride
+			}
 		}
 		for i := range n {
 			var q [10]uint32
@@ -306,6 +325,10 @@ func (m *meshMorphs) free(r *Renderer) {
 }
 
 func (s *morphs) reset() {
+	// A failed packet can stop midway through packing. Trust the staging
+	// bytes again only after a successful upload.
+	s.previous, s.valid = s.valid, 0
+	s.uploads.count = 0
 	s.states, s.data, s.count = s.states[:0], s.data[:0], 0
 	s.last, s.lastMesh, s.lastRange = morphed{}, 0, gfx.MorphRange{}
 }
@@ -347,9 +370,9 @@ func (r *Renderer) morphInstance(p *gfx.FramePacket, i int, m *mesh) (morphed, e
 
 // packWeights appends the strongest weights, strongest first.
 func (r *Renderer) packWeights(weights []gfx.MorphWeight, targets []morphTarget) (out morphed) {
-	stronger := func(a, b gfx.MorphWeight) int {
+	stronger := func(a, b gfx.MorphWeight) bool {
 		x, y := max(a.Weight, -a.Weight), max(b.Weight, -b.Weight)
-		return cmp.Or(cmp.Compare(y, x), cmp.Compare(a.Target, b.Target))
+		return x > y || x == y && a.Target < b.Target
 	}
 	var best [gfx.MaxActiveMorphs + 1]gfx.MorphWeight
 	n := 0
@@ -361,7 +384,7 @@ func (r *Renderer) packWeights(weights []gfx.MorphWeight, targets []morphTarget)
 			continue
 		}
 		at := n
-		for at > 0 && stronger(w, best[at-1]) < 0 {
+		for at > 0 && stronger(w, best[at-1]) {
 			best[at] = best[at-1]
 			at--
 		}
@@ -380,12 +403,15 @@ func (r *Renderer) packWeights(weights []gfx.MorphWeight, targets []morphTarget)
 		return out
 	}
 	out.state = s.count<<morphCountBits | uint32(n)
+	at := len(s.data)
+	end := at + n*gpuMorphActiveSize
+	s.data = slices.Grow(s.data, n*gpuMorphActiveSize)[:end]
 	for _, w := range best[:n] {
 		t := &targets[w.Target]
-		g := gpuMorphActive{Scale: t.scale.Mul(w.Weight), Blocks: t.blocks, Deltas: t.deltas, Stride: t.stride}
-		at := len(s.data)
-		s.data = slices.Grow(s.data, gpuMorphActiveSize)[:at+gpuMorphActiveSize]
-		g.Encode(s.data[at:])
+		if updateRecord16(s.data[at:], t.scale[0]*w.Weight, t.scale[1]*w.Weight, t.scale[2]*w.Weight, t.address) || at >= s.previous {
+			s.uploads.add(at, at+gpuMorphActiveSize)
+		}
+		at += gpuMorphActiveSize
 		size := max(w.Weight, -w.Weight)
 		out.grow += size * t.reach
 		out.spread += size * t.spread
@@ -407,17 +433,22 @@ func (r *Renderer) uploadMorphs() error {
 		for capacity < s.count {
 			capacity *= 2
 		}
+		// Growth may round a valid request past a non-power-of-two device limit.
+		capacity = uint32(min(uint64(capacity), r.cullLimit()/gpuMorphActiveSize))
 		buf, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "morph.weights", Size: uint64(capacity) * gpuMorphActiveSize, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemInstance})
 		if err != nil {
 			return fmt.Errorf("render: morph weights: %w", err)
 		}
 		r.Defer(s.buf.Resource())
 		s.buf, s.capacity = buf, capacity
+		s.uploads.count = 0
+		s.uploads.add(0, len(s.data))
 		s.gen++
 	}
-	if err := r.dev.WriteBuffer(s.buf, 0, s.data); err != nil {
+	if err := s.uploads.write(r.dev, s.buf, s.data); err != nil {
 		return err
 	}
+	s.valid = len(s.data)
 	for _, b := range r.batches {
 		if !b.morphed {
 			continue

@@ -120,6 +120,9 @@ type Config struct {
 	// batches for single-camera views. It reduces vertex work in mixed
 	// batches at the cost of extra shadow draws and less stable uploads.
 	SeparateShadowCasters bool
+	// GPUShadowCulling compacts large caster batches on the GPU before each
+	// shadow layer. Unsupported devices and small draws use CPU culling.
+	GPUShadowCulling bool
 	// AutoInstanceIndex builds a background spatial index for large,
 	// mostly off-camera packets with stable instance ordering.
 	AutoInstanceIndex bool
@@ -160,6 +163,7 @@ type mesh struct {
 func meshHandle(id gfx.MeshID) core.Handle[mesh] { return core.Handle[mesh](id) }
 
 type batch struct {
+	casterSlot               uint32 // one-based indirect draw slot, zero for CPU culling
 	shadowOnly               bool
 	fading                   bool
 	extraIndices, extraParts uint32 // adjacent opaque parts, depth and shadows only
@@ -176,6 +180,7 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
+	gpuCasters      gpuCasterStream
 	motion          motionStream
 	oceanRegistered bool
 	shadowOnly      []bool
@@ -797,6 +802,9 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 	}
 	if r.builtins {
 		r.prepareDepthBatches(p)
+		if err := r.prepareGPUCasters(p); err != nil {
+			return fmt.Errorf("render: shadow culling: %w", err)
+		}
 		if err := r.prepareDecals(p); err != nil {
 			return fmt.Errorf("render: decals: %w", err)
 		}
@@ -906,7 +914,17 @@ func (r *Renderer) resizeInstances(n uint32) error {
 	for capacity < n {
 		capacity *= 2
 	}
-	buf, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "instances", Size: uint64(capacity) * instanceStride, Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemInstance})
+	desc := gfx.BufferDesc{Label: "instances", Size: uint64(capacity) * instanceStride, Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemInstance}
+	gpu := r.gpuCasterSupported(desc.Size)
+	if gpu {
+		desc.Usage |= gfx.BufferStorage
+	}
+	buf, err := r.dev.CreateBuffer(&desc)
+	if err != nil && gpu {
+		gpu = false
+		desc.Usage &^= gfx.BufferStorage
+		buf, err = r.dev.CreateBuffer(&desc)
+	}
 	if err != nil {
 		if trim {
 			return nil // The existing allocation still fits the frame.
@@ -916,6 +934,8 @@ func (r *Renderer) resizeInstances(n uint32) error {
 	if r.instBuf != 0 {
 		r.Defer(r.instBuf.Resource())
 	}
+	r.gpuCasters.releaseBuffers(r)
+	r.gpuCasters.enabled = gpu
 	r.instBuf, r.instCap = buf, capacity
 	r.instValid = 0
 	if trim {
@@ -1111,11 +1131,9 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	if err := r.uploadMorphs(); err != nil {
 		return err
 	}
-	for _, span := range uploads.spans[:uploads.count] {
-		if err := r.dev.WriteBuffer(r.instBuf, uint64(span.start), r.instData[span.start:span.end]); err != nil {
-			r.instValid = 0 // retry the entire upload after a failed write
-			return err
-		}
+	if err := uploads.write(r.dev, r.instBuf, r.instData); err != nil {
+		r.instValid = 0 // retry the entire upload after a failed write
+		return err
 	}
 	r.instValid = need
 	return nil
@@ -1517,6 +1535,7 @@ func (r *Renderer) Close() error {
 	r.rt.free(r)
 	r.gi.free(r)
 	r.cull.free(r)
+	r.gpuCasters.free(r)
 	r.decals.free(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {

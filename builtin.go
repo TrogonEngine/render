@@ -98,7 +98,7 @@ func batchRange(b batch, m *mesh) gfx.IndexRange {
 // and range: an instance whose sphere does not meet that sphere is left
 // out too, which the planes of a wide cone miss for large far instances.
 // reach is zero for the sun.
-func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4) {
+func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, gpu bool) {
 	planes := casterPlanes(vp)
 	c := &r.cmds
 	var bound gfx.PipelineID
@@ -112,29 +112,33 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4) {
 			r.stats.SkippedDraws++
 			continue
 		}
-		// Keep the gap policy unchanged. Clip at most 256 extra
-		// triangles between visible casters within a run. Leading and
-		// trailing gaps are always culled.
-		limit := uint32(768) / max(1, batchRange(b, msh).Count)
-		runs := r.casters.runs[:0]
+		indirect := gpu && b.casterSlot != 0
 		var submitted, gap uint32
-		for k := range b.count {
-			if s := r.spheres[r.order[b.first+k]]; !planes.inside(s) || !reaches(s, reach) {
-				gap++
-				continue
-			}
-			if gap > limit || len(runs) == 0 {
-				runs = append(runs, casterRun{first: b.first + k})
+		runs := r.casters.runs[:0]
+		if !indirect {
+			// Keep the gap policy unchanged. Clip at most 256 extra
+			// triangles between visible casters within a run. Leading and
+			// trailing gaps are always culled.
+			limit := uint32(768) / max(1, batchRange(b, msh).Count)
+
+			for k := range b.count {
+				if s := r.spheres[r.order[b.first+k]]; !planes.inside(s) || !reaches(s, reach) {
+					gap++
+					continue
+				}
+				if gap > limit || len(runs) == 0 {
+					runs = append(runs, casterRun{first: b.first + k})
+					gap = 0
+				}
+				runs[len(runs)-1].count += gap + 1
+				submitted += gap + 1
 				gap = 0
 			}
-			runs[len(runs)-1].count += gap + 1
-			submitted += gap + 1
-			gap = 0
-		}
-		r.casters.runs = runs
-		r.stats.CulledCasters += uint64(b.count-submitted) * (1 + uint64(b.extraParts))
-		if submitted == 0 {
-			continue
+			r.casters.runs = runs
+			r.stats.CulledCasters += uint64(b.count-submitted) * (1 + uint64(b.extraParts))
+			if submitted == 0 {
+				continue
+			}
 		}
 		if pipe != bound {
 			c.SetPipeline(pipe)
@@ -143,6 +147,12 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4) {
 		c.SetBindGroup(2, m.group)
 		r.bindShape(b, msh)
 		c.SetVertexBuffer(0, msh.vbuf, 0)
+		if indirect {
+			c.SetVertexBuffer(1, r.gpuCasters.out, uint64(b.first)*instanceStride)
+			c.SetIndexBuffer(msh.ibuf, gfx.IndexUint32, 0)
+			c.DrawIndexedIndirect(r.gpuCasters.args, uint64(b.casterSlot-1)*casterDrawBytes)
+			continue
+		}
 		if len(runs) > 1 {
 			if first, ok := r.compactCasters(submitted); ok {
 				b.first, b.count = first, submitted
@@ -260,16 +270,18 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 	write := func(layer int) error {
 		var sp gpuShadowPass
 		sp.ViewProj = t.shadowVP[layer]
+		sp.Reach = t.shadowReach[layer]
 		sp.Encode(r.smallData[:gpuShadowPassSize])
 		if err := r.dev.WriteBuffer(t.shadowU[layer], 0, r.smallData[:gpuShadowPassSize]); err != nil {
 			return err
 		}
 		c := ctx.Cmds
+		gpu := r.dispatchCasters(ctx, t, layer)
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true,
 			Depth: gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}})
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, t.shadowG[layer])
-		r.drawCasters(t.shadowVP[layer], t.shadowReach[layer])
+		r.drawCasters(t.shadowVP[layer], t.shadowReach[layer], gpu)
 		c.EndPass()
 		return nil
 	}
