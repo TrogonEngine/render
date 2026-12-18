@@ -73,6 +73,16 @@ pixel with the hit test at several panel sizes, distances and angles, clicks
 controls through the depth probe and hides one behind a cube. Set
 `TROGON_WORLDUI_OUT` to an existing directory to save the PNGs.
 
+## Screens with glass
+
+[screenui](screenui) draws the screens of a game over its frame, with panes of
+glass that blur and bend what is behind them. It takes pictures, uniforms and
+a shader, so it depends on no UI library. The package comment has the code for
+`github.com/trogonengine/ui`.
+
+Run `go test -count=1 -v ./screenui` for the software check, or set
+`GOD3_GFX_BACKEND=vulkan` for the GPU.
+
 ## 2D scene
 
 [scene2d](scene2d) draws sprites after tone mapping, alone or over a 3D view.

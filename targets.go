@@ -179,7 +179,7 @@ func (r *Renderer) viewTargets(i int, w, h uint32) (*viewTargets, error) {
 		r.freeTargets(t, true)
 		var err error
 		label := fmt.Sprintf("view%d", i)
-		usage := gfx.TextureRenderTarget | gfx.TextureCopySrc
+		usage := gfx.TextureRenderTarget | gfx.TextureCopySrc | gfx.TextureSampled // passes after tone mapping may read it
 		if t.out, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".color", Width: bw, Height: bh,
 			Format: r.cfg.ColorFormat, Usage: usage, Tag: gfx.MemRenderTarget}); err != nil {
 			return nil, err
