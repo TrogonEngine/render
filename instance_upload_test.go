@@ -113,7 +113,8 @@ func TestInstanceBoundsAndFrustum(t *testing.T) {
 			model[12+j] *= 16
 		}
 		center := mgl32.Vec3{rng.Float32(), rng.Float32(), rng.Float32()}
-		c, scale := instanceBounds(&model, center)
+		cx, cy, cz, scale := instanceBounds(&model, center)
+		c := mgl32.Vec3{cx, cy, cz}
 		if c != model.Mul4x1(center.Vec4(1)).Vec3() || scale != maxScale(model) {
 			t.Fatal("instance bounds changed", i, c, scale)
 		}
@@ -132,6 +133,48 @@ func TestInstanceBoundsAndFrustum(t *testing.T) {
 	cam = instanceCamera{near: mgl32.Vec4{0, 0, -1, -2}, nearLength: 1}
 	if !cam.contains(mgl32.Vec4{0, 0, -1, 1}) || cam.contains(mgl32.Vec4{0, 0, -.99, 1}) {
 		t.Fatal("near plane boundary changed")
+	}
+}
+
+// Compare the GPU records against the generic float encoder in sorted
+// draw order, including mirrored transforms and a partial update.
+func TestPackedInstanceColumns(t *testing.T) {
+	r, d := newRenderer(t, null.Config{}, Config{NoInstanceCulling: true})
+	defer closeAll(t, r, d)
+	mesh, err := r.CreateMesh(cube())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := packet([]gfx.MeshID{mesh}, 128)
+	rng := rand.New(rand.NewPCG(197, 10))
+	for frame := range 2 {
+		for i := range p.Instances {
+			if frame != 0 && i%4 != 0 {
+				continue
+			}
+			in := &p.Instances[i]
+			for j := range in.Transform {
+				in.Transform[j] = rng.Float32()*8 - 4
+			}
+			for j := range in.Color {
+				in.Color[j] = rng.Float32()
+			}
+		}
+		if err := r.prepareInstances(p); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.order) != len(p.Instances) {
+			t.Fatal("missing instances", len(r.order))
+		}
+		for j, i := range r.order {
+			in := &p.Instances[i]
+			var want [80]byte
+			putFloats(want[:], in.Transform[:])
+			putFloats(want[64:], in.Color[:])
+			if got := r.instData[j*instanceStride:][:len(want)]; !bytes.Equal(got, want[:]) {
+				t.Fatalf("frame %d instance %d record %d: transform or colour changed", frame, i, j)
+			}
+		}
 	}
 }
 

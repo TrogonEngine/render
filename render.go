@@ -983,8 +983,8 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				// transformed bind sphere. Include moving extremities when
 				// deciding which cascades can skip this caster.
 				for j := range joints {
-					center, scale := instanceBounds(&joints[j], m.center)
-					dx, dy, dz := center[0]-m.center[0], center[1]-m.center[1], center[2]-m.center[2]
+					cx, cy, cz, scale := instanceBounds(&joints[j], m.center)
+					dx, dy, dz := cx-m.center[0], cy-m.center[1], cz-m.center[2]
 					distance := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
 					stretch = max(stretch, scale)
 					radius = max(radius, distance+bind*scale)
@@ -1000,14 +1000,14 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 					continue
 				}
 			}
-			center, scale := instanceBounds(t, m.center)
-			sphere := center.Vec4(radius * scale)
+			cx, cy, cz, scale := instanceBounds(t, m.center)
+			sphere := mgl32.Vec4{cx, cy, cz, radius * scale}
 			if found {
 				sphere[3] += mat.margin
 			}
 			var level uint8
 			if len(m.levels) > 1 {
-				level = r.lod.level(m, center, scale, shape, stretch)
+				level = r.lod.level(m, mgl32.Vec3{cx, cy, cz}, scale, shape, stretch)
 			}
 			r.instLOD[i] = level
 			// Leave clustered levels to the GPU, including its visibility
@@ -1070,8 +1070,11 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	var packed [instanceStride]byte
 	for j, i := range r.order {
 		in := &inst[i]
-		putFloats(packed[:], in.Transform[:])
-		putFloats(packed[64:], in.Color[:])
+		putInstanceColumn(packed[:], in.Transform[:])
+		putInstanceColumn(packed[16:], in.Transform[4:])
+		putInstanceColumn(packed[32:], in.Transform[8:])
+		putInstanceColumn(packed[48:], in.Transform[12:])
+		putInstanceColumn(packed[64:], in.Color[:])
 		putU32(packed[80:], probeFor(p, in.Transform.Col(3).Vec3()))
 		var palette uint32
 		if k := in.Palette; k != 0 && uint64(k) <= uint64(len(p.Palettes)) {
@@ -1535,6 +1538,15 @@ func (r *Renderer) Close() error {
 		errs = append(errs, fmt.Errorf("render: release %s: %w", res, err))
 	})
 	return errors.Join(errs...)
+}
+
+// Fixed-width writes keep the four matrix columns and tint inline in
+// the instance packing loop, retaining the little-endian GPU layout.
+func putInstanceColumn(dst []byte, f []float32) {
+	putF32(dst, f[0])
+	putF32(dst[4:], f[1])
+	putF32(dst[8:], f[2])
+	putF32(dst[12:], f[3])
 }
 
 func putFloats(dst []byte, f []float32) {
