@@ -77,7 +77,7 @@ func (r *Renderer) material(id gfx.MaterialID) (*material, bool) {
 // PrewarmMaterials waits for the current scene's material pipelines, including
 // cutouts, both sides of fading transitions, and the active sample count.
 // Call at a loading boundary after creating materials, alongside PrewarmBuiltins.
-// This covers unskinned, unmirrored draws. Other variants remain on demand.
+// This covers unskinned draws in either winding. Skinned variants remain on demand.
 func (r *Renderer) PrewarmMaterials() error {
 	if r.closed {
 		return gfx.ErrClosed
@@ -87,6 +87,10 @@ func (r *Renderer) PrewarmMaterials() error {
 	add := func(m *material) {
 		needed := append(m.keys(), m.depthKey(true), shadowKey(true), r.sceneKey(m.lit, true))
 		for _, key := range needed {
+			if mirrored := mirrorKey(key); !seen[mirrored] {
+				keys = append(keys, mirrored)
+				seen[mirrored] = true
+			}
 			if !seen[key] {
 				keys = append(keys, key)
 				seen[key] = true
