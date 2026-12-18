@@ -362,7 +362,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		if _, ok, failed := r.readyFor(msh.key(m.capture, b), b.mirrored); !ok && !failed {
 			return false, nil
 		}
-		if _, ok, _ := r.ready(msh.key(shadowKey(m.mask), b)); !ok {
+		if _, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading), b)); !ok {
 			return false, nil
 		}
 	}

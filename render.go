@@ -66,8 +66,17 @@ type Config struct {
 	// original sample count and never filters the resolved image. Use
 	// AAAuto to enable FXAA on otherwise single-sampled views.
 	AntiAliasing AntiAliasing
+	// SampleCoverage uses the four MSAA samples for alpha cutouts and
+	// crossfades in lit materials and participating custom shaders.
+	// It has no effect on single-sampled passes.
+	SampleCoverage bool
+	// SampleAtmosphere separates foreground and background fog at MSAA
+	// edges. Only active at native resolution with four scene samples.
+	SampleAtmosphere bool
 	// ResolutionScale scales scene passes only. Zero aliases native (1).
 	// Half and three-quarter sizes round up to whole pixels.
+	// A scale of 2 shades four subpixels per output pixel, including fog
+	// and lens effects. HUD and readback stay at the requested size.
 	ResolutionScale float32
 	FramesInFlight  int // 0 means DefaultFramesInFlight
 	// DeferredBytes bounds the memory waiting in deferred deletion: past
@@ -102,6 +111,20 @@ type Config struct {
 	// NoOcclusionCulling turns off occlusion culling of meshlets against
 	// the view's depth pyramid; frustum and normal-cone culling stay.
 	NoOcclusionCulling bool
+	// NoInstanceCulling disables early camera rejection of rigid mesh
+	// instances. Batch, shadow and meshlet culling are independent.
+	NoInstanceCulling bool
+	// SeparateShadowCasters keeps offscreen rigid casters in their own
+	// batches for single-camera views. It reduces vertex work in mixed
+	// batches at the cost of extra shadow draws and less stable uploads.
+	SeparateShadowCasters bool
+	// AutoInstanceIndex builds a background spatial index for large,
+	// mostly off-camera packets with stable instance ordering.
+	AutoInstanceIndex bool
+	// RigidShaders lists custom materials whose vertex stage preserves
+	// mesh bounds and the standard model transform, including on reload.
+	// These programs can use static batches and early camera culling.
+	RigidShaders []string
 	// TargetBucket is the size step, in pixels, that a view's render
 	// targets are allocated in (see targets.go): 0 means
 	// DefaultTargetBucket, 1 sizes them to the view exactly.
@@ -129,11 +152,14 @@ type mesh struct {
 	// drawGroups epoch is drawEpoch.
 	drawEpoch uint64
 	drawHead  int32
+	drawCount uint8
 }
 
 func meshHandle(id gfx.MeshID) core.Handle[mesh] { return core.Handle[mesh](id) }
 
 type batch struct {
+	shadowOnly               bool
+	fading                   bool
 	extraIndices, extraParts uint32 // adjacent opaque parts, depth and shadows only
 	mesh                     gfx.MeshID
 	material                 gfx.MaterialID
@@ -148,29 +174,31 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
-	autoScale   bool
-	allSettings bool // PrewarmSettings was called
-	opts        playerOptions
-	post        postSettings
-	aa          AntiAliasing
-	jointData   []byte
-	morphs      morphs
-	cull        cullState // cluster culling
-	quadOrder   []quadDepth
-	quadRuns    []quadRun                     // this frame's draws, view by view
-	particles   map[gfx.ParticleShader]string // particle shader to program
-	instLOD     []uint8                       // each instance's level this frame
-	mirror      []bool                        // each instance's transform mirrors (negative determinant) this frame
-	spheres     []mgl32.Vec4                  // each instance's world bounding sphere this frame
-	rt          rtScene                       // ray tracing
-	gi          giState                       // the irradiance volume
-	decals      decalState
-	dev         gfx.Device
-	limits      gfx.Limits
-	cfg         Config
-	log         *slog.Logger
-	cache       *pipelineCache
-	builtins    bool
+	oceanRegistered bool
+	shadowOnly      []bool
+	autoScale       bool
+	allSettings     bool // PrewarmSettings was called
+	opts            playerOptions
+	post            postSettings
+	aa              AntiAliasing
+	jointData       []byte
+	morphs          morphs
+	cull            cullState // cluster culling
+	quadOrder       []quadDepth
+	quadRuns        []quadRun                     // this frame's draws, view by view
+	particles       map[gfx.ParticleShader]string // particle shader to program
+	instLOD         []uint8                       // each instance's level this frame
+	mirror          []bool                        // each instance's transform mirrors (negative determinant) this frame
+	spheres         []mgl32.Vec4                  // each instance's world bounding sphere this frame
+	rt              rtScene                       // ray tracing
+	gi              giState                       // the irradiance volume
+	decals          decalState
+	dev             gfx.Device
+	limits          gfx.Limits
+	cfg             Config
+	log             *slog.Logger
+	cache           *pipelineCache
+	builtins        bool
 
 	passes   passList
 	deletion deletionQueue
@@ -199,6 +227,8 @@ type Renderer struct {
 	instCap                    uint32 // instances
 	instLowFrames, instLowPeak uint32
 	instData                   []byte
+	instValid                  int // bytes mirrored in the current GPU buffer
+	index                      autoIndex
 	order                      []int32
 	draws                      drawGroups // groups r.order by draw state, rebuilt each frame
 	batches                    []batch
@@ -253,9 +283,9 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	switch cfg.ResolutionScale {
 	case 0:
 		cfg.ResolutionScale = 1
-	case .5, .75, 1:
+	case .5, .75, 1, 2:
 	default:
-		return nil, fmt.Errorf("render: resolution scale must be 0.5, 0.75 or 1")
+		return nil, fmt.Errorf("render: resolution scale must be 0.5, 0.75, 1 or 2")
 	}
 	if cfg.ResolutionScale != 1 && (cfg.NoBuiltinPasses || cfg.NoOpaquePass) {
 		return nil, fmt.Errorf("render: resolution scaling requires the built-in tone mapper")
@@ -275,9 +305,11 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	if err := r.checkSharedLimits(); err != nil {
 		return nil, err
 	}
+	r.cfg.RigidShaders = slices.Clone(cfg.RigidShaders)
 	r.builtins = !cfg.NoBuiltinPasses && !cfg.NoOpaquePass
 	r.surf, _ = dev.(gfx.SurfaceDevice)
 	r.cache = newPipelineCache(dev, r.log, cfg.MaxVariants, cfg.Include)
+	r.cache.sampleCoverage = cfg.SampleCoverage
 	if err := r.init(); err != nil {
 		return nil, errors.Join(err, r.Close())
 	}
@@ -411,7 +443,7 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(ssaoShader, 0, aoFormat), r.defMat.lit, r.defMat.capture, skyKey(), quadKey(),
 		fullscreenKey(envSkyShader, 0, hdrFormat), fullscreenKey(envSpecShader, 0, hdrFormat),
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
-		r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
+		volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
 		fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat),
 	}
 	for _, k := range keys {
@@ -419,6 +451,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		case depthShader, depthMaskShader, shadowShader, shadowMask, LitShader:
 			keys = append(keys, skinKey(k))
 		}
+	}
+	if r.spatial() {
+		keys = append(keys, r.edgeInputKey())
 	}
 	if r.morphs.registered {
 		keys = append(keys, r.morphSceneKeys()...)
@@ -446,7 +481,7 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 	// application prewarmed the scene. Keep the default pipeline set small.
 	if r.post.base != (PostProcess{}) || len(r.post.volumes) > 0 {
 		for _, k := range keys {
-			if k.Shader == tonemapShader {
+			if k.Shader == tonemapShader || k.Shader == tonemapMSShader {
 				k.Features |= tonemapLens
 				keys = append(keys, k)
 			}
@@ -466,6 +501,10 @@ func (r *Renderer) PrewarmBuiltins(outputs ...gfx.TextureFormat) error {
 // CreateMesh implements [gfx.Renderer]. A MeshPosNormal mesh is widened to
 // the drawn layout here.
 func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
+	return r.createMesh(m, true)
+}
+
+func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID, error) {
 	n := m.Format.Floats()
 	if len(m.Vertices) == 0 || len(m.Vertices)%n != 0 || len(m.Indices) == 0 {
 		return 0, fmt.Errorf("render: mesh %q: %d floats and %d indices", m.Label, len(m.Vertices), len(m.Indices))
@@ -529,7 +568,7 @@ func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
 	}
 	msh.submeshes = subs
 	id := gfx.MeshID(r.meshes.Insert(msh))
-	if r.builtins && msh.joints == 0 {
+	if staticGeometry && r.builtins && msh.joints == 0 {
 		r.rt.addMesh(id, m, r.log)
 		if len(m.Meshlets) > 0 || slices.ContainsFunc(m.LODs, func(l gfx.MeshLOD) bool { return len(l.Meshlets) > 0 }) {
 			r.cull.addMesh(id, m)
@@ -845,6 +884,7 @@ func (r *Renderer) resizeInstances(n uint32) error {
 		r.Defer(r.instBuf.Resource())
 	}
 	r.instBuf, r.instCap = buf, capacity
+	r.instValid = 0
 	if trim {
 		r.instData = nil
 	}
@@ -866,7 +906,24 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	r.mirror = slices.Grow(r.mirror[:0], len(p.Instances))[:len(p.Instances)]
 	r.spheres = slices.Grow(r.spheres[:0], len(p.Instances))[:len(p.Instances)]
 	r.lod.reset(p, r.views)
+	camera := r.instanceCamera(p, len(p.Instances))
+	split := camera.enabled && camera.shadows && r.cfg.SeparateShadowCasters
+	if split {
+		r.shadowOnly = slices.Grow(r.shadowOnly[:0], len(p.Instances))[:len(p.Instances)]
+	}
+	var indexed *propTree
+	var build *propBuild
+	var hits, rejected int
+	if r.cfg.AutoInstanceIndex {
+		indexed, build = r.index.begin(&camera, len(p.Instances))
+	}
 	for i := range p.Instances {
+		in := &p.Instances[i]
+		if indexed != nil && indexed.reject(i, in) {
+			r.instLOD[i] = 0
+			hits++
+			continue
+		}
 		if m, ok := r.meshes.Get(meshHandle(p.Instances[i].Mesh)); ok && int(p.Instances[i].Submesh) < len(m.submeshes) {
 			var shape morphed
 			if m.morphs != nil && p.Instances[i].Morphs.Count != 0 {
@@ -877,8 +934,9 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			}
 			bind, stretch := m.radius+shape.grow, float32(1)
 			radius := bind
+			mat, found := r.material(in.Material)
 			if m.joints != 0 {
-				if material, found := r.material(p.Instances[i].Material); found && material.lit.Shader != LitShader {
+				if found && mat.lit.Shader != LitShader {
 					return fmt.Errorf("render: skinning requires the built-in PBR shader")
 				}
 				joints, err := jointsOf(p, &p.Instances[i], m)
@@ -899,21 +957,57 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				}
 				shape.grow = radius - m.radius
 			}
-			t := p.Instances[i].Transform
+			t := &in.Transform
 			// A fully collapsed rigid model sends every vertex to one point.
 			// Leave custom vertex programs and even flat (one zero axis)
 			// transforms alone. Picking still uses the original packet index.
 			if m.joints == 0 && t[0] == 0 && [12]float32(t[:12]) == ([12]float32{}) {
-				if mat, ok := r.material(p.Instances[i].Material); ok && mat.lit.Shader == LitShader {
+				if found && mat.lit.Shader == LitShader {
 					continue
 				}
 			}
+			center, scale := instanceBounds(t, m.center)
+			sphere := center.Vec4(radius * scale)
+			if found {
+				sphere[3] += mat.margin
+			}
+			var level uint8
+			if len(m.levels) > 1 {
+				level = r.lod.level(m, center, scale, shape, stretch)
+			}
+			r.instLOD[i] = level
+			// Leave clustered levels to the GPU, including its visibility
+			// history and readback. Skinned and custom shaders may move vertices.
+			shadowOnly := false
+			if camera.enabled && m.morphs == nil && m.joints == 0 && (len(m.levels) == 0 || !m.levels[level].meshlets) {
+				if found && mat.rigid && (split || !camera.shadows || mat.noCast) && !camera.contains(sphere) {
+					shadowOnly = camera.shadows && !mat.noCast
+					if !shadowOnly {
+						if len(m.levels) == 0 {
+							rejected++
+							if build != nil {
+								build.record(i, in, sphere)
+							}
+						}
+						continue
+					}
+				}
+			}
 			r.order = append(r.order, int32(i))
-			r.instLOD[i] = r.lod.level(m, t, shape, stretch)
-			r.mirror[i] = t.Mat3().Det() < 0
-			r.spheres[i] = t.Mul4x1(m.center.Vec4(1)).Vec3().Vec4(radius * maxScale(t))
-			r.draws.add(m, newGroupKey(&p.Instances[i], r.instLOD[i], r.mirror[i], shape.state != 0))
+			r.mirror[i] = mirroredTransform(t)
+			r.spheres[i] = sphere
+			key := newGroupKey(in, r.instLOD[i], r.mirror[i], shape.state != 0)
+			if split {
+				r.shadowOnly[i] = shadowOnly
+				if shadowOnly {
+					key.tail |= 1 << 33
+				}
+			}
+			r.draws.add(m, key)
 		}
+	}
+	if r.cfg.AutoInstanceIndex && camera.enabled {
+		r.index.finish(indexed, build, len(p.Instances), rejected+hits, hits)
 	}
 	inst := p.Instances
 	r.draws.sort(r.order)
@@ -933,35 +1027,59 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	need := int(n) * instanceStride
 	if cap(r.instData) < need {
 		r.instData = make([]byte, need, int(r.instCap)*instanceStride)
+		r.instValid = 0
 	}
 	r.instData = r.instData[:need]
+	// Compare the packed records while building batches, then upload
+	// bounded ranges that cover all changes, including billboard data.
+	var uploads instanceUploads
+	var packed [instanceStride]byte
 	for j, i := range r.order {
 		in := &inst[i]
-		o := r.instData[j*instanceStride:]
-		putFloats(o, in.Transform[:])
-		putFloats(o[64:], in.Color[:])
-		binary.LittleEndian.PutUint32(o[80:], probeFor(p, in.Transform.Col(3).Vec3()))
-		putU32(o[88:], uint32(i)+1)
+		putFloats(packed[:], in.Transform[:])
+		putFloats(packed[64:], in.Color[:])
+		putU32(packed[80:], probeFor(p, in.Transform.Col(3).Vec3()))
+		var palette uint32
 		if k := in.Palette; k != 0 && uint64(k) <= uint64(len(p.Palettes)) {
-			putU32(o[84:], p.Palettes[k-1].First)
+			palette = p.Palettes[k-1].First
 		}
-		l, mir, shape := r.instLOD[i], r.mirror[i], r.morphs.state(i)
-		if shape != 0 {
-			putU32(o[92:], shape)
+		putU32(packed[84:], palette)
+		putU32(packed[88:], uint32(i)+1)
+		putF32(packed[92:], in.Fade)
+		shape := r.morphs.state(i)
+		putU32(packed[96:], shape)
+		offset := j * instanceStride
+		dst := (*[instanceStride]byte)(r.instData[offset:])
+		if offset >= r.instValid || *dst != packed {
+			*dst = packed
+			uploads.add(offset, offset+instanceStride)
 		}
+		l, mir := r.instLOD[i], r.mirror[i]
+		shadowOnly := split && r.shadowOnly[i]
 		if k := len(r.batches) - 1; k >= 0 && r.batches[k].mesh == in.Mesh && r.batches[k].submesh == in.Submesh &&
-			r.batches[k].lod == l && r.batches[k].material == in.Material && r.batches[k].mirrored == mir && r.batches[k].morphed == (shape != 0) {
+			r.batches[k].lod == l && r.batches[k].material == in.Material && r.batches[k].mirrored == mir && r.batches[k].shadowOnly == shadowOnly && r.batches[k].morphed == (shape != 0) {
 			r.batches[k].count++
+			r.batches[k].fading = r.batches[k].fading || in.Fade != 0
 		} else {
-			r.batches = append(r.batches, batch{mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: l,
+			r.batches = append(r.batches, batch{shadowOnly: shadowOnly, fading: in.Fade != 0, mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: l,
 				mirrored: mir, morphed: shape != 0, first: uint32(j), count: 1, job: -1})
 		}
 	}
-	r.packQuads(p)
+	if len(p.Billboards) != 0 && len(p.Views) != 0 {
+		r.packQuads(p)
+		uploads.add(len(r.order)*instanceStride, need)
+	}
 	if err := r.uploadMorphs(); err != nil {
 		return err
 	}
-	return r.dev.WriteBuffer(r.instBuf, 0, r.instData)
+	for _, span := range uploads.spans[:uploads.count] {
+		if err := r.dev.WriteBuffer(r.instBuf, uint64(span.start), r.instData[span.start:span.end]); err != nil {
+			r.instValid = 0 // retry the entire upload after a failed write
+			return err
+		}
+	}
+	r.instValid = need
+	return nil
 }
 
 // groupKey is the draw state instances are batched by, as a sort key:
@@ -972,7 +1090,7 @@ type groupKey struct {
 	mesh     gfx.MeshID
 	sub      uint64 // morphed << 63 | submesh << 8 | LOD
 	material gfx.MaterialID
-	tail     uint64 // mirrored << 32 | group number
+	tail     uint64 // shadowOnly << 33 | mirrored << 32 | group number
 }
 
 func newGroupKey(in *gfx.Instance, lod uint8, mirrored, morphed bool) groupKey {
@@ -1002,24 +1120,31 @@ func compareGroupKeys(a, b groupKey) int {
 // then by packet index. A frame has far fewer groups than instances, so
 // it sorts the distinct groups and then places the instances by counting,
 // in O(n) rather than O(n log n) comparisons of instances. Each mesh
-// chains its groups for the frame, so finding an instance's group scans
-// only the few groups of its mesh.
+// uses a short chain, switching to a shared lookup table when many
+// variants of that mesh would make a linear search expensive.
 type drawGroups struct {
 	epoch  uint64 // bumped every frame, which empties every mesh's chain
 	groups []groupKey
-	next   []int32    // the next group of the same mesh, or -1
-	of     []int32    // the group of each added instance
-	rank   []int32    // group number -> place in sorted order, then start
-	keys   []groupKey // the groups, then in sorted order
-	sorted []int32    // scratch for the placed instances
+	lookup map[groupKey]int32 // meshes with more than chainLimit groups
+	next   []int32            // the next group of the same mesh, or -1
+	of     []int32            // the group of each added instance
+	rank   []int32            // group number -> place in sorted order, then start
+	keys   []groupKey         // the groups, then in sorted order
+	sorted []int32            // scratch for the placed instances
 }
 
 func (d *drawGroups) reset() {
 	d.epoch++
+	clear(d.lookup)
 	d.groups = d.groups[:0]
 	d.next = d.next[:0]
 	d.of = d.of[:0]
 }
+
+const (
+	chainLimit        = 8
+	indexedHead int32 = -2
+)
 
 // add records the group of the next instance, of mesh m.
 func (d *drawGroups) add(m *mesh, g groupKey) {
@@ -1029,7 +1154,7 @@ func (d *drawGroups) add(m *mesh, g groupKey) {
 		return
 	}
 	if m.drawEpoch != d.epoch {
-		m.drawEpoch, m.drawHead = d.epoch, -1
+		m.drawEpoch, m.drawHead, m.drawCount = d.epoch, -1, 0
 	}
 	for id := m.drawHead; id >= 0; id = d.next[id] {
 		if d.groups[id] == g {
@@ -1037,10 +1162,29 @@ func (d *drawGroups) add(m *mesh, g groupKey) {
 			return
 		}
 	}
+	if m.drawHead == indexedHead {
+		if id, ok := d.lookup[g]; ok {
+			d.of = append(d.of, id)
+			return
+		}
+	} else if m.drawCount == chainLimit {
+		if d.lookup == nil {
+			d.lookup = make(map[groupKey]int32, 2*chainLimit)
+		}
+		for id := m.drawHead; id >= 0; id = d.next[id] {
+			d.lookup[d.groups[id]] = id
+		}
+		m.drawHead = indexedHead
+	}
 	id := int32(len(d.groups))
 	d.groups = append(d.groups, g)
 	d.next = append(d.next, m.drawHead)
-	m.drawHead = id
+	if m.drawHead == indexedHead {
+		d.lookup[g] = id
+	} else {
+		m.drawHead = id
+		m.drawCount++
+	}
 	d.of = append(d.of, id)
 }
 
@@ -1049,6 +1193,9 @@ func (d *drawGroups) add(m *mesh, g groupKey) {
 // on the groups' sorted ranks.
 func (d *drawGroups) sort(order []int32) {
 	ng := len(d.groups)
+	if ng < 2 {
+		return
+	}
 	d.keys = slices.Grow(d.keys[:0], ng)
 	for g, k := range d.groups {
 		k.tail |= uint64(g)
@@ -1163,6 +1310,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 	}
 	r.stats.InternalWidth, r.stats.InternalHeight = t.w, t.h
 	r.stats.OutputWidth, r.stats.OutputHeight = t.nativeW, t.nativeH
+	if err := r.prepareVolume(t, &p.Environment); err != nil {
+		return err
+	}
 	r.fillViewFrame(p, v, t)
 	if err := r.dev.WriteBuffer(t.uniform, 0, r.frameData[:]); err != nil {
 		return err
@@ -1291,6 +1441,7 @@ func (r *Renderer) Close() error {
 		return nil
 	}
 	r.closed = true
+	r.index.close()
 	var errs []error
 	if r.last != 0 {
 		errs = append(errs, r.dev.Wait(r.last))

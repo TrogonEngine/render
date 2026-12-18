@@ -30,6 +30,7 @@ import (
 
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/internal/gpulimits"
 	"github.com/trogonengine/render/internal/gpupolicy"
 )
 
@@ -243,8 +244,8 @@ func open(cfg Config) (*Device, error) {
 		return nil, err
 	}
 
-	limits, clamped := requestedLimits(cfg.Backend, gpupolicy.FromLimits(ad.Limits()))
-	if err := gpupolicy.CheckBaseline(info.Name, limits); err != nil {
+	limits, clamped := requestedLimits(cfg.Backend, gpulimits.FromLimits(ad.Limits()))
+	if err := gpulimits.CheckBaseline(info.Name, limits); err != nil {
 		ad.Release()
 		inst.Release()
 		return nil, err
@@ -265,8 +266,8 @@ func open(cfg Config) (*Device, error) {
 		inst.Release()
 		return nil, fmt.Errorf("wgpu: %s: request device: %w", cfg.Backend, err)
 	}
-	granted := gpupolicy.FromLimits(dev.Limits())
-	if err := gpupolicy.CheckBaseline(info.Name, granted); err != nil {
+	granted := gpulimits.FromLimits(dev.Limits())
+	if err := gpulimits.CheckBaseline(info.Name, granted); err != nil {
 		dev.Release()
 		ad.Release()
 		inst.Release()
@@ -372,8 +373,8 @@ func Adopt(s gfx.Surface) (*Device, error) {
 	info := ad.Info()
 	d := &Device{ad: ad, dev: dev, queue: dev.Queue(), adopted: true, surface: s, surfFmt: format}
 	d.caps = adapterCaps(backendName(info.Backend), info)
-	d.caps.Limits, d.caps.Features = gpupolicy.FromLimits(dev.Limits()), fromFeatures(dev.Features())
-	if err := gpupolicy.CheckBaseline(d.caps.Adapter, d.caps.Limits); err != nil {
+	d.caps.Limits, d.caps.Features = gpulimits.FromLimits(dev.Limits()), fromFeatures(dev.Features())
+	if err := gpulimits.CheckBaseline(d.caps.Adapter, d.caps.Limits); err != nil {
 		return nil, err
 	}
 	d.crossSPIRV = crossSPIRVEnabled(d.caps.Backend)

@@ -1,4 +1,6 @@
 // Metallic-roughness BRDF, shadows and lights for the opaque pass.
+#include "cloud_shadow.wgsl"
+
 const PI: f32 = 3.14159265;
 
 fn d_ggx(nh: f32, a: f32) -> f32 {
@@ -102,7 +104,7 @@ fn shadow_filter(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: vec2<
 // Reverse-Z shadow maps: the caster nearest the light has the greatest
 // depth, so a receiver is lit when its depth, pushed towards the light by
 // the bias, is at least the stored one.
-fn sun_shadow(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -> f32 {
+fn sun_cascade_visibility(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -> f32 {
     if (frame.sun_dir.w < 0.5) {
         return 1.0;
     }
@@ -134,7 +136,20 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -
         let metres = (b.x - depth) * frame.cascade_depth[c];
         radius = clamp(frame.soft.x * metres / texel, 1.0, MAX_FILTER_TEXELS);
     }
-    return shadow_filter(uv, c, depth, radius, spin);
+    let shade = shadow_filter(uv, c, depth, radius, spin);
+    if (c + 1u < frame.counts.y) {
+        return shade;
+    }
+    // Match the canopy fade over the last 13% of the outer cascade.
+    // Cloud cover is evaluated separately, including beyond the last map.
+    var near = 0.0;
+    if (c > 0u) { near = frame.cascade_splits[c - 1u]; }
+    let far = frame.cascade_splits[c];
+    return mix(shade, 1.0, smoothstep(mix(near, far, 0.87), far, view_dist));
+}
+
+fn sun_shadow(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -> f32 {
+    return sun_cascade_visibility(world,n,view_dist,spin)*cloud_visibility(world);
 }
 
 // The shadow of a point or spot light from shadow slot i.
@@ -232,22 +247,7 @@ fn box_project(world: vec3<f32>, dir: vec3<f32>, p: Probe) -> vec3<f32> {
     let t = min(min(far.x, far.y), far.z);
     return world + dir * t - p.center_intensity.xyz;
 }
-
-// Four bilinear taps over a 4x4 block: blurs the SSAO noise. Red is the
-// ambient occlusion, green the sun's contact shadow.
-fn screen_shadows(pos: vec2<f32>) -> vec2<f32> {
-    if (frame.env.w < 0.5) {
-        return vec2<f32>(1.0);
-    }
-    // The AO map is a view target: target_uv keeps the taps inside the
-    // part the view drew.
-    var s = vec2<f32>(0.0);
-    s = s + textureSampleLevel(ao_map, clamp_sampler, target_uv(pos + vec2<f32>(-1.0, -1.0)), 0.0).rg;
-    s = s + textureSampleLevel(ao_map, clamp_sampler, target_uv(pos + vec2<f32>(1.0, -1.0)), 0.0).rg;
-    s = s + textureSampleLevel(ao_map, clamp_sampler, target_uv(pos + vec2<f32>(-1.0, 1.0)), 0.0).rg;
-    s = s + textureSampleLevel(ao_map, clamp_sampler, target_uv(pos + vec2<f32>(1.0, 1.0)), 0.0).rg;
-    return s * 0.25;
-}
+#include "screen_shadows.wgsl"
 
 // E(n)/pi from the irradiance volume at p: its probes' coefficients
 // interpolated trilinearly (clamped to the box), evaluated at n.

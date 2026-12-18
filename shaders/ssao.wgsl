@@ -9,7 +9,7 @@
 #include "ao_pass.wgsl"
 #include "fullscreen.wgsl"
 
-const AO_RADIUS: f32 = 0.6;
+
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -73,6 +73,8 @@ fn contact_shadow(px: vec2<i32>, p: vec3<f32>) -> f32 {
     let jitter = f32((px.x & 3) * 4 + (px.y & 3)) / 16.0;
     // Thin bias in proportion to the distance, against self-shadowing.
     let bias = 0.002 * -p.z + 0.01;
+    // Once the bias reaches the thickness no sample can pass both tests.
+    if (bias >= CONTACT_THICKNESS) { return 1.0; }
     for (var i = 0; i < CONTACT_STEPS; i = i + 1) {
         let s = p + l * (step * (f32(i) + jitter + 0.5));
         let uv = image_uv(s);
@@ -94,24 +96,25 @@ fn contact_shadow(px: vec2<i32>, p: vec3<f32>) -> f32 {
 }
 
 fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
-    // The normal from the neighbour on each axis whose depth is closer, so
-    // silhouettes do not bend it. At the image's edges the outer neighbour
-    // is the pixel itself (view_pos clamps), so the inner one is used: a
-    // zero difference would make the normal NaN, and backends write NaN
-    // to the AO target differently.
+    // Prefer the closer depth at a silhouette. A clamped neighbour can
+    // reconstruct a slightly different position even at the same pixel.
+    // Test pixel coordinates before choosing the normal at the boundary.
+    if (frame.viewport.x < 2.0 || frame.viewport.y < 2.0) { return 1.0; }
     let r = view_pos(px + vec2<i32>(1, 0)) - p;
     let l = p - view_pos(px - vec2<i32>(1, 0));
     let d = view_pos(px + vec2<i32>(0, 1)) - p;
     let u = p - view_pos(px - vec2<i32>(0, 1));
     var dx = r;
-    if (dot(r, r) <= 0.0 || (dot(l, l) > 0.0 && abs(l.z) < abs(r.z))) {
+    if (px.x + 1 >= i32(frame.viewport.x) || (px.x > 0 && abs(l.z) < abs(r.z))) {
         dx = l;
     }
     var dy = d;
-    if (dot(d, d) <= 0.0 || (dot(u, u) > 0.0 && abs(u.z) < abs(d.z))) {
+    if (px.y + 1 >= i32(frame.viewport.y) || (px.y > 0 && abs(u.z) < abs(d.z))) {
         dy = u;
     }
-    var n = normalize(cross(dy, dx));
+    let normal = cross(dy, dx);
+    if (dot(normal,normal) <= 0.0) { return 1.0; }
+    var n = normalize(normal);
     if (dot(n, -p) < 0.0) {
         n = -n;
     }
@@ -134,17 +137,19 @@ fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
     var occluded = 0.0;
     for (var i = 0; i < 12; i = i + 1) {
         let k = kernel[i];
-        let s = p + (t * k.x + b * k.y + n * k.z) * AO_RADIUS;
+        let s = p + (t * k.x + b * k.y + n * k.z) * frame.ao_settings.x;
         let uv = image_uv(s);
-        if (uv.z <= 0.0) {
+        if (uv.z <= 0.0) { continue; }
+        let outside = any(uv.xy < vec2<f32>(0.0)) || any(uv.xy >= vec2<f32>(1.0));
+        if (frame.ao_settings.w < 0.5 && outside) {
             continue;
         }
         let z = view_z(vec2<i32>(uv.xy * frame.viewport.xy));
-        let range = clamp(AO_RADIUS / max(abs(p.z - z), 1e-4), 0.0, 1.0);
-        if (z >= s.z + 0.03) {
+        let range = clamp(frame.ao_settings.x / max(abs(p.z - z), 1e-4), 0.0, 1.0);
+        if (z >= s.z + frame.ao_settings.z) {
             occluded = occluded + range;
         }
     }
     let ao = 1.0 - occluded / 12.0;
-    return ao * ao;
+    return clamp(1.0 - (1.0 - ao * ao) * frame.ao_settings.y, 0.0, 1.0);
 }

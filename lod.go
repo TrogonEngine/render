@@ -100,7 +100,8 @@ func boundingSphere(m *gfx.MeshData) (mgl32.Vec3, float32) {
 
 // maxScale is the largest axis scale of a transform.
 func maxScale(t mgl32.Mat4) float32 {
-	return max(t.Col(0).Vec3().Len(), t.Col(1).Vec3().Len(), t.Col(2).Vec3().Len())
+	squared := max(t.Col(0).Vec3().LenSqr(), t.Col(1).Vec3().LenSqr(), t.Col(2).Vec3().LenSqr())
+	return float32(math.Sqrt(float64(squared)))
 }
 
 // lodView is what level selection needs of one view.
@@ -140,12 +141,10 @@ func (l *lodViews) reset(p *gfx.FramePacket, drawn []viewTargets) {
 // nearest-needing view, stays under lodPixels. Without views it is 0.
 // Morph targets let the mesh grow past its radius, and a level stray further
 // from it by their spread. Joints stretch both by the scale they have.
-func (l *lodViews) level(m *mesh, t mgl32.Mat4, shape morphed, stretch float32) uint8 {
+func (l *lodViews) level(m *mesh, c mgl32.Vec3, s float32, shape morphed, stretch float32) uint8 {
 	if len(l.views) == 0 || len(m.levels) < 2 {
 		return 0
 	}
-	s := maxScale(t)
-	c := t.Mul4x1(m.center.Vec4(1)).Vec3()
 	pick := uint8(len(m.levels) - 1)
 	for _, lv := range l.views {
 		d := max(c.Sub(lv.eye).Len()-(m.radius+shape.grow)*s, 0.01)
@@ -416,6 +415,11 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		cm, ok := c.meshes[b.mesh]
 		if !ok || int(b.lod) >= len(cm.levels) || len(cm.levels[b.lod].meshlets) == 0 || b.morphed {
 			continue // without meshlets, or they do not bound its shape
+		}
+		// Baked meshlet bounds do not contain wind-deformed vertices.
+		// A one-sided normal cone also cannot reject a double-sided leaf.
+		if mat, ok := r.material(b.material); ok && (mat.margin > 0 || mat.lit.Cull == gfx.CullNone) {
+			continue
 		}
 		l := &cm.levels[b.lod]
 		if !c.multiDraw && b.count > maxSingleCulled {
