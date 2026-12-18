@@ -34,17 +34,21 @@ fn fog_mean_density(y0: f32, y1: f32) -> f32 {
 
 // Integrate the height-dependent medium in front of clouds and distant air.
 // Alpha is the fraction of scene radiance transmitted to the viewer.
-fn atmosphere(uv: vec2<f32>, depth: f32) -> vec4<f32> {
+fn fog_jitter(uv: vec2<f32>) -> f32 {
+    let px=floor(uv*frame.viewport.xy);
+    return fract(52.982*fract(dot(px,vec2<f32>(0.06711,0.00584))));
+}
+
+fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
     let clear_air = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if (frame.air_color.w <= 0.0 && frame.cloud_layer.z <= 0.0 && frame.daylight.x <= 0.0) { return clear_air; }
-    let px = min(vec2<i32>(uv * frame.viewport.xy), vec2<i32>(frame.viewport.xy) - vec2<i32>(1));
+
     let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(1e-7, depth), 1.0);
     let v = frame.inv_proj * ndc;
     let ray = normalize(v.xyz);
     // Rotate the ray into world space without subtracting large camera positions.
     let dir = (vec4<f32>(ray, 0.0) * frame.view).xyz;
     let scene = length(v.xyz) / max(abs(v.w), 1e-8);
-    let jitter = fract(52.982 * fract(dot(vec2<f32>(px), vec2<f32>(0.06711, 0.00584))));
     let mu = clamp(dot(dir, -frame.sun_dir.xyz), -1.0, 1.0);
     var far_air = cloud_bank(dir,scene,jitter);
     // A depth of zero is sky, which already supplies the horizon radiance.

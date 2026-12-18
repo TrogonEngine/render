@@ -43,7 +43,7 @@ fn resolve_layer(uv: vec2<f32>, depth: f32) -> vec4<f32> {
         let air = cached_air(uv,depth);
         if air.w >= 0.0 { return air; }
     }
-    return atmosphere(uv,depth);
+    return atmosphere(uv,depth,fog_jitter(uv));
 }
 
 #ifdef AIR_SAMPLES

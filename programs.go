@@ -19,6 +19,8 @@ const (
 	ssaoShader      = "god3.ssao"
 	skyShader       = "god3.sky"
 	volumeShader    = "god3.atmosphere"
+	temporalShader  = "trogon.temporal"
+	airFilterShader = "trogon.air_filter"
 	spatialShader   = "trogon.spatial"
 	tonemapShader   = "god3.tonemap"
 	tonemapMSShader = "trogon.tonemap_ms"
@@ -85,6 +87,7 @@ func meshVertexLayout() []gfx.VertexBufferLayout {
 // layouts are the renderer's bind-group layouts, made from the generated
 // descriptions.
 type layouts struct {
+	airFilterPass, temporalPass                                                gfx.BindGroupLayoutID
 	airSamples                                                                 gfx.BindGroupLayoutID
 	skin                                                                       gfx.BindGroupLayoutID
 	morph, skinMorph                                                           gfx.BindGroupLayoutID // created with the first mesh that has targets
@@ -103,7 +106,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.envPass, layoutEnvPass()}, {&l.bloomPass, layoutBloomPass()},
 		{&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
-		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()},
+		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()},
 	} {
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
@@ -114,7 +117,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.lensPass} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -145,6 +148,7 @@ func builtinPrograms() []builtinProgram {
 	rtGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.rtResolvePass} }
 	return []builtinProgram{
 		{LitShader, "lit.wgsl", "vs_main", "fs_main", meshGroups, true, litFeatures()},
+		{motionShader, "motion.wgsl", "vs_main", "fs_main", meshGroups, true, nil},
 		{pickShader, "pick.wgsl", "vs_main", "fs_main", meshGroups, true, nil},
 		{pickMaskShader, "pick.wgsl", "vs_main", "fs_mask", meshGroups, true, nil},
 		{depthShader, "depth.wgsl", "vs_main", "", meshGroups, true, nil},
@@ -157,18 +161,30 @@ func builtinPrograms() []builtinProgram {
 		{skyShader, "sky.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.litPass}
 		}, false, nil},
+		{airFilterShader, "air_filter.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.airFilterPass}
+		}, false, nil},
 		{volumeShader, "volume.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
 		}, false, nil},
 		{tonemapShader, "post.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
-		}, false, []string{"SRGB_OUT", "FXAA", "EDGE_INPUT", "SUPERSAMPLE", "LENS"}},
+		}, false, []string{"SRGB_OUT", "FXAA", "EDGE_INPUT", "SUPERSAMPLE", "LENS", "FSR_INPUT"}},
 		{tonemapMSShader, "post.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass, l.airSamples}
 		}, false, []string{"SRGB_OUT", "AIR_SAMPLES", "EDGE_INPUT", "SUPERSAMPLE", "LENS"}},
+		{interpolateShader, "interpolate.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.temporalPass}
+		}, false, nil},
+		{temporalShader, "temporal.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.temporalPass}
+		}, false, nil},
+		{easuShader, "easu.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
+		}, false, nil},
 		{spatialShader, "spatial.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
-		}, false, []string{"SRGB_OUT"}},
+		}, false, []string{"SRGB_OUT", "TEMPORAL", "RCAS", "SPATIAL_AA"}},
 		{bloomDownShader, "bloom.wgsl", "vs_main", "fs_down", bloomGroups, false, []string{"FIRST"}},
 		{bloomUpShader, "bloom.wgsl", "vs_main", "fs_up", bloomGroups, false, nil},
 		{rtResolveAO, "rt_resolve.wgsl", "vs_main", "fs_ao", rtGroups, false, nil},
@@ -257,7 +273,17 @@ func skyCaptureKey() gfx.PipelineKey { return skyKey() }
 func (r *Renderer) tonemapKey(out gfx.TextureFormat) gfx.PipelineKey {
 	k := tonemapKey(out, r.aa == AAFXAA)
 	if r.spatial() {
-		return fullscreenKey(spatialShader, k.Features, out)
+		f := k.Features & 1
+		if r.temporal() {
+			f |= 2 // TEMPORAL
+		}
+		if r.fsr() {
+			f |= 4 // RCAS
+			if r.aa == AASpatial || r.aa == AAQuality || r.temporal() {
+				f |= 8
+			}
+		}
+		return fullscreenKey(spatialShader, f, out)
 	}
 	return r.scenePostKey(k.Features, out)
 }

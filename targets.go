@@ -83,6 +83,7 @@ func (r *Renderer) bucketFor(t *viewTargets, w, h uint32) (bw, bh uint32, reallo
 // viewTargets are the GPU objects of one view slot. A surface slot borrows
 // its output from the window for one frame.
 type viewTargets struct {
+	taa                temporalTargets
 	edges              edgeTargets
 	volume             volumeTargets
 	history            lensHistory
@@ -204,7 +205,7 @@ func (r *Renderer) viewTargets(i int, w, h uint32) (*viewTargets, error) {
 	if realloc {
 		r.freeTargets(t, true)
 		label := fmt.Sprintf("view%d", i)
-		usage := gfx.TextureRenderTarget | gfx.TextureCopySrc
+		usage := gfx.TextureRenderTarget | gfx.TextureCopySrc | gfx.TextureSampled // passes after tone mapping may read it
 		if t.out, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".color", Width: bw, Height: bh,
 			Format: r.cfg.ColorFormat, Usage: usage, Tag: gfx.MemRenderTarget}); err != nil {
 			return nil, err
@@ -488,6 +489,9 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		return err
 	}
 	pb := r.postBindings(t, r.shared.white)
+	if r.shared.airNoise != 0 {
+		pb.AirBuffer = r.shared.airNoise
+	}
 	if t.postGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".post", Layout: r.lay.postPass,
 		Entries: pb.entries()}); err != nil {
 		return err
@@ -545,6 +549,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	if t.out != 0 && !t.surface {
 		r.Defer(t.out.Resource())
 	}
+	t.taa.release(r)
 	t.edges.release(r)
 	t.volume.release(r)
 	r.Defer(t.airSamples.Resource())

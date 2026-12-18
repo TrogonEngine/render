@@ -18,6 +18,10 @@ const (
 	AASpatial AntiAliasing = "spatial"
 	// AAQuality adds four-sample geometry coverage where supported.
 	AAQuality AntiAliasing = "quality"
+	// AATemporal accumulates subpixel samples across frames before HUD composition.
+	AATemporal AntiAliasing = "taa"
+	// AATemporal4x combines temporal accumulation with four-sample geometry.
+	AATemporal4x AntiAliasing = "taa4x"
 )
 
 func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAliasing, error) {
@@ -35,12 +39,17 @@ func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAlias
 			return AAFXAA, nil
 		}
 		return AAMSAA4x, nil
+	case AATemporal4x:
+		if backend == gfx.BackendSoftware {
+			return AATemporal, nil
+		}
+		return mode, nil
 	case AAQuality:
 		if backend == gfx.BackendSoftware {
 			return AASpatial, nil
 		}
 		return mode, nil
-	case AAOff, AAFXAA, AASpatial:
+	case AAOff, AAFXAA, AASpatial, AATemporal:
 		return mode, nil
 	case AAMSAA4x:
 		if backend == gfx.BackendSoftware {
@@ -48,7 +57,7 @@ func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAlias
 		}
 		return mode, nil
 	default:
-		return "", fmt.Errorf("render: invalid anti-aliasing %q (auto, off, fxaa, msaa4x, spatial, quality)", mode)
+		return "", fmt.Errorf("render: invalid anti-aliasing %q (auto, off, fxaa, msaa4x, spatial, quality, taa, taa4x)", mode)
 	}
 }
 
@@ -105,9 +114,23 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 	wasLow := r.low()
 	wasMS := r.msaa()
 	wasSpatial := r.spatial()
+	wasTemporal := r.temporal()
 	wasPost := r.tonemapKey(r.cfg.ColorFormat)
 	wasInput := r.edgeInputKey()
 	r.aa, r.stats.Preset = aa, name
+	if r.temporal() && !wasTemporal {
+		r.cache.Request(temporalKey(), motionKey())
+	}
+	if wasTemporal != r.temporal() {
+		r.motion.release(r)
+		for i := range r.views {
+			t := &r.views[i]
+			t.taa.release(r)
+			if h := t.volume.filter; h != nil {
+				h.last = airHistory{}
+			}
+		}
+	}
 	if wasPost != r.tonemapKey(r.cfg.ColorFormat) || (r.spatial() && wasInput != r.edgeInputKey()) {
 		if r.spatial() {
 			r.cache.Request(r.edgeInputKey())
@@ -177,11 +200,13 @@ func (r *Renderer) bloomLevels(w, h uint32, dst *[maxBloomLevels][2]uint32) int 
 }
 
 func (r *Renderer) msaa() bool {
-	return r.aa == AAMSAA4x || r.aa == AAQuality
+	return r.aa == AAMSAA4x || r.aa == AAQuality || r.aa == AATemporal4x
 }
 
+func (r *Renderer) temporal() bool { return r.aa == AATemporal || r.aa == AATemporal4x }
+
 func (r *Renderer) spatial() bool {
-	return r.aa == AASpatial || r.aa == AAQuality
+	return r.aa == AASpatial || r.aa == AAQuality || r.temporal() || r.fsr()
 }
 
 // PrewarmSettings makes the renderer build the pipelines every value of

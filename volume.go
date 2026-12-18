@@ -5,6 +5,7 @@ import "github.com/trogonengine/core/contracts/gfx"
 // Allocate on first use, and keep each view's target until its size
 // bucket is retired. Live weather changes require no texture churn.
 type volumeTargets struct {
+	filter    *airFilter
 	air       gfx.TextureID
 	post, hud gfx.BindGroupID
 	pipe      gfx.PipelineID
@@ -13,6 +14,9 @@ type volumeTargets struct {
 func volumeKey() gfx.PipelineKey { return fullscreenKey(volumeShader, 0, hdrFormat) }
 
 func (v *volumeTargets) release(r *Renderer) {
+	if v.filter != nil {
+		v.filter.release(r)
+	}
 	r.Defer(v.hud.Resource())
 	r.Defer(v.post.Resource())
 	r.Defer(v.air.Resource())
@@ -39,13 +43,29 @@ func (r *Renderer) prepareVolume(t *viewTargets, env *gfx.Environment) error {
 		}
 		v.air = id
 	}
+	if r.cfg.TemporalAtmosphere {
+		if v.filter == nil {
+			v.filter = new(airFilter)
+		}
+		if err := v.filter.prepare(r, t); err != nil {
+			return err
+		}
+	}
 	group, prompt := &v.post, r.shared.white
 	if t.surface && r.hud.scale > 0 {
 		group, prompt = &v.hud, r.hud.texture
 	}
+	air := v.air
+	if h := v.filter; h != nil && h.pipe != 0 {
+		dst := &h.frames[h.write]
+		air, group = dst.color, &dst.post
+		if t.surface && r.hud.scale > 0 {
+			group = &dst.hud
+		}
+	}
 	if *group == 0 {
 		b := r.postBindings(t, prompt)
-		b.AirBuffer = v.air
+		b.AirBuffer = air
 		id, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "atmosphere.resolve", Layout: r.lay.postPass, Entries: b.entries()})
 		if err != nil {
 			return err

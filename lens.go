@@ -274,7 +274,22 @@ func (r *Renderer) lensPost(t *viewTargets) (pipe gfx.PipelineID, group gfx.Bind
 		r.Defer(l.post.Resource())
 		l.post = 0
 	}
-	if l.post == 0 {
+	binding := &l.post
+	if h := t.volume.filter; t.volume.pipe != 0 && h != nil && h.pipe != 0 {
+		// The temporal air buffer alternates each submission. Cache both
+		// lens bindings so the ping-pong does not allocate every frame.
+		dst := &h.frames[h.write]
+		if l.exposure != dst.exposure {
+			r.Defer(dst.lens.Resource())
+			r.Defer(dst.lensHUD.Resource())
+			dst.lens, dst.lensHUD, dst.exposure = 0, 0, l.exposure
+		}
+		air, binding = dst.color, &dst.lens
+		if hud {
+			binding = &dst.lensHUD
+		}
+	}
+	if *binding == 0 {
 		b := r.postBindings(t, r.shared.white)
 		b.AirBuffer = air
 		if hud {
@@ -283,11 +298,13 @@ func (r *Renderer) lensPost(t *viewTargets) (pipe gfx.PipelineID, group gfx.Bind
 		if l.exposure != 0 {
 			b.AutoExposure = l.exposure
 		}
-		if l.post, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "lens.post", Layout: r.lay.postPass, Entries: b.entries()}); err != nil {
+		if *binding, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "lens.post", Layout: r.lay.postPass, Entries: b.entries()}); err != nil {
 			return 0, 0, false, err
 		}
-		l.postAir = air
-		l.postHUD = hud
+		if binding == &l.post {
+			l.postAir = air
+			l.postHUD = hud
+		}
 	}
-	return pipe, l.post, true, nil
+	return pipe, *binding, true, nil
 }
