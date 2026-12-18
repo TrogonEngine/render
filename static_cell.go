@@ -179,7 +179,7 @@ func (r *Renderer) AppendCells(p *gfx.FramePacket, cells []CellPlacement) (CellS
 	// Derive camera positions and planes once for the entire loaded window.
 	r.lod.reset(p, r.views)
 	eyes := r.lod.views
-	all := len(p.Probes) > 0 || p.Environment.RayTracing || r.stats.Preset == "High"
+	all := len(p.Probes) > 0 || !r.cfg.DisableRayTracing && (p.Environment.RayTracing || r.stats.Preset == "High")
 	shadows := r.hasShadowLights(p)
 	cam := r.packetCamera(p, shadows)
 	start := len(p.Instances)

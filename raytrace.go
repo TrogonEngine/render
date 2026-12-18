@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -339,6 +340,22 @@ func (q *bvhQueue) add(id gfx.MeshID, m *gfx.MeshData, log *slog.Logger) {
 		return
 	}
 	q.queue = append(q.queue, bvhJob{id, m})
+	// Browser goroutines share the frame thread. Until a scene actually
+	// traces rays, retain the mesh snapshot but leave the builder asleep.
+	if runtime.GOOS != "js" || q.tasks != nil {
+		q.wakeLocked(log)
+	}
+}
+
+func (q *bvhQueue) activate(log *slog.Logger) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.closed && q.tasks == nil && len(q.queue) > 0 {
+		q.wakeLocked(log)
+	}
+}
+
+func (q *bvhQueue) wakeLocked(log *slog.Logger) {
 	if q.tasks == nil {
 		q.wake = make(chan struct{}, 1)
 		q.tasks = core.NewTaskGroup(context.Background(), "render.bvh", func(e *core.TaskError) {
@@ -403,6 +420,7 @@ func (q *bvhQueue) worker(ctx context.Context) error {
 			}
 		}
 		j := q.queue[0]
+		q.queue[0] = bvhJob{}
 		q.queue = q.queue[1:]
 		q.building = j.id
 		q.mu.Unlock()
@@ -471,6 +489,9 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 	s.on = r.builtins && !r.cfg.DisableRayTracing && enabled && !r.opts.noShadows && !r.opts.noAO && !s.failed
 	if !s.on {
 		return nil
+	}
+	if runtime.GOOS == "js" {
+		s.bvh.activate(r.log)
 	}
 	pending := s.bvh.pending() > 0
 	if pending {
