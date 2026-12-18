@@ -122,10 +122,14 @@ type gpuFrame struct {
 	Slots         [12]mgl32.Mat4
 	SlotParams    [12]mgl32.Vec4
 	Probes        [8]gpuProbe
+	Balance       mgl32.Vec4
+	DarkGrade     mgl32.Vec4
+	MidGrade      mgl32.Vec4
+	BrightGrade   mgl32.Vec4
 }
 
 // gpuFrameSize is the size of Frame in bytes.
-const gpuFrameSize = 2336
+const gpuFrameSize = 2400
 
 // Encode writes s into b at the WGSL offsets. b has at least gpuFrameSize bytes; padding is left as it is.
 func (s *gpuFrame) Encode(b []byte) {
@@ -253,9 +257,21 @@ func (s *gpuFrame) Encode(b []byte) {
 	for i1 := range 8 {
 		s.Probes[i1].Encode(b[1952+i1*48:])
 	}
+	for i := range 4 {
+		putF32(b[2336+i*4:], (s.Balance[i]))
+	}
+	for i := range 4 {
+		putF32(b[2352+i*4:], (s.DarkGrade[i]))
+	}
+	for i := range 4 {
+		putF32(b[2368+i*4:], (s.MidGrade[i]))
+	}
+	for i := range 4 {
+		putF32(b[2384+i*4:], (s.BrightGrade[i]))
+	}
 }
 
-// gpuMaterial is WGSL struct Material (types.wgsl:63).
+// gpuMaterial is WGSL struct Material (types.wgsl:67).
 type gpuMaterial struct {
 	BaseColor mgl32.Vec4
 	Emissive  mgl32.Vec4
@@ -283,7 +299,7 @@ func (s *gpuMaterial) Encode(b []byte) {
 	}
 }
 
-// gpuBvhNode is WGSL struct BvhNode (types.wgsl:73).
+// gpuBvhNode is WGSL struct BvhNode (types.wgsl:77).
 type gpuBvhNode struct {
 	Bmin        mgl32.Vec3
 	LeftOrFirst uint32
@@ -307,7 +323,7 @@ func (s *gpuBvhNode) Encode(b []byte) {
 	putU32(b[28:], s.Count)
 }
 
-// gpuRtInstance is WGSL struct RtInstance (types.wgsl:82).
+// gpuRtInstance is WGSL struct RtInstance (types.wgsl:86).
 type gpuRtInstance struct {
 	Inv0    mgl32.Vec4
 	Inv1    mgl32.Vec4
@@ -339,7 +355,7 @@ func (s *gpuRtInstance) Encode(b []byte) {
 	}
 }
 
-// gpuCullMeshlet is WGSL struct CullMeshlet (types.wgsl:91).
+// gpuCullMeshlet is WGSL struct CullMeshlet (types.wgsl:95).
 type gpuCullMeshlet struct {
 	Sphere mgl32.Vec4
 	Cone   mgl32.Vec4
@@ -367,7 +383,7 @@ func (s *gpuCullMeshlet) Encode(b []byte) {
 	}
 }
 
-// gpuCullJob is WGSL struct CullJob (types.wgsl:100).
+// gpuCullJob is WGSL struct CullJob (types.wgsl:104).
 type gpuCullJob struct {
 	Transform mgl32.Mat4
 	Meshlets  [4]uint32
@@ -397,7 +413,7 @@ func (s *gpuCullJob) Encode(b []byte) {
 	}
 }
 
-// gpuHzbInfo is WGSL struct HzbInfo (types.wgsl:110).
+// gpuHzbInfo is WGSL struct HzbInfo (types.wgsl:114).
 type gpuHzbInfo struct {
 	Levels [16][4]uint32
 	Params [4]uint32
@@ -423,7 +439,7 @@ func (s *gpuHzbInfo) Encode(b []byte) {
 	}
 }
 
-// gpuHzbStep is WGSL struct HzbStep (types.wgsl:117).
+// gpuHzbStep is WGSL struct HzbStep (types.wgsl:121).
 type gpuHzbStep struct {
 	Src [4]uint32
 	Dst [4]uint32
@@ -443,7 +459,7 @@ func (s *gpuHzbStep) Encode(b []byte) {
 	}
 }
 
-// gpuBloomPass is WGSL struct BloomPass (types.wgsl:126).
+// gpuBloomPass is WGSL struct BloomPass (types.wgsl:130).
 type gpuBloomPass struct {
 	Texel  mgl32.Vec4
 	Bounds mgl32.Vec4
@@ -463,7 +479,7 @@ func (s *gpuBloomPass) Encode(b []byte) {
 	}
 }
 
-// gpuShadowPass is WGSL struct ShadowPass (types.wgsl:132).
+// gpuShadowPass is WGSL struct ShadowPass (types.wgsl:136).
 type gpuShadowPass struct {
 	ViewProj mgl32.Mat4
 }
@@ -481,7 +497,7 @@ func (s *gpuShadowPass) Encode(b []byte) {
 	}
 }
 
-// gpuEnvPass is WGSL struct EnvPass (types.wgsl:137).
+// gpuEnvPass is WGSL struct EnvPass (types.wgsl:141).
 type gpuEnvPass struct {
 	SkyZenith  mgl32.Vec4
 	SkyHorizon mgl32.Vec4
@@ -515,7 +531,7 @@ func (s *gpuEnvPass) Encode(b []byte) {
 	}
 }
 
-// gpuBlitPass is WGSL struct BlitPass (types.wgsl:146).
+// gpuBlitPass is WGSL struct BlitPass (types.wgsl:150).
 type gpuBlitPass struct {
 	Origin mgl32.Vec4
 }
@@ -551,7 +567,7 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "box_min_layer", Offset: 16, Size: 16},
 			{Name: "box_max", Offset: 32, Size: 16},
 		}},
-		{Name: "Frame", Size: 2336, Align: 16, Fields: []wgsl.FieldLayout{
+		{Name: "Frame", Size: 2400, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "view_proj", Offset: 0, Size: 64},
 			{Name: "view", Offset: 64, Size: 64},
 			{Name: "proj", Offset: 128, Size: 64},
@@ -587,6 +603,10 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "slots", Offset: 992, Size: 768},
 			{Name: "slot_params", Offset: 1760, Size: 192},
 			{Name: "probes", Offset: 1952, Size: 384},
+			{Name: "balance", Offset: 2336, Size: 16},
+			{Name: "dark_grade", Offset: 2352, Size: 16},
+			{Name: "mid_grade", Offset: 2368, Size: 16},
+			{Name: "bright_grade", Offset: 2384, Size: 16},
 		}},
 		{Name: "Material", Size: 64, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "base_color", Offset: 0, Size: 16},
@@ -813,7 +833,7 @@ const groupFrame = 0
 // layoutFrame is the layout of the bindings declared in frame.wgsl.
 func layoutFrame() gfx.BindGroupLayoutDesc {
 	return gfx.BindGroupLayoutDesc{Label: "frame", Entries: []gfx.BindingLayout{
-		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 2336},
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 2400},
 	}}
 }
 
@@ -825,7 +845,7 @@ type frameBindings struct {
 // entries returns the bind-group entries, in binding order.
 func (r *frameBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
-		{Binding: 0, Buffer: r.Frame, Size: 2336},
+		{Binding: 0, Buffer: r.Frame, Size: 2400},
 	}
 }
 

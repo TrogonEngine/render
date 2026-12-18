@@ -113,6 +113,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	r.fillIrradiance(p, f)
 	r.fillFog(p)
 	r.fillLens(p, v, t)
+	r.fillPostProcess()
 	t.bloomOn = !p.Environment.NoBloom && !r.opts.noBloom && t.bloomN > 0
 	if t.bloomOn {
 		s := p.Environment.Bloom

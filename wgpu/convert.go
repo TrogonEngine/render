@@ -32,43 +32,6 @@ func fromFeatures(f gputypes.Features) gfx.Features {
 	return out
 }
 
-func fromLimits(l gputypes.Limits) gfx.Limits {
-	return gfx.Limits{
-		MaxTextureDimension1D:                     uint64(l.MaxTextureDimension1D),
-		MaxTextureDimension2D:                     uint64(l.MaxTextureDimension2D),
-		MaxTextureDimension3D:                     uint64(l.MaxTextureDimension3D),
-		MaxTextureArrayLayers:                     uint64(l.MaxTextureArrayLayers),
-		MaxBindGroups:                             uint64(l.MaxBindGroups),
-		MaxBindGroupsPlusVertexBuffers:            uint64(l.MaxBindGroupsPlusVertexBuffers),
-		MaxBindingsPerBindGroup:                   uint64(l.MaxBindingsPerBindGroup),
-		MaxDynamicUniformBuffersPerPipelineLayout: uint64(l.MaxDynamicUniformBuffersPerPipelineLayout),
-		MaxDynamicStorageBuffersPerPipelineLayout: uint64(l.MaxDynamicStorageBuffersPerPipelineLayout),
-		MaxSampledTexturesPerShaderStage:          uint64(l.MaxSampledTexturesPerShaderStage),
-		MaxSamplersPerShaderStage:                 uint64(l.MaxSamplersPerShaderStage),
-		MaxStorageBuffersPerShaderStage:           uint64(l.MaxStorageBuffersPerShaderStage),
-		MaxStorageTexturesPerShaderStage:          uint64(l.MaxStorageTexturesPerShaderStage),
-		MaxUniformBuffersPerShaderStage:           uint64(l.MaxUniformBuffersPerShaderStage),
-		MaxUniformBufferBindingSize:               l.MaxUniformBufferBindingSize,
-		MaxStorageBufferBindingSize:               l.MaxStorageBufferBindingSize,
-		MinUniformBufferOffsetAlignment:           uint64(l.MinUniformBufferOffsetAlignment),
-		MinStorageBufferOffsetAlignment:           uint64(l.MinStorageBufferOffsetAlignment),
-		MaxVertexBuffers:                          uint64(l.MaxVertexBuffers),
-		MaxBufferSize:                             l.MaxBufferSize,
-		MaxVertexAttributes:                       uint64(l.MaxVertexAttributes),
-		MaxVertexBufferArrayStride:                uint64(l.MaxVertexBufferArrayStride),
-		MaxInterStageShaderVariables:              uint64(l.MaxInterStageShaderVariables),
-		MaxColorAttachments:                       uint64(l.MaxColorAttachments),
-		MaxColorAttachmentBytesPerSample:          uint64(l.MaxColorAttachmentBytesPerSample),
-		MaxComputeWorkgroupStorageSize:            uint64(l.MaxComputeWorkgroupStorageSize),
-		MaxComputeInvocationsPerWorkgroup:         uint64(l.MaxComputeInvocationsPerWorkgroup),
-		MaxComputeWorkgroupSizeX:                  uint64(l.MaxComputeWorkgroupSizeX),
-		MaxComputeWorkgroupSizeY:                  uint64(l.MaxComputeWorkgroupSizeY),
-		MaxComputeWorkgroupSizeZ:                  uint64(l.MaxComputeWorkgroupSizeZ),
-		MaxComputeWorkgroupsPerDimension:          uint64(l.MaxComputeWorkgroupsPerDimension),
-		MaxNonSamplerBindings:                     uint64(l.MaxNonSamplerBindings),
-	}
-}
-
 // u32 narrows a limit; clamped limits never exceed what the adapter
 // reported in a uint32.
 func u32(v uint64) uint32 { return uint32(min(v, 1<<32-1)) }

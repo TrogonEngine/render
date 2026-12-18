@@ -370,6 +370,25 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 			return nil
 		}
 	}
+	// The culler binds all meshlet records and source indices at once.
+	// A scene too large for either binding can still draw directly.
+	limit := r.cullLimit()
+	if c.dirty {
+		var meshlets, indices uint64
+		for _, mesh := range c.meshes {
+			for _, level := range mesh.levels {
+				meshlets += uint64(len(level.meshlets)) * gpuCullMeshletSize
+				indices += uint64(len(level.indices)) * 4
+			}
+		}
+		if max(meshlets, indices) > limit {
+			if !c.overflow {
+				r.log.Warn("render: drawing without meshlet culling", "meshlet_bytes", meshlets, "index_bytes", indices, "storage_limit", limit)
+			}
+			c.overflow = true
+			return nil
+		}
+	}
 	if err := r.uploadClusterMeshes(); err != nil {
 		return err
 	}
@@ -379,6 +398,10 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 	for i, in := range p.Instances {
 		c.instBase[i] = c.meshletCount
 		if cm, ok := c.meshes[in.Mesh]; ok {
+			if uint64(c.meshletCount)+uint64(cm.maxMeshlets) > min(limit/4, math.MaxUint32) {
+				c.overflow = true
+				return nil
+			}
 			c.meshletCount += cm.maxMeshlets
 			for _, w := range [2]uint64{uint64(i), uint64(in.Mesh)} {
 				c.sig = (c.sig ^ w) * 1099511628211
@@ -386,7 +409,7 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		}
 	}
 	var out uint32
-	limit, overflow := r.cullLimit()/4, false
+	indexLimit, overflow := min(limit/4, math.MaxUint32), false
 	for bi := range r.batches {
 		b := &r.batches[bi]
 		b.job = -1
@@ -398,8 +421,9 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		if !c.multiDraw && b.count > maxSingleCulled {
 			continue // one indirect draw an instance would cost more than culling saves
 		}
-		if uint64(out)+uint64(b.count)*uint64(len(l.indices)) > limit {
-			overflow = true // its culled indices would not fit one buffer
+		if uint64(out)+uint64(b.count)*uint64(len(l.indices)) > indexLimit ||
+			(uint64(c.nJobs)+uint64(b.count))*gpuCullJobSize > limit {
+			overflow = true // its culled indices or jobs would not fit one buffer
 			continue
 		}
 		b.job = int32(c.nJobs)
@@ -427,7 +451,7 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 	}
 	if overflow && !c.overflow {
 		r.log.Warn("render: too many culled triangles for one buffer; some instances draw without cluster culling",
-			"limit_indices", limit)
+			"limit_indices", indexLimit)
 	}
 	c.overflow = overflow
 	if c.nJobs == 0 {
@@ -457,9 +481,6 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		return err
 	}
 	if c.groupStale || c.group == 0 || c.groupJobs != c.nJobs {
-		if c.group != 0 {
-			r.Defer(c.group.Resource())
-		}
 		// The jobs are bound at their exact size, so arrayLength counts
 		// this frame's.
 		b := cullComputeBindings{CullJobs: c.jobs, CullMeshlets: c.meshlets, CullIndices: c.indices, CullOut: c.out, CullArgs: c.args}
@@ -469,6 +490,7 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		if err != nil {
 			return err
 		}
+		r.Defer(c.group.Resource())
 		c.group, c.groupStale, c.groupJobs = g, false, c.nJobs
 	}
 	c.active = true
@@ -486,12 +508,17 @@ func (c *cullState) firstOf(k uint32) uint32 {
 
 // cullLimit is the largest buffer the cull pass may bind, in bytes.
 func (r *Renderer) cullLimit() uint64 {
-	l := r.dev.Caps().Limits
-	return min(l.MaxBufferSize, l.MaxStorageBufferBindingSize) &^ 3
+	return min(r.limits.MaxBufferSize, r.limits.MaxStorageBufferBindingSize) &^ 3
 }
 
 // buildCullPipelines compiles the reset and cull compute pipelines.
 func (r *Renderer) buildCullPipelines() error {
+	if err := r.checkWorkgroup(cullShader, 64, 1); err != nil {
+		return err
+	}
+	if err := r.checkWorkgroup(hzbShader, 8, 8); err != nil {
+		return err
+	}
 	c := &r.cull
 	lay := []gfx.BindGroupLayoutID{r.lay.frame, r.lay.cullCompute, r.lay.occlusionCompute}
 	if err := r.computePipelines("cull.wgsl", cullShader, lay, map[string]*gfx.PipelineID{
@@ -514,7 +541,7 @@ func (r *Renderer) computePipelines(file, label string, lay []gfx.BindGroupLayou
 	if err != nil {
 		return err
 	}
-	sh, err := r.dev.CreateShader(&gfx.ShaderDesc{Label: label, WGSL: wgsl})
+	sh, err := createBuiltinShader(r.dev, &gfx.ShaderDesc{Label: label, WGSL: wgsl})
 	if err != nil {
 		return src.locate(err)
 	}

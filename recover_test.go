@@ -81,6 +81,10 @@ func TestDeviceLossRecovery(t *testing.T) {
 	draws := func() uint64 { return dev.Stats().Draws }
 	frame()
 	first := rp.Renderer()
+	look := PostProcess{Warmth: .35}
+	if err := first.SetPostProcess(PostProcess{}, PostProcessVolume{Weight: 1, Radius: 2, Look: look}); err != nil {
+		t.Fatal(err)
+	}
 
 	// One failure, then success: recovered.
 	dev.fail.Store(true)
@@ -99,6 +103,9 @@ func TestDeviceLossRecovery(t *testing.T) {
 	}
 	if dev.rebuilds.Load() != 2 || dev.Stats().Submits == before {
 		t.Fatalf("%d device rebuilds (want one per attempt, 2), drew %t", dev.rebuilds.Load(), dev.Stats().Submits != before)
+	}
+	if got := rp.Renderer().PostProcessAt(mgl32.Vec3{}); got != look {
+		t.Fatal("lost local look on rebuild", got)
 	}
 	frame() // and it keeps drawing
 	if rp.ErrorFrames() != 0 {

@@ -3,6 +3,7 @@ package window
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,5 +164,52 @@ func TestWindowRequestsRendererFeatures(t *testing.T) {
 		gputypes.Features(gputypes.FeatureMultiDrawIndirect)
 	if got := New(Config{}).gc.OptionalFeatures; got != want {
 		t.Fatalf("window request = %#x, want %#x", got, want)
+	}
+}
+
+func TestWindowDevicePreflight(t *testing.T) {
+	info := gputypes.AdapterInfo{Name: "test GPU", Backend: gputypes.BackendVulkan}
+	limits := gputypes.DefaultLimits()
+	limits.MaxNonSamplerBindings = 0 // extension, absent on some devices
+	p := New(Config{})
+	if err := p.preflight(info, limits); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.checkAdapter(); !errors.Is(err, gfx.ErrNoAdapter) {
+		t.Fatalf("missing window device: %v", err)
+	}
+
+	limits.MaxBindGroups = 3
+	limits.MinUniformBufferOffsetAlignment = 512
+	for _, tc := range []struct {
+		name              string
+		api               gpuapi.GraphicsAPI
+		disable, fallback bool
+	}{
+		{"auto", gpuapi.GraphicsAPIAuto, false, true},
+		{"explicit", gpuapi.GraphicsAPIVulkan, false, false},
+		{"strict", gpuapi.GraphicsAPIAuto, true, false},
+		{"software", gpuapi.GraphicsAPISoftware, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(Config{NoFallback: tc.disable})
+			p.gc.GraphicsAPI = tc.api
+			err := p.preflight(info, limits)
+			if !errors.Is(err, gfx.ErrUnsupported) || !strings.Contains(err.Error(), info.Name) ||
+				!strings.Contains(err.Error(), "MaxBindGroups") || !strings.Contains(err.Error(), "MinUniformBufferOffsetAlignment") {
+				t.Fatalf("missing device limit diagnostic: %v", err)
+			}
+			if p.canFallBack() != tc.fallback {
+				t.Fatalf("canFallBack = %t", p.canFallBack())
+			}
+		})
+	}
+	p.cfg.Blocklist = []gfx.DriverRule{{Adapter: info.Name, Reason: "test"}}
+	if err := p.preflight(info, limits); !errors.Is(err, gfx.ErrBlocked) {
+		t.Fatalf("expected driver diagnostic first: %v", err)
+	}
+	p.cfg.IgnoreBlocklist = true
+	if err := p.preflight(info, limits); !errors.Is(err, gfx.ErrUnsupported) {
+		t.Fatalf("ignoring driver rule hid limit failure: %v", err)
 	}
 }

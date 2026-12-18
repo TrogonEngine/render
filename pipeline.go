@@ -43,14 +43,16 @@ type pipelineCache struct {
 	include     IncludeFunc
 	inFrame     atomic.Bool
 
-	mu       sync.Mutex
-	programs map[string]*program
-	pipes    map[gfx.PipelineKey]gfx.PipelineID
-	failed   map[gfx.PipelineKey]error
-	pending  map[gfx.PipelineKey]struct{}
-	queue    []gfx.PipelineKey
-	stats    gfx.PipelineStats
-	closed   bool
+	mu            sync.Mutex
+	programs      map[string]*program
+	modules       map[string]*builtinModule
+	moduleSources map[gfx.ShaderID]string
+	pipes         map[gfx.PipelineKey]gfx.PipelineID
+	failed        map[gfx.PipelineKey]error
+	pending       map[gfx.PipelineKey]struct{}
+	queue         []gfx.PipelineKey
+	stats         gfx.PipelineStats
+	closed        bool
 
 	// Background shader reloads: queued, being built (reloading), and
 	// built and waiting for the renderer's safe point.
@@ -73,17 +75,27 @@ func newPipelineCache(dev gfx.Device, log *slog.Logger, maxVariants int, include
 	}
 	return &pipelineCache{
 		dev: dev, log: log, maxVariants: maxVariants, include: include,
-		programs:    make(map[string]*program),
-		pipes:       make(map[gfx.PipelineKey]gfx.PipelineID),
-		failed:      make(map[gfx.PipelineKey]error),
-		pending:     make(map[gfx.PipelineKey]struct{}),
-		reloadState: make(map[string]*gfx.ShaderReload),
-		wake:        make(chan struct{}, 1),
-		done:        make(chan struct{}),
+		programs:      make(map[string]*program),
+		modules:       make(map[string]*builtinModule),
+		moduleSources: make(map[gfx.ShaderID]string),
+		pipes:         make(map[gfx.PipelineKey]gfx.PipelineID),
+		failed:        make(map[gfx.PipelineKey]error),
+		pending:       make(map[gfx.PipelineKey]struct{}),
+		reloadState:   make(map[string]*gfx.ShaderReload),
+		wake:          make(chan struct{}, 1),
+		done:          make(chan struct{}),
 	}
 }
 
 func (c *pipelineCache) register(p *gfx.ShaderProgram) error {
+	return c.registerProgram(p, false)
+}
+
+func (c *pipelineCache) registerBuiltin(p *gfx.ShaderProgram) error {
+	return c.registerProgram(p, true)
+}
+
+func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool) error {
 	switch {
 	case p.Name == "":
 		return errors.New("render: shader program has no name")
@@ -92,7 +104,12 @@ func (c *pipelineCache) register(p *gfx.ShaderProgram) error {
 	case len(p.VertexLayouts) > 256:
 		return fmt.Errorf("render: shader %q: too many vertex layouts", p.Name)
 	}
-	where, err := expand(p.Name, p.WGSL, c.include)
+	include := c.include
+	if builtin {
+		include = nil // Native modules must be entirely from embedded sources.
+	}
+	where, err := expand(p.Name, p.WGSL, include)
+	where.builtin = builtin
 	if err != nil {
 		return fmt.Errorf("render: shader %q: %w", p.Name, err)
 	}
@@ -394,11 +411,10 @@ func buildSync(inFrame bool) buildKind {
 // compile on the background goroutine does not block lookups.
 func (c *pipelineCache) build(key gfx.PipelineKey, kind buildKind) (id gfx.PipelineID, err error) {
 	start := time.Now()
-	retired := false
 	defer func() {
 		c.mu.Lock()
 		delete(c.pending, key)
-		if retired {
+		if c.closed && errors.Is(err, gfx.ErrClosed) { // shutdown is not a shader failure
 			c.mu.Unlock()
 			return
 		}
@@ -445,7 +461,6 @@ func (c *pipelineCache) build(key gfx.PipelineKey, kind buildKind) (id gfx.Pipel
 	if c.closed {
 		c.mu.Unlock()
 		_ = c.dev.Release(id.Resource())
-		retired = true // Built successfully, but close owns the cache now.
 		return 0, gfx.ErrClosed
 	}
 	c.pipes[key] = id
@@ -465,6 +480,10 @@ func (c *pipelineCache) build(key gfx.PipelineKey, kind buildKind) (id gfx.Pipel
 // variant if needed.
 func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, error) {
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, 0, gfx.ErrClosed
+	}
 	p, ok := c.programs[key.Shader]
 	if !ok {
 		c.mu.Unlock()
@@ -492,9 +511,16 @@ func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, e
 			return nil, gen, err
 		}
 		c.mu.Lock()
-		if prev, dup := p.variants[key.Features]; dup || p.gen != gen {
+		if prev, dup := p.variants[key.Features]; c.closed || dup || p.gen != gen {
+			closed := c.closed
+			release := c.dropModuleLocked(m)
 			c.mu.Unlock()
-			_ = c.dev.Release(m.Resource())
+			if release {
+				_ = c.dev.Release(m.Resource())
+			}
+			if closed {
+				return nil, gen, gfx.ErrClosed
+			}
 			if !dup {
 				return nil, gen, fmt.Errorf("render: shader %q: %w", key.Shader, errReloaded)
 			}
@@ -519,7 +545,13 @@ func (c *pipelineCache) compile(name string, src *gfx.ShaderProgram, where *sour
 	if err != nil {
 		return 0, fmt.Errorf("render: shader %q: %w", name, where.locate(err))
 	}
-	m, err := c.dev.CreateShader(&gfx.ShaderDesc{Label: variantLabel(name, features), WGSL: wgsl})
+	desc := &gfx.ShaderDesc{Label: variantLabel(name, features), WGSL: wgsl}
+	var m gfx.ShaderID
+	if where.builtin {
+		m, err = c.compileBuiltin(desc)
+	} else {
+		m, err = c.dev.CreateShader(desc)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("render: shader %q: %w", name, where.locate(err))
 	}
@@ -656,7 +688,9 @@ func (c *pipelineCache) commitReload(b *reloadBuild, retire func(gfx.Resource)) 
 	p.gen++
 	p.src, p.where = b.src, b.where
 	for f, m := range p.variants {
-		retire(m.Resource())
+		if c.dropModuleLocked(m) {
+			retire(m.Resource())
+		}
 		delete(p.variants, f)
 	}
 	maps.Copy(p.variants, b.mods)
@@ -808,7 +842,9 @@ func (c *pipelineCache) close() error {
 	}
 	for _, p := range c.programs {
 		for f, m := range p.variants {
-			errs = append(errs, c.dev.Release(m.Resource()))
+			if c.dropModuleLocked(m) {
+				errs = append(errs, c.dev.Release(m.Resource()))
+			}
 			delete(p.variants, f)
 		}
 	}

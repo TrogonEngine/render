@@ -151,6 +151,7 @@ type Renderer struct {
 	autoScale   bool
 	allSettings bool // PrewarmSettings was called
 	opts        playerOptions
+	post        postSettings
 	aa          AntiAliasing
 	jointData   []byte
 	morphs      morphs
@@ -165,6 +166,7 @@ type Renderer struct {
 	gi          giState                       // the irradiance volume
 	decals      decalState
 	dev         gfx.Device
+	limits      gfx.Limits
 	cfg         Config
 	log         *slog.Logger
 	cache       *pipelineCache
@@ -261,14 +263,18 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	if cfg.TargetBucket == 0 {
 		cfg.TargetBucket = DefaultTargetBucket
 	}
-	aa, err := resolveAA(cfg.AntiAliasing, "", dev.Caps().Backend)
+	caps := dev.Caps()
+	aa, err := resolveAA(cfg.AntiAliasing, "", caps.Backend)
 	if err != nil {
 		return nil, err
 	}
 	if aa != AAOff && (cfg.NoBuiltinPasses || cfg.NoOpaquePass) {
 		return nil, fmt.Errorf("render: anti-aliasing requires built-in passes")
 	}
-	r := &Renderer{aa: aa, autoScale: autoScale, dev: dev, cfg: cfg, log: cfg.Logger, textures: make(map[gfx.TextureID]gfx.TextureFormat)}
+	r := &Renderer{aa: aa, autoScale: autoScale, dev: dev, limits: caps.Limits, cfg: cfg, log: cfg.Logger, textures: make(map[gfx.TextureID]gfx.TextureFormat)}
+	if err := r.checkSharedLimits(); err != nil {
+		return nil, err
+	}
 	r.builtins = !cfg.NoBuiltinPasses && !cfg.NoOpaquePass
 	r.surf, _ = dev.(gfx.SurfaceDevice)
 	r.cache = newPipelineCache(dev, r.log, cfg.MaxVariants, cfg.Include)
@@ -286,7 +292,7 @@ func (r *Renderer) init() error {
 		return fmt.Errorf("render: layouts: %w", err)
 	}
 	disc, _ := builtinFile("particle_disc.wgsl")
-	if err := r.cache.register(r.particleProgram(quadShader, disc)); err != nil {
+	if err := r.cache.registerBuiltin(r.particleProgram(quadShader, disc)); err != nil {
 		return err
 	}
 	for _, b := range builtinPrograms() {
@@ -306,7 +312,7 @@ func (r *Renderer) init() error {
 				return err
 			}
 		}
-		if err := r.cache.register(p); err != nil {
+		if err := r.cache.registerBuiltin(p); err != nil {
 			return err
 		}
 	}
@@ -432,6 +438,16 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 	for _, f := range outputs {
 		for _, k := range []gfx.PipelineKey{r.tonemapKey(f), blitKey(f)} {
 			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	// Entering a volume must not expose an ungraded first frame when the
+	// application prewarmed the scene. Keep the default pipeline set small.
+	if r.post.base != (PostProcess{}) || len(r.post.volumes) > 0 {
+		for _, k := range keys {
+			if k.Shader == tonemapShader {
+				k.Features |= tonemapLens
 				keys = append(keys, k)
 			}
 		}
@@ -687,6 +703,9 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 	var captures environmentCaptures
 	defer func() {
 		captures.finish(r, err)
+		// A failed or skipped frame submits nothing. Objects it deferred
+		// only need to wait for the previous successful submission.
+		r.deletion.seal(r.last)
 		r.inFrame = false
 		r.cache.inFrame.Store(false)
 	}()
@@ -741,7 +760,6 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		r.ctx.Packet = nil
 		return fmt.Errorf("render: submit frame %d: %w", p.Frame, err)
 	}
-	r.deletion.seal(idx)
 	r.last = idx
 	r.inflight = append(r.inflight, idx)
 	r.stats.Frames++
@@ -1130,6 +1148,13 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return nil
 	} else if t, err = r.viewTargets(i, v.Width, v.Height); err != nil {
 		return err
+	}
+	// A raster-only view needs no storage buffer of ray results. The
+	// preset may enable tracing without changing the bucket.
+	if r.rt.on && t.rtOut == 0 {
+		if err := r.rtTargets(t, fmt.Sprintf("view%d", i)); err != nil {
+			return err
+		}
 	}
 	r.cur = t
 	r.stats.SceneSamples = 1

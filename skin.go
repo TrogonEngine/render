@@ -21,7 +21,7 @@ func (r *Renderer) registerSkin(p gfx.ShaderProgram) error {
 	p.Name += ".skin"
 	p.Features = append(slices.Clone(p.Features), "SKINNED")
 	p.BindGroupLayouts = append(slices.Clone(p.BindGroupLayouts), r.lay.skin)
-	return r.cache.register(&p)
+	return r.cache.registerBuiltin(&p)
 }
 
 func skinLayout(program string) []gfx.VertexBufferLayout {

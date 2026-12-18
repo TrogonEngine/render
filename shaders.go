@@ -33,8 +33,21 @@ type srcLoc struct {
 // source is a shader with its includes expanded and a map from each line
 // back to the file and line it came from, for error messages.
 type source struct {
-	text  string
-	lines []srcLoc
+	text    string
+	lines   []srcLoc
+	builtin bool // false on reload, even for a built-in program
+}
+
+// Native bytecode bypasses the backend's WGSL interface checks. Only
+// embedded programs with known layouts may take this optional device path.
+// A name or label supplied by the application never selects it.
+func createBuiltinShader(dev gfx.Device, desc *gfx.ShaderDesc) (gfx.ShaderID, error) {
+	if d, ok := dev.(interface {
+		CreateBuiltinShader(*gfx.ShaderDesc) (gfx.ShaderID, error)
+	}); ok {
+		return d.CreateBuiltinShader(desc)
+	}
+	return dev.CreateShader(desc)
 }
 
 // builtinFile returns one of the renderer's WGSL files.

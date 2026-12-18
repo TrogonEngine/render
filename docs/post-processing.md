@@ -1,0 +1,62 @@
+# Camera looks and post-process volumes
+
+Run the example in the Render module with Go 1.27.
+
+```sh
+CGO_ENABLED=0 go run ./cmd/looks
+```
+
+Hold **Right** to travel from a cool box through the neutral centre into a warm sphere. **Left** moves back. **Space** toggles both volumes without moving the camera. To compare all three looks from the same viewpoint, use `go run ./cmd/looks -out /tmp/looks`. The command writes `neutral.png`, `cool.png` and `warm.png`. Set `GOD3_GFX_BACKEND=vulkan` to require Vulkan for the captures.
+
+## Configure a scene
+
+Call [SetPostProcess](../postprocess.go) between frames. Configure the look before prewarming to include the lens variant from the first rendered frame. With a window, pass the output format to `PrewarmBuiltins`.
+
+```go
+base := render.PostProcess{Sharpen: .15}
+hall := render.PostProcessVolume{
+    Center:      mgl32.Vec3{0, 2, 10},
+    HalfExtents: mgl32.Vec3{4, 2, 6},
+    Weight:      1,
+    BlendRadius: 3,
+    Priority:    10,
+    Look: render.PostProcess{
+        Warmth: -.4, ExposureEV: -.25, Sharpen: .15,
+        Shadows: mgl32.Vec3{-.2, .05, .35},
+    },
+}
+if err := r.SetPostProcess(base, hall); err != nil {
+    return err
+}
+return r.PrewarmBuiltins()
+```
+
+The renderer copies the list. It sorts by increasing priority with input order breaking ties. Each volume supplies a complete look, including zero values. Each camera starts with the base look and blends toward each successive look by that volume's influence. At weight 1 a higher-priority volume fully replaces lower settings in its interior. Zero weight disables a volume. A rejected edit keeps the previous setup. Call `r.SetPostProcess(render.PostProcess{})` to clear everything.
+
+- A box has three positive half extents in world axes. A sphere has a positive `Radius` and zero half extents. Pick one shape.
+- Inside the shape, influence equals `Weight`. Outside, it falls smoothly to zero over `BlendRadius` in world units. Zero radius of transition gives a hard edge. Box corners use Euclidean distance.
+- `r.PostProcessAt(eye)` returns the interpolated look for a point. The renderer uses the camera position of each view. All pixels in that view share the same look.
+- The renderer plugin keeps the settings through device recovery. The current API is programmatic. The Studio scene inspector does not yet author or serialize these volumes.
+
+## Controls and rendering order
+
+| Control | Range | Result |
+| --- | --- | --- |
+| ExposureEV | −8 to 8 | Adds stops before the filmic curve, on top of player exposure, the scene and automatic exposure |
+| Warmth and Tint | −1 to 1 | Blue to amber, green to magenta |
+| Shadows, Midtones, Highlights | −1 to 1 per RGB channel | Gain offsets blended by display-linear luminance |
+| Contrast | −1 to 1 | Smooth curve around 0.5 with black and white anchored |
+| Saturation | −1 to 1 | Monochrome at −1, original at 0, twice the colour difference at 1 |
+| Sharpen | 0 to 1 | Four extra samples with a bounded detail term |
+| Aberration | 0 to 12 | Two extra samples to shift red and blue radially, measured in native output pixels at the corners |
+
+The [shader](../shaders/grade.wgsl) runs in the existing tone mapper, after ACES and optional FXAA. It applies edge enhancement, radial separation, colour gains, contrast and saturation before grain and HUD composition. Extra taps clamp to the active viewport when the [scene scale changes](dynamic-resolution.md). The filter requires no new render targets. The shared frame uniform grows by 64 bytes. A zero look retains the original sampling path.
+
+## Verify
+
+```sh
+go test -count=1 -run '^Test(PostProcess.*|DeviceLossRecovery)$' .
+GOD3_GFX_BACKEND=vulkan go test -count=1 -run '^Test(PostProcessImage|PostProcessEdges|DynamicResolutionImage)$' .
+```
+
+These checks cover overlapping regions and priority, invalid parameters, independent views, prewarming, device loss, monochrome conversion, exposure, scaled edges, and byte-for-byte restoration after disabling the look.
