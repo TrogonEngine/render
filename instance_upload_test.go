@@ -178,6 +178,57 @@ func TestPackedInstanceColumns(t *testing.T) {
 	}
 }
 
+// Compare both the direct-write and unchanged-Z paths against generic
+// float encoding, including colour-only changes and removal of a probe.
+func TestPackedForestRecords(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{NoInstanceCulling: true})
+	defer closeAll(t, r, dev)
+	mesh, err := r.CreateMesh(cube())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := packet([]gfx.MeshID{mesh}, 128)
+	p.Probes = []gfx.ProbePlacement{{BoxMin: mgl32.Vec3{-1, -1, -1}, BoxMax: mgl32.Vec3{1, 1, 1}}}
+	rng := rand.New(rand.NewPCG(27, 53))
+	for frame := range 3 {
+		if frame == 2 {
+			p.Probes = nil
+		}
+		for i := range p.Instances {
+			in := &p.Instances[i]
+			if frame == 0 {
+				for k := range in.Transform {
+					in.Transform[k] = rng.Float32()*2 - 1
+				}
+			} else if frame == 1 && i%2 == 0 {
+				in.Transform[14] += .125
+			}
+			for k := range in.Color {
+				in.Color[k] = rng.Float32()
+			}
+			in.Fade = rng.Float32()
+		}
+		if err := r.prepareInstances(p); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.order) != len(p.Instances) {
+			t.Fatal("missing instances")
+		}
+		for j, i := range r.order {
+			in := &p.Instances[i]
+			var want [instanceStride]byte
+			putFloats(want[:], in.Transform[:])
+			putFloats(want[64:], in.Color[:])
+			putU32(want[80:], probeFor(p, in.Transform.Col(3).Vec3()))
+			putU32(want[88:], uint32(i)+1)
+			putF32(want[92:], in.Fade)
+			if !bytes.Equal(r.instData[j*instanceStride:(j+1)*instanceStride], want[:]) {
+				t.Fatalf("frame %d instance %d changed bytes", frame, i)
+			}
+		}
+	}
+}
+
 // Measure culling, stable draw grouping, packing and upload scheduling for
 // repeating rigid foliage as the camera-relative origin advances.
 func BenchmarkPrepareForest(b *testing.B) {

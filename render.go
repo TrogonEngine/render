@@ -1077,31 +1077,42 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	var packed [instanceStride]byte
 	for j, i := range r.order {
 		in := &inst[i]
-		putInstanceColumn(packed[:], in.Transform[:])
-		putInstanceColumn(packed[16:], in.Transform[4:])
-		putInstanceColumn(packed[32:], in.Transform[8:])
-		putInstanceColumn(packed[48:], in.Transform[12:])
-		putInstanceColumn(packed[64:], in.Color[:])
-		putU32(packed[80:], probeFor(p, in.Transform.Col(3).Vec3()))
+		// A floating origin changes the translation of entire forests.
+		// If Z changed, pack directly into the mirror. Otherwise retain
+		// the full byte comparison to catch changes in every field.
+		offset := j * instanceStride
+		dst := (*[instanceStride]byte)(r.instData[offset:])
+		changed := offset >= r.instValid || binary.LittleEndian.Uint32(dst[56:]) != math.Float32bits(in.Transform[14])
+		record := &packed
+		if changed {
+			record = dst
+		}
+		putInstanceBase(record, in)
+		var probe uint32
+		if len(p.Probes) > 0 {
+			probe = probeFor(p, in.Transform.Col(3).Vec3())
+		}
+		putU32(record[80:], probe)
 		var palette uint32
 		if k := in.Palette; k != 0 && uint64(k) <= uint64(len(p.Palettes)) {
 			palette = p.Palettes[k-1].First
 		}
-		putU32(packed[84:], palette)
-		putU32(packed[88:], uint32(i)+1)
-		putF32(packed[92:], in.Fade)
+		putU32(record[84:], palette)
+		putU32(record[88:], uint32(i)+1)
+		putF32(record[92:], in.Fade)
 		shape := r.morphs.state(i)
-		putU32(packed[96:], shape)
-		offset := j * instanceStride
-		dst := (*[instanceStride]byte)(r.instData[offset:])
-		if offset >= r.instValid || *dst != packed {
+		putU32(record[96:], shape)
+		if !changed && *dst != packed {
 			*dst = packed
+			changed = true
+		}
+		if changed {
 			uploads.add(offset, offset+instanceStride)
 		}
 		l, mir := r.instLOD[i], r.mirror[i]
 		shadowOnly := split && r.shadowOnly[i]
 		if in.MotionID != 0 && !shadowOnly && shape == 0 && in.Palette == 0 && r.temporal() {
-			if err := r.motion.add(in, l, packed[:]); err != nil {
+			if err := r.motion.add(in, l, dst[:]); err != nil {
 				return err
 			}
 		}
@@ -1547,13 +1558,29 @@ func (r *Renderer) Close() error {
 	return errors.Join(errs...)
 }
 
-// Fixed-width writes keep the four matrix columns and tint inline in
-// the instance packing loop, retaining the little-endian GPU layout.
-func putInstanceColumn(dst []byte, f []float32) {
-	putF32(dst, f[0])
-	putF32(dst[4:], f[1])
-	putF32(dst[8:], f[2])
-	putF32(dst[12:], f[3])
+// Fixed offsets avoid the per-component loop and slice bounds checks in
+// this hot path. The GPU expects matrix columns followed by linear colour.
+func putInstanceBase(dst *[instanceStride]byte, in *gfx.Instance) {
+	putF32(dst[0:], in.Transform[0])
+	putF32(dst[4:], in.Transform[1])
+	putF32(dst[8:], in.Transform[2])
+	putF32(dst[12:], in.Transform[3])
+	putF32(dst[16:], in.Transform[4])
+	putF32(dst[20:], in.Transform[5])
+	putF32(dst[24:], in.Transform[6])
+	putF32(dst[28:], in.Transform[7])
+	putF32(dst[32:], in.Transform[8])
+	putF32(dst[36:], in.Transform[9])
+	putF32(dst[40:], in.Transform[10])
+	putF32(dst[44:], in.Transform[11])
+	putF32(dst[48:], in.Transform[12])
+	putF32(dst[52:], in.Transform[13])
+	putF32(dst[56:], in.Transform[14])
+	putF32(dst[60:], in.Transform[15])
+	putF32(dst[64:], in.Color[0])
+	putF32(dst[68:], in.Color[1])
+	putF32(dst[72:], in.Color[2])
+	putF32(dst[76:], in.Color[3])
 }
 
 func putFloats(dst []byte, f []float32) {
