@@ -50,6 +50,14 @@ func TestSurfaceHUD(t *testing.T) {
 		t.Fatal("the HUD has not grown")
 	}
 	draw(a, 1)
+	p.Environment.HalfResolutionAtmosphere = true
+	p.Environment.Fog.Density = .04
+	draw(a, 1)
+	draw(nil, 1)
+	draw(b, 1)
+	if v := r.views[0].volume; v.hud == 0 || v.post == 0 || v.hud == v.post {
+		t.Fatal("atmosphere needs separate HUD and plain resolve bindings")
+	}
 	for _, size := range [][2]uint32{{1280, 800}, {2560, 1080}, {1024, 768}, {3840, 2160}, {300, 180}} {
 		dev.SetSurfaceSize(size[0], size[1])
 		draw(b, 2.25)
@@ -57,5 +65,23 @@ func TestSurfaceHUD(t *testing.T) {
 		if rect[0] < 0 || rect[1] < 0 || rect[0]+1/rect[2] > float32(size[0]) || rect[1]+1/rect[3] > float32(size[1]) || r.views[0].hudGroup == 0 {
 			t.Fatal(size, rect)
 		}
+	}
+	if err := r.SetAntiAliasing(AASpatial); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PrewarmBuiltins(dev.SurfaceFormat()); err != nil {
+		t.Fatal(err)
+	}
+	draw(b, 1)
+	draw(nil, 1)
+	draw(a, 1)
+	if e := r.views[0].edges; e.color == 0 || e.hud == 0 || e.plain == 0 || e.hud == e.plain {
+		t.Fatal("spatial resolve needs separate HUD and plain bindings")
+	}
+	if err := r.SetAntiAliasing(AAOff); err != nil {
+		t.Fatal(err)
+	}
+	if r.views[0].edges != (edgeTargets{}) {
+		t.Fatal("retained unused spatial targets")
 	}
 }

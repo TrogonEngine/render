@@ -9,6 +9,12 @@ import (
 
 func programLayout(name string) []gfx.VertexBufferLayout {
 	v := meshVertexLayout()
+	if name == motionShader {
+		v[1].Stride = motionStride
+		for i := uint32(0); i < 4; i++ {
+			v[1].Attributes = append(v[1].Attributes, gfx.VertexAttribute{Location: 10 + i, Offset: instanceStride + i*16, Format: gfx.VertexFloat32x4})
+		}
+	}
 	if name == pickShader || name == pickMaskShader {
 		v[1].Attributes = append(v[1].Attributes, gfx.VertexAttribute{Location: 13, Offset: 88, Format: gfx.VertexUint32})
 	}
@@ -18,6 +24,12 @@ func programLayout(name string) []gfx.VertexBufferLayout {
 // ReadIDs redraws the prepared batches with independent depth. Direct draws
 // keep the pass independent of indirect culling buffers and temporal history.
 func (r *Renderer) ReadIDs(p *gfx.FramePacket) (*gfx.IDBuffer, error) {
+	return r.ReadIDsExcept(p, nil)
+}
+
+// ReadIDsExcept implements gfx.FilteredIDReader. Preserve the packed
+// instance indices even when a helper and an object share a draw batch.
+func (r *Renderer) ReadIDsExcept(p *gfx.FramePacket, exclude map[uuid.UUID]bool) (*gfx.IDBuffer, error) {
 	if r.closed {
 		return nil, gfx.ErrClosed
 	}
@@ -42,10 +54,10 @@ func (r *Renderer) ReadIDs(p *gfx.FramePacket) (*gfx.IDBuffer, error) {
 	c.SetBindGroup(1, t.litGroup)
 	for _, b := range r.batches {
 		m, msh, ok := r.batchObjects(b)
-		if !ok {
+		if !ok || b.shadowOnly {
 			continue
 		}
-		k := depthKey(m.mask)
+		k := m.depthKey(false)
 		k.Shader = pickShader
 		if m.mask {
 			k.Shader = pickMaskShader
@@ -61,7 +73,26 @@ func (r *Renderer) ReadIDs(p *gfx.FramePacket) (*gfx.IDBuffer, error) {
 		}
 		c.SetPipeline(pipe)
 		c.SetBindGroup(2, m.group)
-		r.drawBatch(b, msh, drawDirect)
+		if len(exclude) == 0 {
+			r.drawBatch(b, msh, drawDirect)
+			continue
+		}
+		// Split only around excluded instances. Neither the original packet
+		// nor the batches used by the color pass may be rearranged here.
+		end := b.first + b.count
+		for j := b.first; j < end; j++ {
+			if exclude[p.Instances[r.order[j]].Entity] {
+				if j > b.first {
+					b.count = j - b.first
+					r.drawBatch(b, msh, drawDirect)
+				}
+				b.first = j + 1
+			}
+		}
+		if end > b.first {
+			b.count = end - b.first
+			r.drawBatch(b, msh, drawDirect)
+		}
 	}
 	c.EndPass()
 	idx, err := r.dev.Submit(c)

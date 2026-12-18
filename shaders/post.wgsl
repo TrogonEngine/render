@@ -5,23 +5,24 @@
 #include "frame.wgsl"
 #include "post_pass.wgsl"
 #include "fullscreen.wgsl"
+#include "weather_fog.wgsl"
+#include "volume_resolve.wgsl"
+#include "weather_lens.wgsl"
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return fullscreen(i, 0.0);
 }
 
-fn aces(x: vec3<f32>) -> vec3<f32> {
+fn aces(radiance: vec3<f32>) -> vec3<f32> {
+    // Lens filtering and FXAA can dim a mixed pixel below its unfiltered
+    // fog correction. Keep negative channels out of the filmic curve.
+    let x = max(radiance, vec3<f32>(0.0));
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn srgb(c: vec3<f32>) -> vec3<f32> {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= vec3<f32>(0.0031308));
-}
+#include "present.wgsl"
 
-#ifdef LENS
 // gain is the exposure at p, in output UV.
 fn gain(p: vec2<f32>) -> f32 {
     // 1 at the corners.
@@ -29,12 +30,15 @@ fn gain(p: vec2<f32>) -> f32 {
     let d = (p * 2.0 - 1.0) * corner;
     let r2 = dot(d, d) / dot(corner, corner);
     var g = frame.env.y * (1.0 - frame.lens.x * r2 * r2);
+#ifdef LENS
     if (frame.lens.w > 0.5) {
         g = g * exp2(textureLoad(auto_exposure, vec2<i32>(0), 0).r);
     }
+#endif
     return g;
 }
 
+#ifdef LENS
 #include "grade.wgsl"
 
 // grain returns c with noise added where the eye sees it evenly: on the
@@ -46,25 +50,15 @@ fn grain(c: vec3<f32>, pos: vec2<f32>) -> vec3<f32> {
     let s = clamp(sqrt(c) + noise * frame.lens.y * 0.25, vec3<f32>(0.0), vec3<f32>(1.0));
     return s * s;
 }
-#else
-fn gain(p: vec2<f32>) -> f32 {
-    return frame.env.y;
-}
 #endif
 
 #ifdef FXAA
 #include "fxaa.wgsl"
 #endif
 
-@fragment
-fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let screen_uv = pos.xy * frame.output_size.zw;
-    var hdr_c: vec3<f32>;
-    if (all(frame.output_size.xy == frame.viewport.xy)) {
-        hdr_c = textureLoad(hdr, vec2<i32>(pos.xy), 0).rgb;
-    } else {
-        hdr_c = textureSampleLevel(hdr, post_sampler, target_uv(screen_uv * frame.viewport.xy), 0.0).rgb;
-    }
+fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
+    let filtered = lens_filter(screen_uv,radiance);
+    var hdr_c = filtered.rgb;
     var glow = vec3<f32>(0.0);
     if (frame.post.x > 0.0) {
         // The first bloom level, drawn in the top-left frame.post.zw texels
@@ -73,30 +67,58 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         glow = textureSampleLevel(bloom, post_sampler, b / vec2<f32>(textureDimensions(bloom)), 0.0).rgb * frame.post.y;
         hdr_c = mix(hdr_c, glow, frame.post.x);
     }
-    let c = hdr_c * gain(screen_uv);
+    let fog = resolve_air(screen_uv,radiance);
+    let c = (hdr_c * fog.w + fog.rgb) * gain(screen_uv);
     var m = aces(c);
 #ifdef FXAA
-    m = fxaa(screen_uv * frame.viewport.xy, m, glow);
+    if (filtered.w > 0.0) {
+        let aa = fxaa(screen_uv * frame.viewport.xy, m, glow, fog);
+        m = mix(m,aa,filtered.w);
+    }
 #endif
 #ifdef LENS
     if (frame.balance.x > 0.0) {
         m = grade_scene(m, screen_uv, glow);
     }
     if (frame.lens.y > 0.0) {
-        m = grain(m, pos.xy);
+        m = grain(m, screen_uv * frame.output_size.xy);
     }
 #endif
-    // Composite in display-linear space. Filtering opaque pixels next
-    // to transparent black gives premultiplied colour at the edges.
-    if (frame.hud.z > 0.0 && frame.hud_opacity > 0.0) {
-        let uv = (pos.xy - frame.hud.xy) * frame.hud.zw;
-        if (uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0) {
-            let overlay = textureSampleLevel(prompt, post_sampler, uv, 0.0) * frame.hud_opacity;
-            m = overlay.rgb + (1.0 - overlay.a) * m;
-        }
+    return lens_grade(m);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+#ifdef SUPERSAMPLE
+    // Each sample has its own depth. Resolve after atmosphere and tone
+    // mapping so sky radiance cannot bleed through foreground silhouettes.
+    var sum = vec3<f32>(0.0);
+    for (var i=0; i<4; i=i+1) {
+        let p = vec2<i32>(pos.xy)*2 + vec2<i32>(i & 1, i >> 1);
+        let uv = (vec2<f32>(p)+0.5)*frame.viewport.zw;
+        sum += shade_scene(uv,textureLoad(hdr,p,0).rgb);
     }
-#ifdef SRGB_OUT
-    m = srgb(m);
+    let m = sum*0.25;
+#else
+#ifdef FSR_INPUT
+    let uv = pos.xy*frame.viewport.zw;
+    let linear = shade_scene(uv,textureLoad(hdr,vec2<i32>(pos.xy),0).rgb);
+    // EASU expects perceptual colour. Store gamma 2 and undo after filtering.
+    let m = sqrt(max(linear,vec3<f32>(0.0)));
+#else
+    let screen_uv = pos.xy * frame.output_size.zw;
+    var hdr_c: vec3<f32>;
+    if (all(frame.output_size.xy == frame.viewport.xy)) {
+        hdr_c = textureLoad(hdr, vec2<i32>(pos.xy), 0).rgb;
+    } else {
+        hdr_c = textureSampleLevel(hdr, post_sampler, target_uv(screen_uv * frame.viewport.xy), 0.0).rgb;
+    }
+    let m = shade_scene(screen_uv,hdr_c);
 #endif
-    return vec4<f32>(m, 1.0);
+#endif
+#ifdef EDGE_INPUT
+    return vec4<f32>(m,sqrt(dot(m,vec3<f32>(0.2126,0.7152,0.0722))));
+#else
+    return present_scene(pos.xy,m);
+#endif
 }

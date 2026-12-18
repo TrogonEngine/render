@@ -282,7 +282,7 @@ func TestSurfaceResizeBuckets(t *testing.T) {
 }
 
 func TestResolutionScaleResize(t *testing.T) {
-	for _, scale := range []float32{.5, .75, 1} {
+	for _, scale := range []float32{.5, .75, 1, 2} {
 		z := newResizer(t, Config{ResolutionScale: scale, TargetBucket: 16})
 		for _, size := range [][2]uint32{{321, 181}, {322, 182}, {319, 177}, {1, 1}, {1280, 720}} {
 			w, h := size[0], size[1]

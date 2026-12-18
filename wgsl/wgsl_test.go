@@ -133,3 +133,23 @@ func TestGenerate(t *testing.T) {
 		t.Error("bindings of two groups in one file accepted")
 	}
 }
+
+func TestMultisampledBindings(t *testing.T) {
+	code, err := Generate("render", []Source{{"samples.wgsl", `
+@group(2) @binding(0) var scene_z: texture_depth_multisampled_2d;
+@group(2) @binding(1) var scene_rgb: texture_multisampled_2d<f32>;
+@group(2) @binding(2) var resolved: texture_2d<f32>;
+`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(code)
+	if strings.Count(s, "Multisampled: true") != 2 ||
+		!strings.Contains(s, "Sample: gfx.SampleDepth, View: gfx.TextureDim2D, Multisampled: true") ||
+		!strings.Contains(s, "Sample: gfx.SampleUnfilterableFloat, View: gfx.TextureDim2D, Multisampled: true") {
+		t.Fatalf("incorrect multisample texture bindings:\n%s", s)
+	}
+	if _, err := Generate("render", []Source{{"int.wgsl", "@group(2) @binding(0) var data: texture_multisampled_2d<u32>;"}}); err == nil {
+		t.Fatal("accepted an unsupported sample type")
+	}
+}

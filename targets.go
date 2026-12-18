@@ -83,7 +83,12 @@ func (r *Renderer) bucketFor(t *viewTargets, w, h uint32) (bw, bh uint32, reallo
 // viewTargets are the GPU objects of one view slot. A surface slot borrows
 // its output from the window for one frame.
 type viewTargets struct {
+	taa                temporalTargets
+	edges              edgeTargets
+	volume             volumeTargets
+	history            lensHistory
 	msColor, msDepth   gfx.TextureID
+	airSamples         gfx.BindGroupID
 	nativeW, nativeH   uint32 // output viewport
 	nativeBW, nativeBH uint32 // output allocation bucket
 	w, h               uint32 // the view's size: the part of the targets drawn
@@ -277,7 +282,7 @@ func (r *Renderer) surfaceTargets(i int, st gfx.SurfaceTexture, v *gfx.View) (*v
 		r.freeCopy(t)
 	}
 	if r.hud.scale > 0 && t.hudGroup == 0 {
-		pb := postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: r.hud.texture, AutoExposure: r.shared.white}
+		pb := r.postBindings(t, r.hud.texture)
 		group, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label() + ".hud", Layout: r.lay.postPass, Entries: pb.entries()})
 		if err != nil {
 			return nil, err
@@ -393,6 +398,11 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	if w == 0 || h == 0 {
 		return fmt.Errorf("render: %s has size %dx%d", label, w, h)
 	}
+	if r.sceneScale() == 2 {
+		if limit := r.dev.Caps().Limits.MaxTextureDimension2D; limit > 0 && uint64(max(w, h))*2 > limit {
+			return fmt.Errorf("render: supersampled %s bucket %dx%d exceeds texture limit %d", label, uint64(w)*2, uint64(h)*2, limit)
+		}
+	}
 	t.nativeBW, t.nativeBH = w, h
 	w, h = r.internalSize(w, h)
 	var err error
@@ -421,6 +431,10 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	}
 	rt := gfx.TextureRenderTarget | gfx.TextureSampled
 	if r.msaa() {
+		usage := gfx.TextureRenderTarget
+		if r.sampleAtmosphere() {
+			usage |= gfx.TextureSampled
+		}
 		for _, att := range [...]struct {
 			target *gfx.TextureID
 			format gfx.TextureFormat
@@ -428,7 +442,14 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		}{
 			{&t.msColor, hdrFormat, ".msColor"}, {&t.msDepth, gfx.DepthFormatDefault, ".msDepth"},
 		} {
-			*att.target, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + att.name, Width: w, Height: h, Format: att.format, Usage: gfx.TextureRenderTarget, SampleCount: 4, Tag: gfx.MemRenderTarget})
+			*att.target, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + att.name, Width: w, Height: h, Format: att.format, Usage: usage, SampleCount: 4, Tag: gfx.MemRenderTarget})
+			if err != nil {
+				return err
+			}
+		}
+		if r.sampleAtmosphere() {
+			samples := airSamplesBindings{AirDepth: t.msDepth, AirColor: t.msColor}
+			t.airSamples, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".airSamples", Layout: r.lay.airSamples, Entries: samples.entries()})
 			if err != nil {
 				return err
 			}
@@ -467,7 +488,10 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	if err := r.bloomTargets(t, label, w, h); err != nil {
 		return err
 	}
-	pb := postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: r.shared.white, AutoExposure: r.shared.white}
+	pb := r.postBindings(t, r.shared.white)
+	if r.shared.airNoise != 0 {
+		pb.AirBuffer = r.shared.airNoise
+	}
 	if t.postGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".post", Layout: r.lay.postPass,
 		Entries: pb.entries()}); err != nil {
 		return err
@@ -525,6 +549,11 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	if t.out != 0 && !t.surface {
 		r.Defer(t.out.Resource())
 	}
+	t.taa.release(r)
+	t.edges.release(r)
+	t.volume.release(r)
+	r.Defer(t.airSamples.Resource())
+	t.airSamples = 0
 	t.surface = false
 	for _, id := range []*gfx.TextureID{&t.msColor, &t.msDepth, &t.hdr, &t.depth, &t.ao, &t.rtRefl} {
 		r.Defer(id.Resource())
@@ -645,4 +674,9 @@ func (r *Renderer) internalSize(w, h uint32) (uint32, uint32) {
 func internalSizeAtScale(w, h uint32, scale float32) (uint32, uint32) {
 	quarters := uint64(scale * 4)
 	return uint32((uint64(w)*quarters + 3) / 4), uint32((uint64(h)*quarters + 3) / 4)
+}
+
+func (r *Renderer) postBindings(t *viewTargets, prompt gfx.TextureID) postPassBindings {
+	return postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
+		AutoExposure: r.shared.white, AirBuffer: r.shared.white, FogDepth: t.depth, FogShadows: r.shared.shadowMap, FogCompare: r.shared.shadowSampler}
 }

@@ -58,6 +58,14 @@ func (r *Renderer) SetResolutionScale(scale float32) error {
 	if err := r.optionAllowed("resolution scale"); err != nil {
 		return err
 	}
+	if r.fsr() {
+		cfg := r.cfg
+		cfg.ResolutionScale = scale
+		if err := cfg.validateUpscaler(); err != nil {
+			return err
+		}
+		scale = cfg.ResolutionScale
+	}
 	auto := scale == 0
 	switch scale {
 	case 0:

@@ -24,6 +24,7 @@ const (
 
 // shared are the GPU objects every view and material uses.
 type shared struct {
+	airNoise                                            gfx.TextureID
 	joints                                              gfx.BufferID
 	skinGroup                                           gfx.BindGroupID
 	jointCap                                            uint32 // matrices that joints holds
@@ -58,6 +59,14 @@ func (r *Renderer) createShared() error {
 	s := &r.shared
 	dev := r.dev
 	var err error
+	if r.cfg.TemporalAtmosphere {
+		if s.airNoise, err = dev.CreateTexture(&gfx.TextureDesc{Label: "atmosphere.noise", Width: noiseSize, Height: noiseSize, Format: gfx.FormatR8Unorm, Usage: gfx.TextureSampled | gfx.TextureCopyDst, Tag: gfx.MemTexture}); err != nil {
+			return err
+		}
+		if err = dev.WriteTexture(s.airNoise, 0, 0, blueNoise()); err != nil {
+			return err
+		}
+	}
 	for _, e := range []struct {
 		dst  *gfx.SamplerID
 		desc gfx.SamplerDesc
@@ -209,7 +218,7 @@ func (s *shared) free(r *Renderer) {
 	for _, b := range []gfx.BufferID{s.joints, s.envSpecU, s.envIrrU, s.capShadowU} {
 		r.Defer(b.Resource())
 	}
-	for _, t := range []gfx.TextureID{s.white, s.whiteLinear, s.flatNormal, s.brdf, s.shadowMap, s.envSpec, s.envIrr,
+	for _, t := range []gfx.TextureID{s.airNoise, s.white, s.whiteLinear, s.flatNormal, s.brdf, s.shadowMap, s.envSpec, s.envIrr,
 		s.capCube, s.capDepth, s.dummyCube} {
 		r.Defer(t.Resource())
 	}

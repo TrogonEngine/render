@@ -18,7 +18,7 @@ const (
 )
 
 // tonemapLens is the tone mapper's feature bit of views with a lens.
-const tonemapLens uint32 = 4
+const tonemapLens uint32 = 16
 
 const (
 	exposureGrid = 16    // TILES in lens.wgsl
@@ -48,7 +48,8 @@ type lensTargets struct {
 	gather  gfx.BindGroupID
 	focus   gfx.BindGroupID
 	post    gfx.BindGroupID // the tone mapper's group with the exposure
-	postHUD bool            // post binds the HUD's picture
+	postAir gfx.TextureID
+	postHUD bool // post binds the HUD's picture
 }
 
 // resize frees what depends on the view's size: the groups, which all bind
@@ -118,7 +119,7 @@ func (r *Renderer) fillLens(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 
 // lensOn reports whether the tone mapper applies a lens to this view.
 func (r *Renderer) lensOn() bool {
-	return r.frame.Balance[0] > 0 || r.frame.Lens[0] > 0 || r.frame.Lens[1] > 0 || r.frame.Lens[3] > 0
+	return r.frame.Balance[0] > 0 || r.frame.Lens[1] > 0 || r.frame.Lens[3] > 0
 }
 
 func (r *Renderer) lensTexture(label string, w, h uint32) (gfx.TextureID, error) {
@@ -252,6 +253,9 @@ func (r *Renderer) lensPost(t *viewTargets) (pipe gfx.PipelineID, group gfx.Bind
 		return 0, 0, false, nil
 	}
 	key := r.tonemapKey(t.outFormat)
+	if r.spatial() {
+		key = r.edgeInputKey()
+	}
 	key.Features |= tonemapLens
 	pipe, ok, failed := r.optional(key)
 	if failed {
@@ -262,22 +266,45 @@ func (r *Renderer) lensPost(t *viewTargets) (pipe gfx.PipelineID, group gfx.Bind
 	}
 	l := &t.lens
 	hud := t.surface && r.hud.scale > 0
-	if l.post != 0 && l.postHUD != hud {
+	air := r.shared.white
+	if t.volume.pipe != 0 {
+		air = t.volume.air
+	}
+	if l.post != 0 && (l.postHUD != hud || l.postAir != air) {
 		r.Defer(l.post.Resource())
 		l.post = 0
 	}
-	if l.post == 0 {
-		b := postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: r.shared.white, AutoExposure: r.shared.white}
+	binding := &l.post
+	if h := t.volume.filter; t.volume.pipe != 0 && h != nil && h.pipe != 0 {
+		// The temporal air buffer alternates each submission. Cache both
+		// lens bindings so the ping-pong does not allocate every frame.
+		dst := &h.frames[h.write]
+		if l.exposure != dst.exposure {
+			r.Defer(dst.lens.Resource())
+			r.Defer(dst.lensHUD.Resource())
+			dst.lens, dst.lensHUD, dst.exposure = 0, 0, l.exposure
+		}
+		air, binding = dst.color, &dst.lens
+		if hud {
+			binding = &dst.lensHUD
+		}
+	}
+	if *binding == 0 {
+		b := r.postBindings(t, r.shared.white)
+		b.AirBuffer = air
 		if hud {
 			b.Prompt = r.hud.texture
 		}
 		if l.exposure != 0 {
 			b.AutoExposure = l.exposure
 		}
-		if l.post, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "lens.post", Layout: r.lay.postPass, Entries: b.entries()}); err != nil {
+		if *binding, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "lens.post", Layout: r.lay.postPass, Entries: b.entries()}); err != nil {
 			return 0, 0, false, err
 		}
-		l.postHUD = hud
+		if binding == &l.post {
+			l.postAir = air
+			l.postHUD = hud
+		}
 	}
-	return pipe, l.post, true, nil
+	return pipe, *binding, true, nil
 }

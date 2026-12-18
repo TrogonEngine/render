@@ -85,6 +85,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	t.viewPlanes, t.viewNear = casterPlanes(vp), vp.Row(3).Sub(vp.Row(2))
 	r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
 	f.OutputSize = mgl32.Vec4{float32(t.nativeW), float32(t.nativeH), 1 / float32(t.nativeW), 1 / float32(t.nativeH)}
+	t.history.fill(f, v, r.stats.Frames+1)
 	t.cascades, t.slots = 0, 0
 	// The AO pass draws ambient occlusion and the sun's contact shadows.
 	contact := f.Soft[1] > 0
@@ -124,6 +125,15 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	}
 	if r.sunShadows(p) && !t.rtOn {
 		r.fitCascades(p, v, t)
+		if shafts := fogRGB(p.Environment.Fog.SunShafts); f.AirColor[3] > 0 && shafts != (mgl32.Vec3{}) {
+			f.SunShafts = shafts.Vec4(f.CascadeSplits[t.cascades-1])
+		}
+	}
+	if t.volume.pipe != 0 {
+		f.CloudSteps[1], f.CloudSteps[2] = float32((t.w+1)/2), float32((t.h+1)/2)
+		if h := t.volume.filter; h != nil && h.pipe != 0 {
+			h.fill(f, v, r.stats.Frames+1)
+		}
 	}
 	f.Counts[3] = uint32(r.cascades())
 
@@ -173,6 +183,14 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	}
 	f.Counts[0] = uint32(n)
 	r.fillProbes(p)
+	if r.temporal() {
+		t.taa.fill(f, v, r.stats.Frames+1)
+		if len(r.motion.batches) > 0 && f.TemporalWeight > 0 {
+			f.MotionActive = 1
+			f.MotionPrevious = t.taa.last.proj.Mul4(t.taa.last.view)
+		}
+	}
+
 	f.Encode(r.frameData[:])
 }
 
@@ -192,6 +210,14 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	}
 	f.SunDir = dir.Vec4(0)
 	f.SunColor = p.Sun.Color.Vec4(p.Sun.Ambient)
+	fillDaylight(f, &p.Environment)
+	fillFog(f, p.Environment.Fog)
+	fillWeather(f, p.Environment.Wind, p.Environment.Clouds)
+	ao := p.Environment.AO
+	f.AoSettings = mgl32.Vec4{orDefaultAO(ao.Radius, .6), min(4, orDefaultAO(ao.Strength, 1)), orDefaultAO(ao.Bias, .03), 0}
+	if ao.ClampToEdge {
+		f.AoSettings[3] = 1
+	}
 	f.Env = mgl32.Vec4{orOne(p.Environment.Intensity), r.exposure(p), float32(r.envMips() - 1), 0}
 	f.Viewport = mgl32.Vec4{float32(w), float32(h), 1 / float32(w), 1 / float32(h)}
 	f.TargetSize = mgl32.Vec4{float32(tw), float32(th), 1 / float32(tw), 1 / float32(th)}
@@ -427,4 +453,11 @@ func sunMatrix(center, dir mgl32.Vec3, radius, size float32) mgl32.Mat4 {
 	vp[12] += dx
 	vp[13] += dy
 	return vp
+}
+
+func orDefaultAO(v, fallback float32) float32 {
+	if v > 0 {
+		return v
+	}
+	return fallback
 }

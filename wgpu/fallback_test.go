@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/trogonengine/core/contracts/gfx"
-	"github.com/trogonengine/render/internal/gpupolicy"
+	"github.com/trogonengine/render/internal/gpulimits"
 )
 
 // TestOpenFallsBackToSoftware: with no backend chosen, a primary backend
@@ -103,7 +103,7 @@ func TestBlockedDriverFallsBack(t *testing.T) {
 func TestGrantedLimitsFallback(t *testing.T) {
 	limits := gfx.BaselineLimits()
 	limits.MaxStorageBuffersPerShaderStage--
-	reason := gpupolicy.CheckBaseline("limited GPU", limits)
+	reason := gpulimits.CheckBaseline("limited GPU", limits)
 	if !errors.Is(reason, gfx.ErrUnsupported) {
 		t.Fatal(reason)
 	}
