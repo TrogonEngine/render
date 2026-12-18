@@ -91,8 +91,9 @@ func boundingSphere(m *gfx.MeshData) (mgl32.Vec3, float32) {
 	inf := float32(math.Inf(1))
 	lo, hi := mgl32.Vec3{inf, inf, inf}, mgl32.Vec3{-inf, -inf, -inf}
 	for v := 0; v+n <= len(m.Vertices); v += n {
-		for a := range 3 {
-			lo[a], hi[a] = min(lo[a], m.Vertices[v+a]), max(hi[a], m.Vertices[v+a])
+		for k := range 3 {
+			x := m.Vertices[v+k]
+			lo[k], hi[k] = extendMin(lo[k], x), extendMax(hi[k], x)
 		}
 	}
 	return lo.Add(hi).Mul(0.5), hi.Sub(lo).Len() / 2
