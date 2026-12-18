@@ -4,6 +4,9 @@
 #include "post_pass.wgsl"
 #include "fullscreen.wgsl"
 #include "present.wgsl"
+#ifdef RCAS
+#include "rcas.wgsl"
+#endif
 
 @vertex fn vs_main(@builtin(vertex_index) i:u32) -> @builtin(position) vec4<f32> {
     return fullscreen(i,0.0);
@@ -72,6 +75,18 @@ fn edge_resolve(p:vec2<i32>) -> vec3<f32> {
 }
 
 @fragment fn fs_main(@builtin(position) pos:vec4<f32>) -> @location(0) vec4<f32> {
+#ifdef RCAS
+    let p=vec2<i32>(pos.xy);
+    var c=edge_sample(p).rgb;
+#ifdef SPATIAL_AA
+    if frame.temporal_weight<=0.0 { c=edge_resolve(p); }
+#endif
+    let x=vec2<i32>(1,0);
+    let y=vec2<i32>(0,1);
+    let sharp=rcas(sqrt(c),sqrt(edge_sample(p-x).rgb),sqrt(edge_sample(p+x).rgb),
+                   sqrt(edge_sample(p-y).rgb),sqrt(edge_sample(p+y).rgb));
+    return present_scene(pos.xy,sharp*sharp);
+#else
 #ifdef TEMPORAL
     if frame.temporal_weight>0.0 {
         // Restore some detail lost to history resampling. Keep the
@@ -91,4 +106,5 @@ fn edge_resolve(p:vec2<i32>) -> vec3<f32> {
     }
 #endif
     return present_scene(pos.xy,edge_resolve(vec2<i32>(pos.xy)));
+#endif
 }

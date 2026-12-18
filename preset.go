@@ -121,9 +121,10 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 	wasInput := r.edgeInputKey()
 	r.aa, r.stats.Preset = aa, name
 	if r.temporal() && !wasTemporal {
-		r.cache.Request(temporalKey())
+		r.cache.Request(temporalKey(), motionKey())
 	}
 	if wasTemporal != r.temporal() {
+		r.motion.release(r)
 		for i := range r.views {
 			t := &r.views[i]
 			t.taa.release(r)
@@ -203,7 +204,7 @@ func (r *Renderer) temporal() bool { return r.aa == AATemporal || r.aa == AATemp
 
 // Both spatial and temporal AA use the graded pre-HUD scene as input.
 func (r *Renderer) spatial() bool {
-	return r.aa == AASpatial || r.aa == AAQuality || r.temporal()
+	return r.aa == AASpatial || r.aa == AAQuality || r.temporal() || r.fsr()
 }
 
 func multisampled(k gfx.PipelineKey, write bool) gfx.PipelineKey {

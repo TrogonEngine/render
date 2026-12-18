@@ -62,6 +62,12 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let m = sum*0.25;
 #else
+#ifdef FSR_INPUT
+    let uv = pos.xy*frame.viewport.zw;
+    let linear = shade_scene(uv,textureLoad(hdr,vec2<i32>(pos.xy),0).rgb);
+    // EASU expects perceptual colour. Store gamma 2 and undo after filtering.
+    let m = sqrt(max(linear,vec3<f32>(0.0)));
+#else
     let screen_uv = pos.xy * frame.output_size.zw;
     var hdr_c: vec3<f32>;
     if (all(frame.output_size.xy == frame.viewport.xy)) {
@@ -70,6 +76,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         hdr_c = textureSampleLevel(hdr, post_sampler, target_uv(screen_uv * frame.viewport.xy), 0.0).rgb;
     }
     let m = shade_scene(screen_uv,hdr_c);
+#endif
 #endif
 #ifdef EDGE_INPUT
     return vec4<f32>(m,sqrt(dot(m,vec3<f32>(0.2126,0.7152,0.0722))));

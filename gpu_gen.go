@@ -119,11 +119,13 @@ type gpuFrame struct {
 	Grade          mgl32.Vec4
 	TemporalClip   mgl32.Mat4
 	TemporalJitter mgl32.Vec4
+	MotionPrevious mgl32.Mat4
+	MotionActive   uint32
 	TemporalWeight float32
 }
 
 // gpuFrameSize is the size of Frame in bytes.
-const gpuFrameSize = 2848
+const gpuFrameSize = 2912
 
 // Encode writes s into b at the WGSL offsets. b has at least gpuFrameSize bytes; padding is left as it is.
 func (s *gpuFrame) Encode(b []byte) {
@@ -316,10 +318,16 @@ func (s *gpuFrame) Encode(b []byte) {
 	for i := range 4 {
 		putF32(b[2816+i*4:], (s.TemporalJitter[i]))
 	}
-	putF32(b[2832:], s.TemporalWeight)
+	for c := range 4 {
+		for r := range 4 {
+			putF32(b[2832+c*16+r*4:], s.MotionPrevious[c*4+r])
+		}
+	}
+	putU32(b[2896:], s.MotionActive)
+	putF32(b[2900:], s.TemporalWeight)
 }
 
-// gpuMaterial is WGSL struct Material (types.wgsl:83).
+// gpuMaterial is WGSL struct Material (types.wgsl:85).
 type gpuMaterial struct {
 	WindBend  mgl32.Vec4
 	BaseColor mgl32.Vec4
@@ -351,7 +359,7 @@ func (s *gpuMaterial) Encode(b []byte) {
 	}
 }
 
-// gpuBvhNode is WGSL struct BvhNode (types.wgsl:94).
+// gpuBvhNode is WGSL struct BvhNode (types.wgsl:96).
 type gpuBvhNode struct {
 	Bmin        mgl32.Vec3
 	LeftOrFirst uint32
@@ -375,7 +383,7 @@ func (s *gpuBvhNode) Encode(b []byte) {
 	putU32(b[28:], s.Count)
 }
 
-// gpuRtInstance is WGSL struct RtInstance (types.wgsl:103).
+// gpuRtInstance is WGSL struct RtInstance (types.wgsl:105).
 type gpuRtInstance struct {
 	Inv0    mgl32.Vec4
 	Inv1    mgl32.Vec4
@@ -407,7 +415,7 @@ func (s *gpuRtInstance) Encode(b []byte) {
 	}
 }
 
-// gpuCullMeshlet is WGSL struct CullMeshlet (types.wgsl:112).
+// gpuCullMeshlet is WGSL struct CullMeshlet (types.wgsl:114).
 type gpuCullMeshlet struct {
 	Sphere mgl32.Vec4
 	Cone   mgl32.Vec4
@@ -435,7 +443,7 @@ func (s *gpuCullMeshlet) Encode(b []byte) {
 	}
 }
 
-// gpuCullJob is WGSL struct CullJob (types.wgsl:121).
+// gpuCullJob is WGSL struct CullJob (types.wgsl:123).
 type gpuCullJob struct {
 	Transform mgl32.Mat4
 	Meshlets  [4]uint32
@@ -465,7 +473,7 @@ func (s *gpuCullJob) Encode(b []byte) {
 	}
 }
 
-// gpuHzbInfo is WGSL struct HzbInfo (types.wgsl:131).
+// gpuHzbInfo is WGSL struct HzbInfo (types.wgsl:133).
 type gpuHzbInfo struct {
 	Levels [16][4]uint32
 	Params [4]uint32
@@ -491,7 +499,7 @@ func (s *gpuHzbInfo) Encode(b []byte) {
 	}
 }
 
-// gpuHzbStep is WGSL struct HzbStep (types.wgsl:138).
+// gpuHzbStep is WGSL struct HzbStep (types.wgsl:140).
 type gpuHzbStep struct {
 	Src [4]uint32
 	Dst [4]uint32
@@ -511,7 +519,7 @@ func (s *gpuHzbStep) Encode(b []byte) {
 	}
 }
 
-// gpuBloomPass is WGSL struct BloomPass (types.wgsl:147).
+// gpuBloomPass is WGSL struct BloomPass (types.wgsl:149).
 type gpuBloomPass struct {
 	Texel  mgl32.Vec4
 	Bounds mgl32.Vec4
@@ -531,7 +539,7 @@ func (s *gpuBloomPass) Encode(b []byte) {
 	}
 }
 
-// gpuShadowPass is WGSL struct ShadowPass (types.wgsl:153).
+// gpuShadowPass is WGSL struct ShadowPass (types.wgsl:155).
 type gpuShadowPass struct {
 	ViewProj mgl32.Mat4
 }
@@ -549,7 +557,7 @@ func (s *gpuShadowPass) Encode(b []byte) {
 	}
 }
 
-// gpuEnvPass is WGSL struct EnvPass (types.wgsl:158).
+// gpuEnvPass is WGSL struct EnvPass (types.wgsl:160).
 type gpuEnvPass struct {
 	SkyZenith  mgl32.Vec4
 	SkyHorizon mgl32.Vec4
@@ -583,7 +591,7 @@ func (s *gpuEnvPass) Encode(b []byte) {
 	}
 }
 
-// gpuBlitPass is WGSL struct BlitPass (types.wgsl:167).
+// gpuBlitPass is WGSL struct BlitPass (types.wgsl:169).
 type gpuBlitPass struct {
 	Origin mgl32.Vec4
 }
@@ -613,7 +621,7 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "box_min_layer", Offset: 16, Size: 16},
 			{Name: "box_max", Offset: 32, Size: 16},
 		}},
-		{Name: "Frame", Size: 2848, Align: 16, Fields: []wgsl.FieldLayout{
+		{Name: "Frame", Size: 2912, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "view_proj", Offset: 0, Size: 64},
 			{Name: "view", Offset: 64, Size: 64},
 			{Name: "proj", Offset: 128, Size: 64},
@@ -668,7 +676,9 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "grade", Offset: 2736, Size: 16},
 			{Name: "temporal_clip", Offset: 2752, Size: 64},
 			{Name: "temporal_jitter", Offset: 2816, Size: 16},
-			{Name: "temporal_weight", Offset: 2832, Size: 4},
+			{Name: "motion_previous", Offset: 2832, Size: 64},
+			{Name: "motion_active", Offset: 2896, Size: 4},
+			{Name: "temporal_weight", Offset: 2900, Size: 4},
 		}},
 		{Name: "Material", Size: 80, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "wind_bend", Offset: 0, Size: 16},
@@ -930,7 +940,7 @@ const groupFrame = 0
 // layoutFrame is the layout of the bindings declared in frame.wgsl.
 func layoutFrame() gfx.BindGroupLayoutDesc {
 	return gfx.BindGroupLayoutDesc{Label: "frame", Entries: []gfx.BindingLayout{
-		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 2848},
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 2912},
 	}}
 }
 
@@ -942,7 +952,7 @@ type frameBindings struct {
 // entries returns the bind-group entries, in binding order.
 func (r *frameBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
-		{Binding: 0, Buffer: r.Frame, Size: 2848},
+		{Binding: 0, Buffer: r.Frame, Size: 2912},
 	}
 }
 
@@ -1261,6 +1271,7 @@ func layoutTemporalPass() gfx.BindGroupLayoutDesc {
 		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
 		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 	}}
 }
 
@@ -1269,6 +1280,7 @@ type temporalPassBindings struct {
 	TaaScene    gfx.TextureID // @binding(0) taa_scene: texture_2d<f32>
 	TaaDepth    gfx.TextureID // @binding(1) taa_depth: texture_depth_2d
 	TaaPrevious gfx.TextureID // @binding(2) taa_previous: texture_2d<f32>
+	TaaMotion   gfx.TextureID // @binding(3) taa_motion: texture_2d<f32>
 }
 
 // entries returns the bind-group entries, in binding order.
@@ -1277,5 +1289,6 @@ func (r *temporalPassBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 0, Texture: r.TaaScene},
 		{Binding: 1, Texture: r.TaaDepth},
 		{Binding: 2, Texture: r.TaaPrevious},
+		{Binding: 3, Texture: r.TaaMotion},
 	}
 }

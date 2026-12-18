@@ -9,6 +9,12 @@ import (
 
 func programLayout(name string) []gfx.VertexBufferLayout {
 	v := meshVertexLayout()
+	if name == motionShader {
+		v[1].Stride = motionStride
+		for i := uint32(0); i < 4; i++ {
+			v[1].Attributes = append(v[1].Attributes, gfx.VertexAttribute{Location: 10 + i, Offset: instanceStride + i*16, Format: gfx.VertexFloat32x4})
+		}
+	}
 	if name == pickShader || name == pickMaskShader {
 		v[1].Attributes = append(v[1].Attributes, gfx.VertexAttribute{Location: 13, Offset: 88, Format: gfx.VertexUint32})
 	}

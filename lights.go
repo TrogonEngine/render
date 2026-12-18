@@ -181,6 +181,10 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	r.fillProbes(p)
 	if r.temporal() {
 		t.taa.fill(f, v, r.stats.Frames+1)
+		if len(r.motion.batches) > 0 && f.TemporalWeight > 0 {
+			f.MotionActive = 1
+			f.MotionPrevious = t.taa.last.proj.Mul4(t.taa.last.view)
+		}
 	}
 	f.Encode(r.frameData[:])
 }

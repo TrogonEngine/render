@@ -8,8 +8,8 @@ import (
 // The two native-resolution surfaces alternate after successful submissions.
 // Each holds display-linear colour and the square root of reverse-Z in alpha.
 type temporalFrame struct {
-	color             gfx.TextureID
-	input, plain, hud gfx.BindGroupID
+	color                   gfx.TextureID
+	input, plain, hud, pair gfx.BindGroupID
 }
 
 type temporalCamera struct {
@@ -19,10 +19,13 @@ type temporalCamera struct {
 }
 
 type temporalTargets struct {
-	frames     [2]temporalFrame
-	last, next temporalCamera
-	write      int
-	encoded    bool
+	generated      gfx.TextureID
+	generatedFrame uint64
+	velocity       gfx.TextureID
+	frames         [2]temporalFrame
+	last, next     temporalCamera
+	write          int
+	encoded        bool
 }
 
 func temporalKey() gfx.PipelineKey { return fullscreenKey(temporalShader, 0, hdrFormat) }
@@ -30,12 +33,15 @@ func temporalKey() gfx.PipelineKey { return fullscreenKey(temporalShader, 0, hdr
 func (h *temporalTargets) release(r *Renderer) {
 	for _, s := range h.frames {
 		r.Defer(s.input.Resource())
+		r.Defer(s.pair.Resource())
 		r.Defer(s.plain.Resource())
 		r.Defer(s.hud.Resource())
 	}
 	for _, s := range h.frames {
 		r.Defer(s.color.Resource())
 	}
+	r.Defer(h.velocity.Resource())
+	r.Defer(h.generated.Resource())
 	*h = temporalTargets{}
 }
 
@@ -110,9 +116,18 @@ func (r *Renderer) resolveTemporal(ctx *gfx.PassContext, t *viewTargets, group *
 		}
 		s.color = id
 	}
+	if r.frame.MotionActive != 0 {
+		if ok, err := r.drawMotion(ctx, t); err != nil || !ok {
+			return false, err
+		}
+	}
 	dst := &h.frames[h.write]
 	if dst.input == 0 {
-		b := temporalPassBindings{TaaScene: t.edges.color, TaaDepth: t.depth, TaaPrevious: h.frames[1-h.write].color}
+		velocity := h.velocity
+		if velocity == 0 {
+			velocity = r.shared.white
+		}
+		b := temporalPassBindings{TaaMotion: velocity, TaaScene: t.edges.color, TaaDepth: t.depth, TaaPrevious: h.frames[1-h.write].color}
 		id, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "taa.input", Layout: r.lay.temporalPass, Entries: b.entries()})
 		if err != nil {
 			return false, err

@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image"
 	"math"
 	"os"
@@ -228,6 +229,9 @@ func TestTemporalImage(t *testing.T) {
 		return b.Pixels
 	}
 	first := draw()
+	if _, ok, err := r.InterpolateView(0); err != nil || ok {
+		t.Fatal("interpolation on first frame", err)
+	}
 	stable := ids()
 	var img []byte
 	for range 8 {
@@ -283,6 +287,9 @@ func TestTemporalImage(t *testing.T) {
 	if !bytes.Equal(first, draw()) {
 		t.Fatal("camera cut retained history")
 	}
+	if _, ok, err := r.InterpolateView(0); err != nil || ok {
+		t.Fatal("interpolation across camera cut", err)
+	}
 	p.Views[0].Lens.Cut = false
 	draw()
 	// Pan the camera by exactly six pixels at the depth of the triangle.
@@ -311,5 +318,46 @@ func TestTemporalImage(t *testing.T) {
 		if !bytes.Equal(img[i:i+4], first[:4]) {
 			t.Fatal("trail after disocclusion", i, img[i:i+4])
 		}
+	}
+
+	// A moving part travels 1/8 of the NDC width unit horizontally.
+	// Motion is measured independently of camera jitter and packet order.
+	if r.views[0].taa.velocity != 0 {
+		t.Fatal("allocated motion target for untracked geometry")
+	}
+	p.Views[0].View = mgl32.Ident4()
+	p.Instances[0].MotionID = 13
+	p.Instances[0].Transform = mgl32.Translate3D(-1.15, -.78, -2).Mul4(mgl32.Scale3D(2.3, 1.55, 1))
+	draw()
+	p.Instances[0].Transform[12] += .25 / p.Views[0].Proj[0]
+	draw()
+	velocity := make([]byte, w*h*8)
+	if err := dev.ReadTextureRegion(r.views[0].taa.velocity, w, h, velocity); err != nil {
+		t.Fatal(err)
+	}
+	// Half precision -0.125, 0, 0.05 and 1. Allow rounding and subnormal residuals on the zero axis.
+	off := 8 * (42*w + 35)
+	dx := binary.LittleEndian.Uint16(velocity[off:])
+	dy := binary.LittleEndian.Uint16(velocity[off+2:]) & 0x7fff
+	z := binary.LittleEndian.Uint16(velocity[off+4:])
+	valid := binary.LittleEndian.Uint16(velocity[off+6:])
+	if dx < 0xafff || dx > 0xb001 || dy > 0x0400 || z < 0x2a65 || z > 0x2a67 || valid != 0x3c00 || binary.LittleEndian.Uint64(velocity) != 0 {
+		t.Fatalf("motion target %04x %04x %04x %04x", dx, dy, z, valid)
+	}
+
+	before := r.Stats().Frames
+	id, ok, err := r.InterpolateView(0)
+	if err != nil || !ok {
+		t.Fatal("interpolation", err)
+	}
+	mid := make([]byte, w*h*4)
+	if err := gfx.ReadPixelsRegion(dev, id, gfx.FormatRGBA8Unorm, w, h, mid); err != nil {
+		t.Fatal(err)
+	}
+	if mid[inside+1] < 150 || mid[0] != first[0] {
+		t.Fatal("wrong midpoint colour", mid[inside:inside+4])
+	}
+	if again, ok, err := r.InterpolateView(0); err != nil || !ok || id != again || r.Stats().Frames != before {
+		t.Fatal("interpolation advanced history", err)
 	}
 }

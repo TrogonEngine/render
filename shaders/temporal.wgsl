@@ -3,6 +3,7 @@
 #include "frame.wgsl"
 #include "temporal_pass.wgsl"
 #include "fullscreen.wgsl"
+#include "reproject.wgsl"
 
 @vertex fn vs_main(@builtin(vertex_index) i:u32) -> @builtin(position) vec4<f32> {
     return fullscreen(i,0.0);
@@ -44,9 +45,7 @@ fn recenter(p:vec2<i32>, last:vec2<i32>, c:vec4<f32>) -> vec4<f32> {
     if frame.temporal_weight<=0.0 {return current;}
 
     let uv = pos.xy*frame.output_size.zw;
-    let old = frame.temporal_clip*vec4<f32>(uv.x*2.0-1.0,1.0-uv.y*2.0,depth,1.0);
-    if old.w<=0.0 {return recenter(p,last,current);}
-    let ndc = old.xyz/old.w;
+    let ndc = previous_ndc(uv,depth);
     if any(abs(ndc.xy)>vec2<f32>(1.0)) || ndc.z<0.0 || ndc.z>1.0 {return recenter(p,last,current);}
     let prev = (ndc.xy*vec2<f32>(0.5,-0.5)+0.5)*frame.output_size.xy;
     let motion = length(prev-pos.xy);

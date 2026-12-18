@@ -527,6 +527,19 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		if err != nil {
 			return err
 		}
+		if r.fsr() {
+			easu, ok, failed := r.ready(easuKey())
+			if failed {
+				return errBuiltinFailed
+			}
+			if !ok {
+				return nil
+			}
+			if err := r.encodeLow(ctx, t, input, group); err != nil {
+				return err
+			}
+			input, group = easu, t.edges.upscale
+		}
 		c.BeginPass(gfx.RenderPassDesc{Label: "aa.scene", Color: gfx.ColorAttachment{Target: t.edges.color, Load: gfx.LoadClear}, Width: ctx.Width, Height: ctx.Height})
 		c.SetPipeline(input)
 		c.SetBindGroup(0, ctx.FrameGroup)

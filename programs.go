@@ -145,6 +145,7 @@ func builtinPrograms() []builtinProgram {
 	rtGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.rtResolvePass} }
 	return []builtinProgram{
 		{LitShader, "lit.wgsl", "vs_main", "fs_main", meshGroups, true, litFeatures()},
+		{motionShader, "motion.wgsl", "vs_main", "fs_main", meshGroups, true, nil},
 		{pickShader, "pick.wgsl", "vs_main", "fs_main", meshGroups, true, nil},
 		{pickMaskShader, "pick.wgsl", "vs_main", "fs_mask", meshGroups, true, nil},
 		{depthShader, "depth.wgsl", "vs_main", "", meshGroups, true, nil},
@@ -166,16 +167,22 @@ func builtinPrograms() []builtinProgram {
 		}, false, nil},
 		{tonemapShader, "post.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
-		}, false, []string{"SRGB_OUT", "FXAA", "EDGE_INPUT", "SUPERSAMPLE"}},
+		}, false, []string{"SRGB_OUT", "FXAA", "EDGE_INPUT", "SUPERSAMPLE", "FSR_INPUT"}},
 		{tonemapMSShader, "post.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass, l.airSamples}
 		}, false, []string{"SRGB_OUT", "AIR_SAMPLES", "EDGE_INPUT"}},
+		{interpolateShader, "interpolate.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.temporalPass}
+		}, false, nil},
 		{temporalShader, "temporal.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.temporalPass}
 		}, false, nil},
+		{easuShader, "easu.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
+		}, false, nil},
 		{spatialShader, "spatial.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
-		}, false, []string{"SRGB_OUT", "TEMPORAL"}},
+		}, false, []string{"SRGB_OUT", "TEMPORAL", "RCAS", "SPATIAL_AA"}},
 		{bloomDownShader, "bloom.wgsl", "vs_main", "fs_down", bloomGroups, false, []string{"FIRST"}},
 		{bloomUpShader, "bloom.wgsl", "vs_main", "fs_up", bloomGroups, false, nil},
 		{rtResolveAO, "rt_resolve.wgsl", "vs_main", "fs_ao", rtGroups, false, nil},
@@ -258,6 +265,12 @@ func (r *Renderer) tonemapKey(out gfx.TextureFormat) gfx.PipelineKey {
 	if r.spatial() {
 		if r.temporal() {
 			f |= 2 // TEMPORAL
+		}
+		if r.fsr() {
+			f |= 4 // RCAS
+			if r.aa == AASpatial || r.aa == AAQuality || r.temporal() {
+				f |= 8
+			}
 		}
 		return fullscreenKey(spatialShader, f, out)
 	}
