@@ -458,7 +458,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(envSkyShader, 0, hdrFormat), fullscreenKey(envSpecShader, 0, hdrFormat),
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
 		volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
-		fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat),
+	}
+	if !r.cfg.DisableRayTracing {
+		keys = append(keys, fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat))
 	}
 	for _, k := range keys {
 		switch k.Shader {
