@@ -83,6 +83,10 @@ This adds no render target or pass. Reading the multisampled attachments uses ba
 
 For large single-camera views, `render.Config{SeparateShadowCasters: true}` separates offscreen rigid shadow casters into their own batches. They still draw in the light frusta. Shared cameras and probes keep the full set.
 
+### Filtering moving mist
+
+Set `Config.TemporalAtmosphere` to `true` to reduce grain in half-resolution fog and clouds. Each view reuses samples from earlier frames, independently of scene anti-aliasing. Set `Lens.Cut` on the first frame after a camera cut to discard the previous view’s history.
+
 ## Wind and foliage
 
 Set the field on each frame packet. One field supports up to four finite corridors. The example sends a gust through a valley extending down the negative Z axis.
