@@ -417,3 +417,32 @@ func TestCasterPlaneScale(t *testing.T) {
 		}
 	}
 }
+
+func TestShadowReach(t *testing.T) {
+	light := mgl32.Vec4{2, -3, 1, 4}
+	for _, tc := range []struct {
+		x    float32
+		want bool
+	}{{6.999999, true}, {7, true}, {7.000001, false}} {
+		if got := reaches(mgl32.Vec4{tc.x, -3, 1, 1}, light); got != tc.want {
+			t.Errorf("caster at x=%g: reaches=%t, want %t", tc.x, got, tc.want)
+		}
+	}
+	for _, r := range []float32{0, -1} {
+		if !reaches(mgl32.Vec4{5000, 0, 0, 1}, mgl32.Vec4{0, 0, 0, r}) {
+			t.Errorf("nonpositive light range %g rejected caster", r)
+		}
+	}
+	rng := rand.New(rand.NewPCG(29, 37))
+	sphere := func() mgl32.Vec4 {
+		return mgl32.Vec4{rng.Float32()*40 - 20, rng.Float32()*40 - 20, rng.Float32()*40 - 20, rng.Float32() * 20}
+	}
+	for range 10000 {
+		s, l := sphere(), sphere()
+		d, r := s.Vec3().Sub(l.Vec3()), s[3]+l[3]
+		want := l[3] <= 0 || d.Dot(d) <= r*r
+		if reaches(s, l) != want {
+			t.Fatalf("caster %v, light %v: want reaches=%t", s, l, want)
+		}
+	}
+}

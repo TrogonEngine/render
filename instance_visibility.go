@@ -45,7 +45,12 @@ func (r *Renderer) packetCamera(p *gfx.FramePacket, shadows bool) instanceCamera
 		return instanceCamera{}
 	}
 	v := &p.Views[0]
-	vp := v.Proj.Mul4(v.View)
+	return cameraFrustum(v.Proj.Mul4(v.View), shadows)
+}
+
+// Cache the near-plane length with the side and far planes. A view can
+// test thousands of batches and decals against the same projection.
+func cameraFrustum(vp mgl32.Mat4, shadows bool) instanceCamera {
 	near := vp.Row(3).Sub(vp.Row(2))
 	return instanceCamera{planes: casterPlanes(vp), near: near, nearLength: near.Vec3().Len(), enabled: true, shadows: shadows}
 }

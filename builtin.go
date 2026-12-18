@@ -185,10 +185,9 @@ func (r *Renderer) batchInView(b batch, t *viewTargets) bool {
 	if b.shadowOnly {
 		return false
 	}
-	near, n := t.viewNear, t.viewNear.Vec3().Len()
 	for k := range b.count {
 		s := r.spheres[r.order[b.first+k]]
-		if near.Vec3().Dot(s.Vec3())+near[3] >= -s[3]*n && t.viewPlanes.inside(s) {
+		if t.frustum.contains(s) {
 			return true
 		}
 	}
@@ -201,8 +200,9 @@ func reaches(s, reach mgl32.Vec4) bool {
 	if reach[3] <= 0 {
 		return true
 	}
-	d, r := s.Vec3().Sub(reach.Vec3()), s[3]+reach[3]
-	return d.Dot(d) <= r*r
+	dx, dy, dz := s[0]-reach[0], s[1]-reach[1], s[2]-reach[2]
+	r := s[3] + reach[3]
+	return dx*dx+dy*dy+dz*dz <= r*r
 }
 
 // inside is false when the sphere (xyz centre, w radius) is wholly

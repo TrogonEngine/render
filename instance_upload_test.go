@@ -103,7 +103,7 @@ func TestInstanceBoundsAndFrustum(t *testing.T) {
 	rng := rand.New(rand.NewPCG(73, 40))
 	vp := gfx.PerspectiveReverseZ(1, 2, .1).Mul4(mgl32.HomogRotate3DY(.42))
 	near := vp.Row(3).Sub(vp.Row(2))
-	cam := instanceCamera{planes: casterPlanes(vp), near: near, nearLength: near.Vec3().Len()}
+	cam := cameraFrustum(vp, false)
 	for i := range 4096 {
 		var model mgl32.Mat4
 		for j := range model {
@@ -118,7 +118,7 @@ func TestInstanceBoundsAndFrustum(t *testing.T) {
 			t.Fatal("instance bounds changed", i, c, scale)
 		}
 		sphere := c.Vec4(scale)
-		want := near.Vec3().Dot(c)+near[3] >= -scale*cam.nearLength
+		want := near.Vec3().Dot(c)+near[3] >= -scale*near.Vec3().Len()
 		for _, plane := range cam.planes {
 			if plane.normal.Dot(c)+plane.offset < -scale*plane.length {
 				want = false

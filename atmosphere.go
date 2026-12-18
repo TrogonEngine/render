@@ -223,7 +223,7 @@ func (p decalPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	for k, i := range d.order {
-		if near := t.viewNear; near.Vec3().Dot(d.bound[k].Vec3())+near[3] < -d.bound[k][3]*near.Vec3().Len() || !t.viewPlanes.inside(d.bound[k]) {
+		if !t.frustum.contains(d.bound[k]) {
 			continue
 		}
 		if drawn == gfx.MaxDecals {
