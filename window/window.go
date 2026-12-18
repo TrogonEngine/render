@@ -79,6 +79,9 @@ type Config struct {
 	OnCloseRequest func() bool
 	// NoVSync turns vertical sync off.
 	NoVSync bool
+	// PreferCanvasFormat permits RGBA8 or BGRA8 on WebGPU. Leave disabled
+	// for DrawFrame overlays, which require BGRA8.
+	PreferCanvasFormat bool
 	// LowPower asks gogpu for the power-saving adapter (an integrated
 	// GPU). The default is the high-performance one, so a hybrid laptop
 	// draws on its discrete GPU (§15.12). The GOGPU_POWER_PREFERENCE
@@ -237,6 +240,7 @@ func New(cfg Config) *Plugin {
 		WithVSync(!cfg.NoVSync).
 		WithOptionalFeatures(gpupolicy.OptionalFeatures).
 		WithContinuousRender(cfg.NeedsDraw == nil)
+	gc.PreferCanvasFormat = cfg.PreferCanvasFormat
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
 	p := &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc)}
 	p.display = p.gp
