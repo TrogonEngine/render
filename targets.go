@@ -152,8 +152,9 @@ type viewTargets struct {
 	occ occlusionTargets // the depth pyramid and last frame's visible meshlets
 
 	// Shadow maps: one uniform and group per atlas layer.
-	shadowU []gfx.BufferID
-	shadowG []gfx.BindGroupID
+	casterGroups []gfx.BindGroupID
+	shadowU      []gfx.BufferID
+	shadowG      []gfx.BindGroupID
 
 	// This frame's shadow casters.
 	cascades int
@@ -591,6 +592,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	r.Defer(t.frameGroup.Resource())
 	r.Defer(t.uniform.Resource())
 	t.frameGroup, t.uniform = 0, 0
+	t.freeCasterGroups(r)
 	for k := range t.shadowU {
 		r.Defer(t.shadowG[k].Resource())
 		r.Defer(t.shadowU[k].Resource())

@@ -169,3 +169,11 @@ CGO_ENABLED=0 GOD3_GFX_BACKEND=vulkan go test -count=1 -run '^TestPropVisibility
 ```
 
 Use a target GPU to measure actual frame time. Check moving cameras, shadowed interiors, the busiest outdoor view and transitions between areas. Compare the slowest frames as well as the average. The image test compares rendered pixels against the same packet with early rejection disabled.
+
+## GPU shadow culling
+
+Enable `render.Config.GPUShadowCulling` for scenes where many objects share a mesh and only scattered groups cast into each shadow map. The renderer uploads the sorted bounding spheres once per frame. For each sun cascade and local shadow map, compute shaders compact the survivors and issue one indirect draw per eligible batch. The same instance data drives masked, skinned and morphed shadows.
+
+Batches below 256 instances, probe captures and devices without the required storage or compute support keep CPU culling. The option defaults to off. The extra GPU buffers cost about 117 bytes per slot of instance buffer capacity. Contiguous batches with few gaps can be faster on the CPU. Compare frame times as well as draw counts.
+
+`Renderer.GPUShadowStats()` reports eligible batches, candidate instances and dispatched shadow layers for the latest frame. `RenderStats.CulledCasters` counts CPU rejections only. Reading survivor counts back from the GPU would stall the rendering loop.

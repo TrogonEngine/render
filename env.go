@@ -388,7 +388,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: gfx.DepthAttachment{Target: s.shadowMap, Layer: 0}})
 		c.SetBindGroup(0, s.capFrameG[0])
 		c.SetBindGroup(1, s.capShadowG)
-		r.drawCasters(sunVP, mgl32.Vec4{})
+		r.drawCasters(sunVP, mgl32.Vec4{}, false)
 		c.EndPass()
 	}
 	// Every face shades the lights that reach the probe's box, brightest
