@@ -157,3 +157,71 @@ func TestSkinnedLevels(t *testing.T) {
 		t.Fatalf("a hand held to the camera is drawn at level %d", near)
 	}
 }
+
+func skinnedCrowd(t testing.TB, count int) (*Renderer, *gfx.FramePacket) {
+	t.Helper()
+	r, d := newRenderer(t, null.Config{}, Config{ShadowSize: 64, ProbeSize: 16})
+	t.Cleanup(func() { closeAll(t, r, d) })
+	const jointCount = 64
+	data := cube()
+	data.Skin = make([]gfx.Influence, 3)
+	for i := range data.Skin {
+		data.Skin[i] = gfx.Influence{Joints: [4]uint16{jointCount - 1, 0}, Weights: [4]float32{.5, .5}}
+	}
+	id, err := r.CreateMesh(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := packet([]gfx.MeshID{id}, count)
+	for i := range p.Instances {
+		idx, joints := p.AddPalette(jointCount)
+		p.Instances[i].Palette = idx
+		for j := range joints {
+			joints[j] = mgl32.HomogRotate3DY(float32(i+j) * .03)
+			joints[j][13] = float32(j) * .01
+		}
+	}
+	if err := r.prepareInstances(p); err != nil {
+		t.Fatal(err)
+	}
+	return r, p
+}
+
+// Compare the sphere passed to shadow culling with the full matrix
+// calculation for joints with rotation, reflection and nonuniform stretch.
+func TestSkinnedShadowBounds(t *testing.T) {
+	r, p := skinnedCrowd(t, 32)
+	m, _ := r.meshes.Get(meshHandle(p.Instances[0].Mesh))
+	for j := range p.Joints {
+		p.Joints[j] = p.Joints[j].Mul4(mgl32.Scale3D(float32(j%7)-3, float32(j%11)*.3, float32(j%5)-2))
+	}
+	if err := r.prepareInstances(p); err != nil {
+		t.Fatal(err)
+	}
+	for i, pal := range p.Palettes {
+		radius := m.radius
+		for _, joint := range p.Joints[pal.First:][:pal.Count] {
+			delta := joint.Mul4x1(m.center.Vec4(1)).Vec3().Sub(m.center)
+			radius = max(radius, delta.Len()+m.radius*maxScale(joint))
+		}
+		center := p.Instances[i].Transform.Mul4x1(m.center.Vec4(1)).Vec3()
+		if want := center.Vec4(radius); r.spheres[i] != want {
+			t.Fatalf("instance %d: got %v, want %v", i, r.spheres[i], want)
+		}
+	}
+}
+
+// Exercise the whole preparation path, including joint packing, culling
+// bounds and batching, with independent palettes for a crowd.
+func BenchmarkPrepareSkinnedCrowd(b *testing.B) {
+	r, p := skinnedCrowd(b, 512)
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := r.prepareInstances(p); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if len(r.order) != len(p.Instances) {
+		b.Fatalf("prepared %d of %d instances", len(r.order), len(p.Instances))
+	}
+}

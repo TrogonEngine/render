@@ -983,10 +983,11 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				// transformed bind sphere. Include moving extremities when
 				// deciding which cascades can skip this caster.
 				for j := range joints {
-					delta := joints[j].Mul4x1(m.center.Vec4(1)).Vec3().Sub(m.center)
-					scale := maxScale(joints[j])
+					center, scale := instanceBounds(&joints[j], m.center)
+					dx, dy, dz := center[0]-m.center[0], center[1]-m.center[1], center[2]-m.center[2]
+					distance := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
 					stretch = max(stretch, scale)
-					radius = max(radius, delta.Len()+bind*scale)
+					radius = max(radius, distance+bind*scale)
 				}
 				shape.grow = radius - m.radius
 			}
