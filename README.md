@@ -45,18 +45,45 @@ the active filter. Explicit choices persist when the preset changes.
 | `AAMSAA4x` | Four geometry samples per pixel and a resolve into HDR. The software backend rejects this choice. |
 | `AASpatial` | One geometry sample per pixel. Reconstruct edges at output resolution after lens effects, fog and grading. |
 | `AAQuality` | Combine 4× MSAA with the spatial pass. On the software backend this resolves to `AASpatial`. |
+| `AATemporal` | Jitter one geometry sample per pixel and accumulate the full scene at output resolution. |
+| `AATemporal4x` | Combine temporal AA with 4× MSAA. The software backend falls back to `AATemporal`. |
 | `AAOff` | One sample per pixel with no edge filter. |
 
 The zero value preserves reference rendering. It uses MSAA 4× for Default
 and High on supported hardware and leaves all other views unfiltered.
 Use `AAAuto` to opt into filtering for single-sampled views as well.
 FXAA uses viewport-clamped samples, including at reduced resolution. It can
-soften high-contrast texture details. All of these modes work on the current frame alone. Fine moving details
-can still shimmer. The spatial pass uses one extra RGBA16F target per view
-at the output bucket size (8 bytes per pixel). The HUD is composited
-afterwards and retains its native sharpness.
+soften high-contrast texture details. Spatial and temporal modes share one
+extra RGBA16F surface per view at the output bucket size (8 bytes per pixel).
+Both composite the HUD after filtering.
 
-For foliage and fading geometry, set `Config{AntiAliasing: AAQuality, SampleCoverage: true}`.
+### Full-scene temporal AA
+
+Use `render.Config{AntiAliasing: render.AATemporal}` for a moving camera.
+Each view starts with a centred spatially filtered frame. The renderer then
+cycles through eight subpixel positions. It accumulates display-linear
+colour after atmosphere, bloom, lens effects and grading. Two additional
+RGBA16F surfaces per view store colour and depth, adding 16 bytes per
+allocated output pixel over spatial AA. No per-object history is required.
+
+Keep each camera in a stable view slot. Set `View.Lens.Cut` on the first
+frame of each new shot. For a floating world, supply the absolute
+`View.Lens.Origin` every frame, even with motion blur disabled. A change of
+projection, target or dimensions, a large camera jump, a skipped view or
+an incomplete submission resets accumulation. Custom geometry shaders
+should use the supplied jittered `frame.view_proj` for rasterization.
+Picking and shadow fitting use the stable camera.
+
+The resolve projects scene depth into the previous camera, rejects depths
+that disagree and limits old colour to the local 3×3 neighbourhood. It
+reconstructs uncovered pixels from the current frame. Independent motion
+such as flapping wings, particles or wind has no per-object velocity
+buffer. Fast changes can still soften or leave short trails. Use
+`SetAntiAliasing(render.AAQuality)` to compare with spatial AA at 4× MSAA.
+
+### Foliage and capture settings
+
+For foliage and fading geometry, set `Config{AntiAliasing: AATemporal4x, SampleCoverage: true}`.
 On 4× MSAA targets, built-in lit materials estimate leaf coverage at each
 sample and divide the samples between detail levels. This can reduce visible
 grain during transitions. It adds fragment work and may shade more edges.
@@ -78,7 +105,7 @@ Allow four times the scene pixels and ensure the doubled allocation bucket
 fits the device texture limit. Adding MSAA on top costs 16 geometry samples
 per output pixel. For scaled interactive views use 0.75 or 0.5 instead.
 
-Run `go test -count=1 -v . -run '^Test(AntiAliasing|Supersampling)'` for the software check.
+Run `go test -count=1 -v . -run '^Test(AntiAliasing|Supersampling|Temporal)'` for the software check.
 On a Vulkan machine, set `GOD3_GFX_BACKEND=vulkan` to include MSAA. Set
 `TROGON_AA_OUT` to an existing directory to save the native-resolution PNGs.
 

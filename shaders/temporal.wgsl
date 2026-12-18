@@ -116,7 +116,7 @@ fn recenter(p:vec2<i32>, last:vec2<i32>, c:vec4<f32>) -> vec4<f32> {
     // Reduce reliance on camera motion for animated surfaces, wind and
     // particles whose previous position is not described by scene depth.
     let reactive = smoothstep(0.025,0.18+sigma.x,change);
-    let trust = 1.0-reactive*mix(0.22,0.88,moving);
+    let trust = 1.0-reactive*mix(0.035,0.88,moving);
     if trust<0.2 {return recenter(p,last,current);}
     let weight = frame.temporal_weight*trust*min(1.0,2.0*total);
     let result = mix(rgb,from_ycocg(bounded),weight);

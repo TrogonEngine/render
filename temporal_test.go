@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"image"
 	"math"
 	"os"
 	"testing"
@@ -122,6 +123,44 @@ func TestTemporalTargets(t *testing.T) {
 	}
 }
 
+func TestTemporalHUD(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{SurfaceWidth: 320, SurfaceHeight: 180}, Config{AntiAliasing: AAQuality})
+	defer closeAll(t, r, dev)
+	p := packet(nil, 0)
+	p.Views[0].Target = gfx.TargetSurface
+	overlay := image.NewRGBA(image.Rect(0, 0, 48, 24))
+	for _, mode := range []AntiAliasing{AAQuality, AATemporal4x, AATemporal} {
+		if err := r.SetAntiAliasing(mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.PrewarmBuiltins(dev.SurfaceFormat()); err != nil {
+			t.Fatal(err)
+		}
+		for i, img := range []*image.RGBA{nil, overlay, overlay, nil, nil} {
+			if err := r.SetSurfaceHUD(img, 1); err != nil {
+				t.Fatal(err)
+			}
+			p.Frame++
+			if err := r.Render(p); err != nil {
+				t.Fatal(err)
+			}
+			if (r.frame.TemporalWeight > 0) != (mode != AAQuality && i > 0) {
+				t.Fatal("stale or missing history", mode, i)
+			}
+			if (r.Stats().SceneSamples == 4) != (mode != AATemporal) {
+				t.Fatal("sample count", mode, r.Stats().SceneSamples)
+			}
+		}
+		if mode != AAQuality {
+			for _, f := range r.views[0].taa.frames {
+				if f.plain == 0 || f.hud == 0 || f.plain == f.hud {
+					t.Fatal("missing separate HUD bindings", mode)
+				}
+			}
+		}
+	}
+}
+
 func TestTemporalImage(t *testing.T) {
 	backend := gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))
 	if backend == "" {
@@ -236,7 +275,7 @@ func TestTemporalImage(t *testing.T) {
 	}
 	baseline, filtered := edgeError(first), edgeError(img)
 	t.Logf("straight edge mean absolute coverage error %.3f -> %.3f", baseline, filtered)
-	if filtered >= baseline*.75 {
+	if filtered >= baseline*.5 {
 		t.Fatal("temporal coverage failed to improve on a centred spatial sample")
 	}
 
@@ -246,6 +285,21 @@ func TestTemporalImage(t *testing.T) {
 	}
 	p.Views[0].Lens.Cut = false
 	draw()
+	// Pan the camera by exactly six pixels at the depth of the triangle.
+	// The vacated strip must clear even with motion blur disabled.
+	p.Views[0].View = mgl32.Translate3D(24/(w*p.Views[0].Proj[0]), 0, 0)
+	img = draw()
+	if r.frame.TemporalWeight == 0 {
+		t.Fatal("camera pan reset history")
+	}
+	for y := 20; y < 46; y++ {
+		for dx := 0; dx < 5; dx++ {
+			i := 4 * (y*w + x + dx)
+			if !bytes.Equal(img[i:i+4], first[:4]) {
+				t.Fatal("pan left a trail", x+dx, y)
+			}
+		}
+	}
 	p.Instances[0].Color = mgl32.Vec4{0, 1, 0, 1}
 	img = draw()
 	if int(img[inside]) > dark+3 || int(img[inside+1]) < lit-3 {
