@@ -56,8 +56,8 @@ func stopped(stop *atomic.Bool, index int) bool {
 // boxes a leaf. b.order lists the boxes leaf by leaf.
 func (b *bvhBuilder) build(leafMax int) {
 	n := len(b.lo)
-	b.mid = b.mid[:0]
-	b.order = b.order[:0]
+	b.mid = slices.Grow(b.mid[:0], n)
+	b.order = slices.Grow(b.order[:0], n)
 	for i := range n {
 		if stopped(b.stop, i) {
 			return
@@ -74,6 +74,22 @@ func (b *bvhBuilder) build(leafMax int) {
 	b.split(0, leafMax)
 }
 
+// WebAssembly lowers floating-point min/max to runtime calls. Interior
+// coordinates can skip those calls. Keep min/max for signed zero and NaNs.
+func extendMin(bound, x float32) float32 {
+	if runtime.GOARCH == "wasm" && x >= bound && x != 0 {
+		return bound
+	}
+	return min(bound, x)
+}
+
+func extendMax(bound, x float32) float32 {
+	if runtime.GOARCH == "wasm" && x <= bound && x != 0 {
+		return bound
+	}
+	return max(bound, x)
+}
+
 func (b *bvhBuilder) bounds(first, count uint32) (lo, hi, clo, chi mgl32.Vec3) {
 	inf := float32(math.Inf(1))
 	lo, clo = mgl32.Vec3{inf, inf, inf}, mgl32.Vec3{inf, inf, inf}
@@ -83,8 +99,8 @@ func (b *bvhBuilder) bounds(first, count uint32) (lo, hi, clo, chi mgl32.Vec3) {
 			return
 		}
 		for k := range 3 {
-			lo[k], hi[k] = min(lo[k], b.lo[i][k]), max(hi[k], b.hi[i][k])
-			clo[k], chi[k] = min(clo[k], b.mid[i][k]), max(chi[k], b.mid[i][k])
+			lo[k], hi[k] = extendMin(lo[k], b.lo[i][k]), extendMax(hi[k], b.hi[i][k])
+			clo[k], chi[k] = extendMin(clo[k], b.mid[i][k]), extendMax(chi[k], b.mid[i][k])
 		}
 	}
 	return
@@ -93,6 +109,25 @@ func (b *bvhBuilder) bounds(first, count uint32) (lo, hi, clo, chi mgl32.Vec3) {
 func area(lo, hi mgl32.Vec3) float32 {
 	d := hi.Sub(lo)
 	return d[0]*d[1] + d[1]*d[2] + d[2]*d[0]
+}
+
+type bvhBin struct {
+	lo, hi mgl32.Vec3
+	n      int
+}
+
+func (b *bvhBin) include(lo, hi mgl32.Vec3, n int) {
+	if n == 0 {
+		return
+	}
+	if b.n == 0 {
+		b.lo, b.hi = lo, hi
+	} else {
+		for c := range 3 {
+			b.lo[c], b.hi[c] = extendMin(b.lo[c], lo[c]), extendMax(b.hi[c], hi[c])
+		}
+	}
+	b.n += n
 }
 
 func (b *bvhBuilder) split(ni int, leafMax int) {
@@ -116,48 +151,32 @@ func (b *bvhBuilder) split(ni int, leafMax int) {
 		if ext <= 0 {
 			continue
 		}
-		var bins [bvhBins]struct {
-			lo, hi mgl32.Vec3
-			n      int
-		}
-		inf := float32(math.Inf(1))
-		for k := range bins {
-			bins[k].lo, bins[k].hi = mgl32.Vec3{inf, inf, inf}, mgl32.Vec3{-inf, -inf, -inf}
-		}
+		var bins [bvhBins]bvhBin
 		for j, i := range b.order[first : first+count] {
 			if stopped(b.stop, j) {
 				return
 			}
 			k := min(int((b.mid[i][axis]-clo[axis])/ext*bvhBins), bvhBins-1)
-			bins[k].n++
-			for c := range 3 {
-				bins[k].lo[c], bins[k].hi[c] = min(bins[k].lo[c], b.lo[i][c]), max(bins[k].hi[c], b.hi[i][c])
-			}
+			bins[k].include(b.lo[i], b.hi[i], 1)
 		}
-		for s := 1; s < bvhBins; s++ {
-			var ln, rn int
-			llo, lhi := mgl32.Vec3{inf, inf, inf}, mgl32.Vec3{-inf, -inf, -inf}
-			rlo, rhi := llo, lhi
-			for k := range bins {
-				if bins[k].n == 0 {
-					continue
-				}
-				if k < s {
-					ln += bins[k].n
-					for c := range 3 {
-						llo[c], lhi[c] = min(llo[c], bins[k].lo[c]), max(lhi[c], bins[k].hi[c])
-					}
-				} else {
-					rn += bins[k].n
-					for c := range 3 {
-						rlo[c], rhi[c] = min(rlo[c], bins[k].lo[c]), max(rhi[c], bins[k].hi[c])
-					}
-				}
+		// Accumulate each side once. Evaluate candidates from left to right
+		// so equally good splits retain the same primitive order.
+		var right [bvhBins]bvhBin
+		for k := bvhBins - 1; k >= 1; k-- {
+			if k+1 < bvhBins {
+				right[k] = right[k+1]
 			}
-			if ln == 0 || rn == 0 {
+			right[k].include(bins[k].lo, bins[k].hi, bins[k].n)
+		}
+		var left bvhBin
+		for s := 1; s < bvhBins; s++ {
+			bin := &bins[s-1]
+			left.include(bin.lo, bin.hi, bin.n)
+			r := &right[s]
+			if left.n == 0 || r.n == 0 {
 				continue
 			}
-			if cost := float32(ln)*area(llo, lhi) + float32(rn)*area(rlo, rhi); cost < bestCost {
+			if cost := float32(left.n)*area(left.lo, left.hi) + float32(r.n)*area(r.lo, r.hi); cost < bestCost {
 				bestAxis, bestBin, bestCost = axis, s, cost
 			}
 		}
