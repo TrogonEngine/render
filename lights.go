@@ -82,7 +82,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	f := &r.frame
 	*f = gpuFrame{}
 	vp := v.Proj.Mul4(v.View)
-	t.viewPlanes, t.viewNear = casterPlanes(vp), vp.Row(3).Sub(vp.Row(2))
+	t.frustum = cameraFrustum(vp, false)
 	r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
 	f.OutputSize = mgl32.Vec4{float32(t.nativeW), float32(t.nativeH), 1 / float32(t.nativeW), 1 / float32(t.nativeH)}
 	t.history.fill(f, v, r.stats.Frames+1)

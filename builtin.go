@@ -185,10 +185,9 @@ func (r *Renderer) batchInView(b batch, t *viewTargets) bool {
 	if b.shadowOnly {
 		return false
 	}
-	near, n := t.viewNear, t.viewNear.Vec3().Len()
 	for k := range b.count {
 		s := r.spheres[r.order[b.first+k]]
-		if near.Vec3().Dot(s.Vec3())+near[3] >= -s[3]*n && t.viewPlanes.inside(s) {
+		if t.frustum.contains(s) {
 			return true
 		}
 	}
