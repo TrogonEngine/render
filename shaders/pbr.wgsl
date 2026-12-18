@@ -101,6 +101,13 @@ fn shadow_filter(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: vec2<
     return s / f32(SHADOW_TAPS);
 }
 
+// Combine the map's one-texel reconstruction footprint with the
+// projected light disk. A hard max would keep the penumbra unchanged
+// for the first texel of separation, especially inside small rooms.
+fn soft_radius(penumbra: f32) -> f32 {
+    return min(sqrt(1.0 + penumbra * penumbra), MAX_FILTER_TEXELS);
+}
+
 // Reverse-Z shadow maps: the caster nearest the light has the greatest
 // depth, so a receiver is lit when its depth, pushed towards the light by
 // the bias, is at least the stored one.
@@ -134,7 +141,7 @@ fn sun_cascade_visibility(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: 
             return 1.0;
         }
         let metres = (b.x - depth) * frame.cascade_depth[c];
-        radius = clamp(frame.soft.x * metres / texel, 1.0, MAX_FILTER_TEXELS);
+        radius = soft_radius(frame.soft.x * metres / texel);
     }
     let shade = shadow_filter(uv, c, depth, radius, spin);
     if (c + 1u < frame.counts.y) {
@@ -178,7 +185,7 @@ fn slot_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32, spin: vec2<f32
         }
         let db = sp.y / (b.x + sp.x);
         let penumbra = sp.w * max(dr - db, 0.0) / max(db, 1e-3); // metres at the receiver
-        radius = clamp(penumbra * sp.z / dr * size, 1.0, MAX_FILTER_TEXELS);
+        radius = soft_radius(penumbra * sp.z / dr * size);
     }
     return shadow_filter(uv, layer, depth, radius, spin);
 }
