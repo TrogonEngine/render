@@ -120,6 +120,9 @@ type Config struct {
 	// batches for single-camera views. It reduces vertex work in mixed
 	// batches at the cost of extra shadow draws and less stable uploads.
 	SeparateShadowCasters bool
+	// DisableRayTracing skips building mesh acceleration structures and
+	// ignores ray tracing requests, including those from quality presets.
+	DisableRayTracing bool
 	// AutoInstanceIndex builds a background spatial index for large,
 	// mostly off-camera packets with stable instance ordering.
 	AutoInstanceIndex bool
@@ -450,7 +453,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(envSkyShader, 0, hdrFormat), fullscreenKey(envSpecShader, 0, hdrFormat),
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
 		volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
-		fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat),
+	}
+	if !r.cfg.DisableRayTracing {
+		keys = append(keys, fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat))
 	}
 	for _, k := range keys {
 		switch k.Shader {
@@ -584,7 +589,9 @@ func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID,
 	msh.submeshes = subs
 	id := gfx.MeshID(r.meshes.Insert(msh))
 	if staticGeometry && r.builtins && msh.joints == 0 {
-		r.rt.addMesh(id, m, r.log)
+		if !r.cfg.DisableRayTracing {
+			r.rt.addMesh(id, m, r.log)
+		}
 		if len(m.Meshlets) > 0 || slices.ContainsFunc(m.LODs, func(l gfx.MeshLOD) bool { return len(l.Meshlets) > 0 }) {
 			r.cull.addMesh(id, m)
 		}

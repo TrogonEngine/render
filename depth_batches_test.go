@@ -307,6 +307,11 @@ func TestPrewarmMaterials(t *testing.T) {
 		if err := r.PrewarmMaterials(); err != nil {
 			t.Fatal(err)
 		}
+		for _, key := range []gfx.PipelineKey{r.defMat.depthKey(false), r.sceneKey(r.defMat.lit, true)} {
+			if _, ok := r.cache.peek(mirrorKey(key)); !ok {
+				t.Fatalf("missing mirrored %s at start", key.Shader)
+			}
+		}
 		m, _ := r.material(id)
 		for _, key := range append(m.keys(), m.depthKey(true), shadowKey(true), r.sceneKey(m.lit, true)) {
 			if _, ok := r.cache.peek(key); !ok {
