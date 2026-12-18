@@ -1,6 +1,8 @@
 package render
 
 import (
+	"math"
+
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
@@ -110,11 +112,12 @@ func (s *gpuCasterStream) allocate(r *Renderer) error {
 
 func (r *Renderer) prepareGPUCasters(p *gfx.FramePacket) error {
 	s := &r.gpuCasters
+	previous := s.active
 	s.active, s.stats = 0, GPUShadowStats{}
 	if !s.enabled {
 		return nil
 	}
-	first, last := r.instCap, uint32(0)
+	var bounds, jobs instanceUploads
 	if len(r.order) >= gpuCasterMinBatch && r.hasShadowLights(p) {
 		for i := range r.depthBatches {
 			b := &r.depthBatches[i]
@@ -135,14 +138,28 @@ func (r *Renderer) prepareGPUCasters(p *gfx.FramePacket) error {
 					return nil
 				}
 			}
-			first, last = min(first, b.first), max(last, b.first+b.count)
-			for j := b.first; j < b.first+b.count; j++ {
-				putFloats(s.boundData[j*16:], r.spheres[r.order[j]][:])
-			}
 			idx := batchRange(*b, m)
 			for k := uint32(0); k < b.count; k += casterLanes {
 				job := gpuCasterBlock{Span: [4]uint32{b.first + k, min(casterLanes, b.count-k), b.first, s.stats.Batches}, Draw: [4]uint32{idx.Count + b.extraIndices, idx.First}}
-				job.Encode(s.blockData[s.active*gpuCasterBlockSize:])
+				// Only a matching job guarantees that its entire input range
+				// was populated last frame. This also covers gaps between
+				// eligible batches and newly allocated scratch buffers.
+				at := int(s.active) * gpuCasterBlockSize
+				dst := (*[gpuCasterBlockSize]byte)(s.blockData[at:])
+				var encoded [gpuCasterBlockSize]byte
+				job.Encode(encoded[:])
+				changed := s.active >= previous || *dst != encoded
+				if changed {
+					*dst = encoded
+					jobs.add(at, at+gpuCasterBlockSize)
+				}
+				for j := job.Span[0]; j < job.Span[0]+job.Span[1]; j++ {
+					sphere := &r.spheres[r.order[j]]
+					offset := int(j) * 16
+					if updateRecord16(s.boundData[offset:], sphere[0], sphere[1], sphere[2], math.Float32bits(sphere[3])) || changed {
+						bounds.add(offset, offset+16)
+					}
+				}
 				s.active++
 			}
 			s.stats.Batches++
@@ -160,10 +177,15 @@ func (r *Renderer) prepareGPUCasters(p *gfx.FramePacket) error {
 		return nil
 	}
 	s.idle = 0
-	if err := r.dev.WriteBuffer(s.bounds, uint64(first)*16, s.boundData[first*16:last*16]); err != nil {
+	if err := bounds.write(r.dev, s.bounds, s.boundData); err != nil {
+		s.active = 0
 		return err
 	}
-	return r.dev.WriteBuffer(s.blocks, 0, s.blockData[:s.active*gpuCasterBlockSize])
+	if err := jobs.write(r.dev, s.blocks, s.blockData); err != nil {
+		s.active = 0
+		return err
+	}
+	return nil
 }
 
 // Reuse scratch only after the previous layer's indirect draws. The

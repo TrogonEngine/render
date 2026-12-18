@@ -13,14 +13,12 @@ var _ = mgl32.Vec4{} // used by some generated structs
 
 // gpuMorphActive is WGSL struct MorphActive (morph.wgsl:4).
 type gpuMorphActive struct {
-	Scale  mgl32.Vec3
-	Blocks uint32
-	Deltas uint32
-	Stride uint32
+	Scale   mgl32.Vec3
+	Address uint32
 }
 
 // gpuMorphActiveSize is the size of MorphActive in bytes.
-const gpuMorphActiveSize = 32
+const gpuMorphActiveSize = 16
 
 // Encode writes s into b at the WGSL offsets. b has at least gpuMorphActiveSize bytes; padding is left as it is.
 func (s *gpuMorphActive) Encode(b []byte) {
@@ -28,9 +26,7 @@ func (s *gpuMorphActive) Encode(b []byte) {
 	for i := range 3 {
 		putF32(b[0+i*4:], (s.Scale[i]))
 	}
-	putU32(b[12:], s.Blocks)
-	putU32(b[16:], s.Deltas)
-	putU32(b[20:], s.Stride)
+	putU32(b[12:], s.Address)
 }
 
 // gpuLight is WGSL struct Light (types.wgsl:6).
@@ -692,11 +688,9 @@ func (s *gpuBlitPass) Encode(b []byte) {
 // gpuStructLayouts is the WGSL layout of every generated struct.
 func gpuStructLayouts() []wgsl.StructLayout {
 	return []wgsl.StructLayout{
-		{Name: "MorphActive", Size: 32, Align: 16, Fields: []wgsl.FieldLayout{
+		{Name: "MorphActive", Size: 16, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "scale", Offset: 0, Size: 12},
-			{Name: "blocks", Offset: 12, Size: 4},
-			{Name: "deltas", Offset: 16, Size: 4},
-			{Name: "stride", Offset: 20, Size: 4},
+			{Name: "address", Offset: 12, Size: 4},
 		}},
 		{Name: "Light", Size: 64, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "position_range", Offset: 0, Size: 16},

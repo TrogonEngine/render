@@ -1131,11 +1131,9 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	if err := r.uploadMorphs(); err != nil {
 		return err
 	}
-	for _, span := range uploads.spans[:uploads.count] {
-		if err := r.dev.WriteBuffer(r.instBuf, uint64(span.start), r.instData[span.start:span.end]); err != nil {
-			r.instValid = 0 // retry the entire upload after a failed write
-			return err
-		}
+	if err := uploads.write(r.dev, r.instBuf, r.instData); err != nil {
+		r.instValid = 0 // retry the entire upload after a failed write
+		return err
 	}
 	r.instValid = need
 	return nil
