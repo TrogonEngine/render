@@ -20,5 +20,5 @@ fn cell_rank(pos: vec2<f32>) -> f32 {
 fn cell_hidden(pos: vec2<f32>, fade: f32) -> bool {
     if (fade == 0.0) { return false; }
     let rank = cell_rank(pos);
-    return select(rank < fade, rank >= -fade, fade < 0.0);
+    return select((rank < fade), (rank >= -fade), fade < 0.0);
 }
