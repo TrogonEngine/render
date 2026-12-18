@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.0-alpha.9 - 2026-12-18
+
+### Changed
+
+- Share built-in shader modules and add dynamic resolution ([#39](https://github.com/TrogonEngine/render/pull/39))
+- Draw screen UI layers through a dedicated render pass ([#40](https://github.com/TrogonEngine/render/pull/40))
+- Let Studio intercept window close requests and read maximize state ([#36](https://github.com/TrogonEngine/render/pull/36))
+
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0-alpha.8...v0.1.0-alpha.9)
+
 ## v0.1.0-alpha.8 - 2026-12-16
 
 ### Added
