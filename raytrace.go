@@ -468,7 +468,7 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 	if r.stats.Preset != "" {
 		enabled = r.stats.Preset == "High"
 	}
-	s.on = r.builtins && enabled && !r.opts.noShadows && !r.opts.noAO && !s.failed
+	s.on = r.builtins && !r.cfg.DisableRayTracing && enabled && !r.opts.noShadows && !r.opts.noAO && !s.failed
 	if !s.on {
 		return nil
 	}
