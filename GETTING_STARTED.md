@@ -1,8 +1,6 @@
-# Trogon Render
+# Rendering scenes in Go
 
-Draws Trogon worlds in 3D and 2D, in a window or straight to a picture. It runs on the GPU or in software, with no C compiler. Windows come from [platform](https://github.com/TrogonEngine/platform) and GPU access from [gpu](https://github.com/TrogonEngine/gpu).
-
-[Documentation](https://trogonengine.github.io/docs/render/) · [All modules](https://trogonengine.github.io/docs/#modules) · [Changelog](CHANGELOG.md)
+Draw 3D worlds and 2D sprites in a window or render them to an image. Both the GPU and software backends work without a C compiler. Windows come from [platform](https://trogonengine.github.io/docs/platform/) and GPU access from [gpu](https://trogonengine.github.io/docs/gpu/).
 
 ## Install
 
@@ -13,6 +11,8 @@ go get github.com/trogonengine/render@latest
 Needs Go 1.27 or later.
 
 ## Try it
+
+From the repository root, run the sprite demo.
 
 ```sh
 go run ./cmd/scene2d -integer -3d
@@ -294,6 +294,6 @@ GOWORK=off CGO_ENABLED=0 go test -short ./...
 
 ## Releases and license
 
-Trogon is before 1.0, so a release can change an API or a file format in place. Each module has its own [version](VERSION) and tag. The [SDK](https://github.com/TrogonEngine/trogon) tests updates before it adopts them. See the [release policy](https://github.com/TrogonEngine/trogon/blob/main/docs/versions.md).
+[Module version](VERSION) · [Release policy](https://trogonengine.github.io/docs/trogon/versions/)
 
 No license has been chosen for this module yet.

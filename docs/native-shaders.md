@@ -126,7 +126,7 @@ supplies SPIR-V. The test checks that the compute pass ran, the triangle
 is visible and every output byte matches. Selecting a backend explicitly
 makes a missing adapter an error. A software Vulkan driver such as Mesa
 lavapipe can run this check. Use the
-[Waterworks measurements](../README.md#native-gpu-roadmap) on a physical
+[Waterworks measurements](../GETTING_STARTED.md#native-gpu-roadmap) on a physical
 device to compare frame times.
 
 ## Linux checks on 2026-12-16
