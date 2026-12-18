@@ -115,6 +115,18 @@ type Pass struct {
 	groups map[binding]group
 }
 
+// Stats describes the screen targets and resources currently retained by a pass.
+type Stats struct {
+	Width, Height uint32
+	Layers        int
+	Copies        int // reduced-resolution textures for glass
+}
+
+// Stats returns a snapshot on the render thread between frames.
+func (p *Pass) Stats() Stats {
+	return Stats{Width: p.w, Height: p.h, Layers: len(p.layers), Copies: len(p.copies)}
+}
+
 type layer struct {
 	image   *image.RGBA
 	texture gfx.TextureID
