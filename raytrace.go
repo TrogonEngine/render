@@ -318,6 +318,7 @@ type bvhQueue struct {
 	building gfx.MeshID // 0: none
 	built    uint64
 	closed   bool
+	permit   bool // one mesh per ray-traced browser frame
 	tasks    *core.TaskGroup
 	wake     chan struct{} // holds one wake-up; full: one is queued (drop-newest)
 	stop     atomic.Bool   // set by close: builds give up
@@ -340,19 +341,25 @@ func (q *bvhQueue) add(id gfx.MeshID, m *gfx.MeshData, log *slog.Logger) {
 		return
 	}
 	q.queue = append(q.queue, bvhJob{id, m})
-	// Browser goroutines share the frame thread. Until a scene actually
-	// traces rays, retain the mesh snapshot but leave the builder asleep.
-	if runtime.GOOS != "js" || q.tasks != nil {
+	// The browser renderer grants work only on frames requesting rays.
+	if runtime.GOOS != "js" {
 		q.wakeLocked(log)
 	}
 }
 
-func (q *bvhQueue) activate(log *slog.Logger) {
+// Browser goroutines share the frame thread. Let the worker process at
+// most one mesh per ray-traced frame so it yields to the browser between
+// builds. A raster frame cancels any unused grant, even after first use.
+func (q *bvhQueue) browserFrame(trace bool, log *slog.Logger) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if !q.closed && q.tasks == nil && len(q.queue) > 0 {
+	q.permit = trace && !q.closed && len(q.queue) > 0
+	if q.permit {
 		q.wakeLocked(log)
 	}
+	// Count work before releasing the lock. Even a build finished since
+	// collectBVHs cannot participate until the next frame.
+	return q.permit || q.building != 0 || len(q.done) > 0
 }
 
 func (q *bvhQueue) wakeLocked(log *slog.Logger) {
@@ -410,7 +417,7 @@ func (q *bvhQueue) take() []bvhDone {
 func (q *bvhQueue) worker(ctx context.Context) error {
 	for {
 		q.mu.Lock()
-		if len(q.queue) == 0 || q.closed {
+		if len(q.queue) == 0 || q.closed || (runtime.GOOS == "js" && !q.permit) {
 			q.mu.Unlock()
 			select {
 			case <-q.wake:
@@ -419,6 +426,7 @@ func (q *bvhQueue) worker(ctx context.Context) error {
 				return nil
 			}
 		}
+		q.permit = false
 		j := q.queue[0]
 		q.queue[0] = bvhJob{}
 		q.queue = q.queue[1:]
@@ -487,13 +495,15 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 		enabled = r.stats.Preset == "High"
 	}
 	s.on = r.builtins && !r.cfg.DisableRayTracing && enabled && !r.opts.noShadows && !r.opts.noAO && !s.failed
+	var pending bool
+	if runtime.GOOS == "js" {
+		pending = s.bvh.browserFrame(s.on, r.log)
+	} else if s.on {
+		pending = s.bvh.pending() > 0
+	}
 	if !s.on {
 		return nil
 	}
-	if runtime.GOOS == "js" {
-		s.bvh.activate(r.log)
-	}
-	pending := s.bvh.pending() > 0
 	if pending {
 		r.incomplete = true // a mesh's BVH is still being built
 		traced := false
