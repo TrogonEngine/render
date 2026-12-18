@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"unsafe"
 
 	"github.com/go-gl/mathgl/mgl32"
 
@@ -1589,13 +1590,26 @@ func putFloats(dst []byte, f []float32) {
 	}
 }
 
+// uploadBytes borrows pointer-free 32-bit words in GPU byte order. Callers
+// must treat the view as read-only. Device.WriteBuffer copies its input
+// before returning, so the owner can reuse the mesh after CreateMesh.
+func uploadBytes[T float32 | uint32](words []T) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(words))), len(words)*4)
+}
+
 func floatBytes(f []float32) []byte {
+	if binary.NativeEndian.Uint16([]byte{1, 0}) == 1 {
+		return uploadBytes(f)
+	}
 	b := make([]byte, len(f)*4)
 	putFloats(b, f)
 	return b
 }
 
 func uint32Bytes(u []uint32) []byte {
+	if binary.NativeEndian.Uint16([]byte{1, 0}) == 1 {
+		return uploadBytes(u)
+	}
 	b := make([]byte, len(u)*4)
 	for i, v := range u {
 		binary.LittleEndian.PutUint32(b[i*4:], v)
