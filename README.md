@@ -33,6 +33,12 @@ It opens a window with sprites over a 3D scene. Drag a tile with the left button
 | [`worldui`](worldui) | Screens on panels in the 3D scene |
 | [`testscene`](testscene) | Shared reference geometry |
 
+## Camera looks and dynamic resolution
+
+Run `CGO_ENABLED=0 go run ./cmd/looks`. Move with **Left/Right** between [post-process volumes](docs/post-processing.md) and press **Space** to compare the original. The sample applies exposure, colour grading, sharpening and chromatic aberration to the scene before the HUD.
+
+For games with a frame budget, [dynamic resolution](docs/dynamic-resolution.md) uses measured frame costs to adjust the scene to 100%, 75% or 50% of each output dimension. The application supplies the measurements.
+
 ## Anti-aliasing
 
 Use `render.Config{AntiAliasing: render.AAAuto}` for a viewport. Call
@@ -171,7 +177,9 @@ directory and run `TestAtmospherePictures` to save the PNGs.
 
 Windowed and headless rendering request the same [optional features](internal/gpupolicy/features.go). Vulkan uses the adapter’s limits and checks the minimum for built-in passes. Multi-draw culling needs both `MultiDrawIndirect` and `IndirectFirstInstance`. If either is missing, [batches above 32 instances](lod.go) skip meshlet culling.
 
-Next, check each pass against device limits. Start with a Vulkan pipeline that accepts SPIR-V from [shader](https://github.com/TrogonEngine/shader). Keep [compute ray tracing](raytrace.go) for devices without hardware ray queries.
+Built-in graphics passes [share shader modules](docs/native-shaders.md#sharing-built-in-graphics-modules) when their expanded WGSL matches. Vulkan compiles embedded graphics and compute shaders to [SPIR-V](docs/native-shaders.md). Project shaders and hot reloads keep WGSL interface validation. [Device limits](docs/limits.md) are checked at setup, pipeline creation and resize. Offscreen work on a window's Vulkan queue preserves the swapchain semaphores for the submission that draws to the window.
+
+The window still owns device creation. Direct3D 12 and Metal default to WGSL. Set `TROGON_CROSS_SPIRV=1` before opening Studio or a game to try [SPIR-V translation for embedded modules](docs/native-shaders.md#direct3d-12-and-metal). [Compute ray tracing](raytrace.go) remains available without hardware ray queries.
 
 From the Linux SDK checkout, compare windowed and headless capabilities with `GOD3_GFX_BACKEND=vulkan xvfb-run -a go test -count=1 -v ./cmd/internal/integration -run TestVulkanWindowMatchesHeadless`.
 

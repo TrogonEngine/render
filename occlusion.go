@@ -50,7 +50,10 @@ type occlusionTargets struct {
 // hzbLevels returns the pyramid's levels for a w by h view: half the
 // view, rounded up, then half that, down to 1x1.
 func hzbLevels(w, h uint32) [][3]uint32 {
-	var l [][3]uint32
+	return appendHzbLevels(nil, w, h)
+}
+
+func appendHzbLevels(l [][3]uint32, w, h uint32) [][3]uint32 {
 	var first uint32
 	for {
 		w, h = (w+1)/2, (h+1)/2
@@ -62,10 +65,17 @@ func hzbLevels(w, h uint32) [][3]uint32 {
 	}
 }
 
+func pyramidSize(w, h uint32) (bytes, levels uint64) {
+	var buf [maxHzbLevels][3]uint32
+	l := appendHzbLevels(buf[:0], w, h)
+	last := l[len(l)-1]
+	return 4 * (uint64(last[0]) + uint64(last[1])*uint64(last[2])), uint64(len(l))
+}
+
 // stepStride is the distance between the HzbSteps of the levels: the
 // device's uniform offset alignment.
 func (r *Renderer) stepStride() uint64 {
-	return max(256, r.dev.Caps().Limits.MinUniformBufferOffsetAlignment)
+	return max(256, r.limits.MinUniformBufferOffsetAlignment)
 }
 
 // occlusionPyramid makes the view's pyramid objects for its targets'
@@ -76,14 +86,15 @@ func (r *Renderer) occlusionPyramid(t *viewTargets) error {
 	o := &t.occ
 	if o.hzb == 0 || o.bw != t.bw || o.bh != t.bh {
 		if err := r.allocPyramid(t); err != nil {
+			o.freePyramid(r)
 			return err
 		}
 	}
 	if o.w == t.w && o.h == t.h {
 		return nil
 	}
-	o.w, o.h, o.valid = t.w, t.h, false
-	o.levels = hzbLevels(t.w, t.h) // no more levels than the bucket's
+	o.w, o.h, o.valid = 0, 0, false
+	o.levels = appendHzbLevels(o.levels[:0], t.w, t.h) // no more levels than the bucket's
 	stride := r.stepStride()
 	steps := make([]byte, uint64(len(o.levels))*stride)
 	for k, l := range o.levels {
@@ -94,7 +105,11 @@ func (r *Renderer) occlusionPyramid(t *viewTargets) error {
 		}
 		s.Encode(steps[uint64(k)*stride:])
 	}
-	return r.dev.WriteBuffer(o.steps, 0, steps)
+	if err := r.dev.WriteBuffer(o.steps, 0, steps); err != nil {
+		return err
+	}
+	o.w, o.h = t.w, t.h
+	return nil
 }
 
 // allocPyramid makes the pyramid's buffers and per-level groups for the
@@ -103,11 +118,9 @@ func (r *Renderer) allocPyramid(t *viewTargets) error {
 	o := &t.occ
 	o.freePyramid(r)
 	o.bw, o.bh = t.bw, t.bh
-	most := hzbLevels(t.bw, t.bh)
-	last := most[len(most)-1]
-	texels := uint64(last[0] + last[1]*last[2])
+	size, n := pyramidSize(t.bw, t.bh)
 	var err error
-	if o.hzb, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "occlusion.hzb", Size: texels * 4,
+	if o.hzb, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "occlusion.hzb", Size: size,
 		Usage: gfx.BufferStorage, Tag: gfx.MemRenderTarget}); err != nil {
 		return err
 	}
@@ -116,7 +129,6 @@ func (r *Renderer) allocPyramid(t *viewTargets) error {
 		return err
 	}
 	stride := r.stepStride()
-	n := uint64(len(most))
 	if o.steps, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "occlusion.steps", Size: n * stride,
 		Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemRenderTarget}); err != nil {
 		return err
@@ -164,6 +176,7 @@ func (r *Renderer) occlusionBegin(t *viewTargets) error {
 		for o.visCap < need {
 			o.visCap *= 2
 		}
+		o.visCap = min(o.visCap, r.cullLimit()/4)
 		var err error
 		if o.visible, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "occlusion.visible", Size: o.visCap * 4,
 			Usage: gfx.BufferStorage | gfx.BufferCopyDst | gfx.BufferCopySrc, Tag: gfx.MemMesh}); err != nil {

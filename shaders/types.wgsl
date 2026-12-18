@@ -57,6 +57,10 @@ struct Frame {
     slots: array<mat4x4<f32>, 12>,
     slot_params: array<vec4<f32>, 12>, // x a, y b (distance = b / (depth + a)), z uv per unit of x/d, w light radius
     probes: array<Probe, 8>,
+    balance: vec4<f32>,         // RGB balance (zero when off), fringe radius in output pixels
+    dark_grade: vec4<f32>,      // shadow gain offsets, contrast
+    mid_grade: vec4<f32>,       // midtone gain offsets, saturation
+    bright_grade: vec4<f32>,    // highlight gain offsets, sharpening
 };
 
 // A material's parameters: bind group 2.

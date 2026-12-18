@@ -127,10 +127,16 @@ func (r *Renderer) Preset() string { return r.stats.Preset }
 
 func (r *Renderer) low() bool { return r.stats.Preset == "Low" }
 func (r *Renderer) sceneScale() float32 {
-	if r.low() && r.autoScale {
-		return .75
+	if r.autoScale {
+		return r.presetScale()
 	}
 	return r.cfg.ResolutionScale
+}
+func (r *Renderer) presetScale() float32 {
+	if r.low() {
+		return .75
+	}
+	return 1
 }
 func (r *Renderer) cascades() int {
 	if r.low() {

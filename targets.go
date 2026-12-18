@@ -49,8 +49,13 @@ const DefaultTargetBucket = 64
 // its targets shrink to a smaller bucket: half a second at 60 Hz.
 const shrinkFrames = 30
 
-// roundUp returns v rounded up to a multiple of step.
-func roundUp(v, step uint32) uint32 { return (v + step - 1) / step * step }
+// Round up without wrapping, stopping at the device's last usable pixel.
+// An oversized request is left intact for checkViewLimits to diagnose.
+func (r *Renderer) bucketSize(v uint32) uint32 {
+	step := uint64(r.cfg.TargetBucket)
+	n := (uint64(v) + step - 1) / step * step
+	return uint32(max(uint64(v), min(n, r.limits.MaxTextureDimension2D, 1<<32-1)))
+}
 
 // bucketFor returns the size to allocate the targets of t at for a view
 // of w by h pixels this frame, and whether they must be reallocated (see
@@ -61,12 +66,12 @@ func (r *Renderer) bucketFor(t *viewTargets, w, h uint32) (bw, bh uint32, reallo
 	} else {
 		t.held = 0
 	}
-	step := r.cfg.TargetBucket
-	bw, bh = roundUp(w, step), roundUp(h, step)
+	step := uint64(r.cfg.TargetBucket)
+	bw, bh = r.bucketSize(w), r.bucketSize(h)
 	switch {
 	case t.nativeBW == 0 || w > t.nativeBW || h > t.nativeBH:
 		return bw, bh, true // nothing yet, or growing: now
-	case t.nativeBW > bw+step || t.nativeBH > bh+step:
+	case uint64(t.nativeBW) > uint64(bw)+step || uint64(t.nativeBH) > uint64(bh)+step:
 		// More than a bucket too large: shrink once the size settles.
 		if t.held >= shrinkFrames {
 			return bw, bh, true
@@ -164,6 +169,22 @@ type viewTargets struct {
 	frames uint64
 }
 
+// Check the destination even if tracing or culling was just enabled
+// inside an existing bucket. Never discard a good target on a limit error.
+func (r *Renderer) planTargets(i int, t *viewTargets, w, h uint32, surface bool) (uint32, uint32, bool, error) {
+	bw, bh, realloc := r.bucketFor(t, w, h)
+	if t.surface != surface {
+		bw, bh, realloc = r.bucketSize(w), r.bucketSize(h), true
+	}
+	err := r.checkViewLimits(i, bw, bh)
+	if err != nil && (bw != w || bh != h) {
+		// The requested pixels may fit even when the bucket does not.
+		// This includes a large raster view shrinking as tracing starts.
+		return w, h, true, r.checkViewLimits(i, w, h)
+	}
+	return bw, bh, realloc, err
+}
+
 // viewTargets returns view slot i's targets for an offscreen view of w by
 // h pixels, creating them, or replacing them through deferred deletion
 // when bucketFor says so.
@@ -172,12 +193,12 @@ func (r *Renderer) viewTargets(i int, w, h uint32) (*viewTargets, error) {
 		return nil, fmt.Errorf("render: view %d has size %dx%d", i, w, h)
 	}
 	t := r.slot(i)
-	if t.surface {
-		r.freeTargets(t, true)
+	bw, bh, realloc, err := r.planTargets(i, t, w, h, false)
+	if err != nil {
+		return nil, err
 	}
-	if bw, bh, realloc := r.bucketFor(t, w, h); realloc {
+	if realloc {
 		r.freeTargets(t, true)
-		var err error
 		label := fmt.Sprintf("view%d", i)
 		usage := gfx.TextureRenderTarget | gfx.TextureCopySrc | gfx.TextureSampled // passes after tone mapping may read it
 		if t.out, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".color", Width: bw, Height: bh,
@@ -186,6 +207,7 @@ func (r *Renderer) viewTargets(i int, w, h uint32) (*viewTargets, error) {
 		}
 		t.outFormat = r.cfg.ColorFormat
 		if err := r.ensureTargets(t, label, bw, bh); err != nil {
+			r.freeTargets(t, false)
 			return nil, err
 		}
 	}
@@ -209,14 +231,16 @@ func (r *Renderer) surfaceTargets(i int, st gfx.SurfaceTexture, v *gfx.View) (*v
 		w, h = v.Width, v.Height
 	}
 	t := r.slot(i)
-	if !t.surface {
-		r.freeTargets(t, true)
+	bw, bh, realloc, err := r.planTargets(i, t, w, h, true)
+	if err != nil {
+		return nil, err
 	}
 	label := func() string { return fmt.Sprintf("view%d.surface", i) } // only when creating
-	if bw, bh, realloc := r.bucketFor(t, w, h); realloc {
+	if realloc {
 		r.freeTargets(t, true)
 		t.surface = true
 		if err := r.ensureTargets(t, label(), bw, bh); err != nil {
+			r.freeTargets(t, false)
 			return nil, err
 		}
 	}
@@ -329,10 +353,12 @@ func (r *Renderer) useSize(t *viewTargets, w, h uint32) error {
 	if t.sized == [2]uint32{w, h} {
 		return nil
 	}
-	t.sized = [2]uint32{w, h}
 	if !r.builtins || len(t.bloom) == 0 {
 		return nil
 	}
+	// A failed uniform upload must be retried, including a resize back
+	// to the previous size when only some steps were written.
+	t.sized = [2]uint32{}
 	t.bloomN = r.bloomLevels(w, h, &t.bloomUsed)
 	step := func(u gfx.BufferID, src, srcTex, out [2]uint32) error {
 		g := gpuBloomPass{
@@ -357,6 +383,7 @@ func (r *Renderer) useSize(t *viewTargets, w, h uint32) error {
 			}
 		}
 	}
+	t.sized = [2]uint32{w, h}
 	return nil
 }
 
@@ -417,9 +444,6 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	}
 	if t.rtRefl, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".rt_reflections", Width: w, Height: h,
 		Format: hdrFormat, Usage: rt, Tag: gfx.MemRenderTarget}); err != nil {
-		return err
-	}
-	if err := r.rtTargets(t, label); err != nil {
 		return err
 	}
 	if t.lb.lights == 0 {
@@ -615,6 +639,10 @@ func (r *Renderer) bloomTargets(t *viewTargets, label string, w, h uint32) error
 }
 
 func (r *Renderer) internalSize(w, h uint32) (uint32, uint32) {
-	quarters := uint32(r.sceneScale() * 4)
-	return (w*quarters + 3) / 4, (h*quarters + 3) / 4
+	return internalSizeAtScale(w, h, r.sceneScale())
+}
+
+func internalSizeAtScale(w, h uint32, scale float32) (uint32, uint32) {
+	quarters := uint64(scale * 4)
+	return uint32((uint64(w)*quarters + 3) / 4), uint32((uint64(h)*quarters + 3) / 4)
 }

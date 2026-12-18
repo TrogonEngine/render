@@ -35,6 +35,8 @@ fn gain(p: vec2<f32>) -> f32 {
     return g;
 }
 
+#include "grade.wgsl"
+
 // grain returns c with noise added where the eye sees it evenly: on the
 // square root of the light.
 fn grain(c: vec3<f32>, pos: vec2<f32>) -> vec3<f32> {
@@ -77,6 +79,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     m = fxaa(screen_uv * frame.viewport.xy, m, glow);
 #endif
 #ifdef LENS
+    if (frame.balance.x > 0.0) {
+        m = grade_scene(m, screen_uv, glow);
+    }
     if (frame.lens.y > 0.0) {
         m = grain(m, pos.xy);
     }

@@ -40,6 +40,7 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: command encoder: %w", err)
 	}
+	var surface bool
 	var pass *gw.RenderPassEncoder
 	var cpass *gw.ComputePassEncoder
 	fail := func(i int, err error) (gfx.SubmissionIndex, error) {
@@ -94,6 +95,9 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 				cpass.SetBindGroup(c.Slot, g.g, nil)
 				calls++
 			case gfx.OpDispatch:
+				if n := uint64(max(c.Count, c.Instances, c.First)); n > d.caps.Limits.MaxComputeWorkgroupsPerDimension {
+					return fail(i, over("dispatch", "MaxComputeWorkgroupsPerDimension", n, d.caps.Limits.MaxComputeWorkgroupsPerDimension))
+				}
 				cpass.Dispatch(c.Count, c.Instances, c.First)
 				calls++
 			case gfx.OpDispatchIndirect:
@@ -119,6 +123,7 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 			if int(c.Index) >= len(l.Passes) {
 				return fail(i, fmt.Errorf("pass index %d out of range", c.Index))
 			}
+			surface = surface || d.usesSurface(l.Passes[c.Index].Color)
 			if err := d.fillPassDesc(&l.Passes[c.Index]); err != nil {
 				return fail(i, err)
 			}
@@ -246,7 +251,7 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: finish: %w", err)
 	}
-	idx, err := d.queue.Submit(cb)
+	idx, err := d.submitBuffer(cb, surface)
 	if err != nil {
 		d.dev.FreeCommandBuffer(cb)
 		return 0, fmt.Errorf("wgpu: submit: %w", err)
@@ -404,7 +409,7 @@ func (d *Device) ReadTextureRegion(id gfx.TextureID, w, h uint32, dst []byte) er
 	if err != nil {
 		return fmt.Errorf("wgpu: finish: %w", err)
 	}
-	idx, err := d.queue.Submit(cb)
+	idx, err := d.submitBuffer(cb, false)
 	if err != nil {
 		d.dev.FreeCommandBuffer(cb)
 		return fmt.Errorf("wgpu: submit: %w", err)
@@ -476,7 +481,7 @@ func (d *Device) ReadBuffer(id gfx.BufferID, offset uint64, dst []byte) error {
 	if err != nil {
 		return fmt.Errorf("wgpu: finish: %w", err)
 	}
-	idx, err := d.queue.Submit(cb)
+	idx, err := d.submitBuffer(cb, false)
 	if err != nil {
 		d.dev.FreeCommandBuffer(cb)
 		return fmt.Errorf("wgpu: submit: %w", err)

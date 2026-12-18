@@ -118,7 +118,7 @@ func (r *Renderer) fillLens(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 
 // lensOn reports whether the tone mapper applies a lens to this view.
 func (r *Renderer) lensOn() bool {
-	return r.frame.Lens[0] > 0 || r.frame.Lens[1] > 0 || r.frame.Lens[3] > 0
+	return r.frame.Balance[0] > 0 || r.frame.Lens[0] > 0 || r.frame.Lens[1] > 0 || r.frame.Lens[3] > 0
 }
 
 func (r *Renderer) lensTexture(label string, w, h uint32) (gfx.TextureID, error) {

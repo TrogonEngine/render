@@ -89,8 +89,8 @@ type Config struct {
 	// refresh rate.
 	MaxFPS int
 	// NoFallback turns off the fallback to gogpu's software driver when
-	// the window gets no usable GPU adapter (none at all, or one whose
-	// driver is on the blocklist). A graphics API forced through
+	// the window gets no usable GPU adapter, including a blocked driver
+	// or a device below the renderer's baseline. A graphics API forced through
 	// GOGPU_GRAPHICS_API never falls back.
 	NoFallback bool
 	// Blocklist lists drivers the window refuses (§15.12). Nil means
@@ -496,25 +496,32 @@ func (p *Plugin) canFallBack() bool {
 	return !p.cfg.NoFallback && p.gc.GraphicsAPI == gpuapi.GraphicsAPIAuto
 }
 
-// checkAdapter returns an error wrapping [gfx.ErrBlocked] when the
-// adapter gogpu chose has a driver on the blocklist.
+// checkAdapter runs before app.Start, while the window can still reopen
+// on software. The adapter may support more than the device was granted.
 func (p *Plugin) checkAdapter() error {
-	rules := p.cfg.Blocklist
-	if rules == nil {
-		rules = gfx.DefaultBlocklist()
-	}
-	if p.cfg.IgnoreBlocklist || len(rules) == 0 {
-		return nil
-	}
 	prov := p.gp.GPUContextProvider()
 	if prov == nil {
-		return nil
+		return fmt.Errorf("%w: no window device provider", gfx.ErrNoAdapter)
 	}
 	ad := gw.AdapterFromHandle(prov.Adapter())
-	if ad == nil {
-		return nil
+	dev := gw.DeviceFromHandle(prov.Device())
+	if ad == nil || dev == nil {
+		return fmt.Errorf("%w: no window adapter or device", gfx.ErrNoAdapter)
 	}
-	return blocked(rules, ad.Info())
+	return p.preflight(ad.Info(), dev.Limits())
+}
+
+func (p *Plugin) preflight(info gputypes.AdapterInfo, granted gputypes.Limits) error {
+	if !p.cfg.IgnoreBlocklist {
+		rules := p.cfg.Blocklist
+		if rules == nil {
+			rules = gfx.DefaultBlocklist()
+		}
+		if err := blocked(rules, info); err != nil {
+			return err
+		}
+	}
+	return gpupolicy.CheckBaseline(info.Name, gpupolicy.FromLimits(granted))
 }
 
 // blocked returns an error wrapping [gfx.ErrBlocked] and

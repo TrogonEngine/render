@@ -132,7 +132,7 @@ func (r *Renderer) registerMorphs() error {
 			v.VertexLayouts = [][]gfx.VertexBufferLayout{layout}
 			v.Features = append(slices.Clone(b.features), features...)
 			v.BindGroupLayouts = append(b.groups(&r.lay), group)
-			if err := r.cache.register(&v); err != nil {
+			if err := r.cache.registerBuiltin(&v); err != nil {
 				return err
 			}
 		}

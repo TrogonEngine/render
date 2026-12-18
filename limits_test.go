@@ -30,7 +30,7 @@ func mipChain(w, h uint32) [][]byte {
 func TestUploadTextureOverDeviceLimit(t *testing.T) {
 	lim := gfx.BaselineLimits()
 	lim.MaxTextureDimension2D = 64
-	r, dev := newRenderer(t, null.Config{Limits: lim}, Config{})
+	r, dev := newRenderer(t, null.Config{Limits: lim}, Config{ShadowSize: 64})
 	defer closeAll(t, r, dev)
 
 	id, err := r.UploadTexture(&gfx.TextureData{Label: "huge", Width: 256, Height: 128, Format: gfx.FormatRGBA8Unorm,

@@ -40,14 +40,14 @@ func openTest(t testing.TB) *Device {
 
 func TestLimitsRoundTrip(t *testing.T) {
 	g := gputypes.DefaultLimits()
-	back := toLimits(fromLimits(g))
+	back := toLimits(gpupolicy.FromLimits(g))
 	back.MaxPushConstantSize = g.MaxPushConstantSize // not carried: not a WebGPU limit
 	if !reflect.DeepEqual(back, g) {
 		t.Fatalf("round trip changed limits:\n got %+v\nwant %+v", back, g)
 	}
 	// gfx's baseline is gputypes' default set.
-	if fromLimits(g) != gfx.BaselineLimits() {
-		t.Fatalf("baseline differs from gputypes.DefaultLimits:\n%+v\n%+v", fromLimits(g), gfx.BaselineLimits())
+	if gpupolicy.FromLimits(g) != gfx.BaselineLimits() {
+		t.Fatalf("baseline differs from gputypes.DefaultLimits:\n%+v\n%+v", gpupolicy.FromLimits(g), gfx.BaselineLimits())
 	}
 }
 
@@ -56,7 +56,7 @@ func TestLimitsRoundTrip(t *testing.T) {
 func TestClampForMetalAdapter(t *testing.T) {
 	ad := gputypes.DefaultLimits()
 	ad.MaxNonSamplerBindings = 0
-	got, changed := requestedLimits(gfx.BackendMetal, fromLimits(ad))
+	got, changed := requestedLimits(gfx.BackendMetal, gpupolicy.FromLimits(ad))
 	req := toLimits(got)
 	if req.MaxNonSamplerBindings != 0 || len(changed) != 1 {
 		t.Fatalf("request %+v, changed %v", req, changed)
@@ -340,12 +340,12 @@ func TestCleanCloseUnderValidation(t *testing.T) {
 func TestBelowBaselineMessage(t *testing.T) {
 	l := gfx.BaselineLimits()
 	l.MaxNonSamplerBindings = 0
-	if err := checkBaseline("optional", l); err != nil {
+	if err := gpupolicy.CheckBaseline("optional", l); err != nil {
 		t.Fatal(err)
 	}
 	l.MaxBindGroups = 3
 	l.MinUniformBufferOffsetAlignment = 512
-	err := checkBaseline("limited adapter", l)
+	err := gpupolicy.CheckBaseline("limited adapter", l)
 	if !errors.Is(err, gfx.ErrUnsupported) {
 		t.Fatal(err)
 	}
@@ -373,7 +373,7 @@ func TestVulkanLimitsUseAdapterCapacity(t *testing.T) {
 	low := base
 	low.MaxBindGroups--
 	got, _ = requestedLimits(gfx.BackendVulkan, low)
-	if !errors.Is(checkBaseline("limited Vulkan", got), gfx.ErrUnsupported) {
+	if !errors.Is(gpupolicy.CheckBaseline("limited Vulkan", got), gfx.ErrUnsupported) {
 		t.Fatal("accepted a device below the built-in passes' requirements")
 	}
 }
@@ -382,13 +382,13 @@ func TestGrantedCapabilities(t *testing.T) {
 	d := openTest(t)
 	defer d.Close()
 	caps := d.Caps()
-	if caps.Features != fromFeatures(d.dev.Features()) || caps.Limits != fromLimits(d.dev.Limits()) {
+	if caps.Features != fromFeatures(d.dev.Features()) || caps.Limits != gpupolicy.FromLimits(d.dev.Limits()) {
 		t.Fatal("caps differ from the logical device")
 	}
 	if want := d.ad.Features() & gpupolicy.OptionalFeatures; d.devDesc.RequiredFeatures != want {
 		t.Fatalf("requested %#x, want supported features %#x", d.devDesc.RequiredFeatures, want)
 	}
-	if caps.Backend == gfx.BackendVulkan && caps.Limits != fromLimits(d.ad.Limits()) {
+	if caps.Backend == gfx.BackendVulkan && caps.Limits != gpupolicy.FromLimits(d.ad.Limits()) {
 		t.Fatal("Vulkan device did not receive adapter limits")
 	}
 	t.Logf("enabled=%#x, max bind groups=%d, storage buffers/stage=%d", caps.Features, caps.Limits.MaxBindGroups, caps.Limits.MaxStorageBuffersPerShaderStage)

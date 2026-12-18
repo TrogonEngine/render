@@ -438,9 +438,13 @@ func (r *Renderer) rtEnsure(k int, dst *gfx.BufferID, label string, size uint64)
 	if *dst != 0 && s.caps[k] >= size {
 		return nil
 	}
+	limit := r.cullLimit()
+	if size > limit {
+		return fmt.Errorf("%w: %s needs %d bytes, storage capacity %d", gfx.ErrUnsupported, label, size, limit)
+	}
 	capacity := max(s.caps[k], 256)
 	for capacity < size {
-		capacity *= 2
+		capacity = min(capacity*2, limit)
 	}
 	b, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: label, Size: capacity,
 		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemMesh})
@@ -602,6 +606,9 @@ func transformBox(m mgl32.Mat4, lo, hi mgl32.Vec3) (wlo, whi mgl32.Vec3) {
 
 // buildRTPipeline compiles the trace's compute pipeline.
 func (r *Renderer) buildRTPipeline() error {
+	if err := r.checkWorkgroup(rtShader, 8, 8); err != nil {
+		return err
+	}
 	text, _ := builtinFile("rt.wgsl")
 	src, err := expand("rt.wgsl", text, nil)
 	if err != nil {
@@ -611,7 +618,7 @@ func (r *Renderer) buildRTPipeline() error {
 	if err != nil {
 		return err
 	}
-	sh, err := r.dev.CreateShader(&gfx.ShaderDesc{Label: rtShader, WGSL: wgsl})
+	sh, err := createBuiltinShader(r.dev, &gfx.ShaderDesc{Label: rtShader, WGSL: wgsl})
 	if err != nil {
 		return src.locate(err)
 	}
@@ -637,18 +644,20 @@ func (s *rtScene) free(r *Renderer) {
 // rtTargets makes the view's ray-tracing results buffer and its groups.
 func (r *Renderer) rtTargets(t *viewTargets, label string) error {
 	var err error
-	// Three words a cell of a half-resolution grid (shaders/rt.wgsl).
-	// Sized for the targets' bucket; the trace covers the view's part.
-	cells := uint64((t.bw+1)/2) * uint64((t.bh+1)/2)
-	if t.rtOut, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".rt", Size: cells * 12,
+	if t.rtOut, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".rt", Size: traceBytes(t.bw, t.bh),
 		Usage: gfx.BufferStorage, Tag: gfx.MemRenderTarget}); err != nil {
 		return err
 	}
 	rb := rtResolvePassBindings{RtResult: t.rtOut, RtResolveDepth: t.depth}
 	t.rtResolve, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".rt_resolve", Layout: r.lay.rtResolvePass,
 		Entries: rb.entries()})
+	if err != nil {
+		r.Defer(t.rtOut.Resource())
+		t.rtOut = 0
+		return err
+	}
 	t.rtGen = 0
-	return err
+	return nil
 }
 
 // rtGroup returns the view's trace group, remade when the scene's buffers
@@ -658,15 +667,13 @@ func (r *Renderer) rtGroup(t *viewTargets) (gfx.BindGroupID, error) {
 	if t.rtTrace != 0 && t.rtGen == s.gen {
 		return t.rtTrace, nil
 	}
-	if t.rtTrace != 0 {
-		r.Defer(t.rtTrace.Resource())
-	}
 	b := rtComputeBindings{RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
 		RtInstances: s.instances, RtOut: t.rtOut, RtIrradiance: r.shared.envIrr, RtSampler: r.shared.clampSampler}
 	g, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "rt.trace", Layout: r.lay.rtCompute, Entries: b.entries()})
 	if err != nil {
 		return 0, err
 	}
+	r.Defer(t.rtTrace.Resource())
 	t.rtTrace, t.rtGen = g, s.gen
 	return g, nil
 }
