@@ -42,6 +42,7 @@ func (c *pipelineCache) shaderModule(src *gfx.ShaderProgram, k gfx.PipelineKey) 
 
 // program is a registered shader program and its compiled variants.
 type program struct {
+	shape    *shapeLayouts              // immutable after registration, nil for regular programs
 	src      gfx.ShaderProgram          // WGSL with includes expanded
 	where    source                     // line map of src.WGSL
 	variants map[moduleKey]gfx.ShaderID // feature mask -> module
@@ -105,14 +106,14 @@ func newPipelineCache(dev gfx.Device, log *slog.Logger, maxVariants int, include
 }
 
 func (c *pipelineCache) register(p *gfx.ShaderProgram) error {
-	return c.registerProgram(p, false)
+	return c.registerProgram(p, false, nil)
 }
 
 func (c *pipelineCache) registerBuiltin(p *gfx.ShaderProgram) error {
-	return c.registerProgram(p, true)
+	return c.registerProgram(p, true, nil)
 }
 
-func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool) error {
+func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool, shape *shapeLayouts) error {
 	switch {
 	case p.Name == "":
 		return errors.New("render: shader program has no name")
@@ -127,7 +128,7 @@ func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool) erro
 	if builtin {
 		include = nil // Native modules must be entirely from embedded sources.
 	}
-	where, err := expand(p.Name, p.WGSL, include)
+	where, err := shape.expand(p.Name, p.WGSL, include)
 	where.builtin = builtin
 	if err != nil {
 		return fmt.Errorf("render: shader %q: %w", p.Name, err)
@@ -142,7 +143,7 @@ func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool) erro
 	src.Features = append([]string(nil), p.Features...)
 	src.BindGroupLayouts = append([]gfx.BindGroupLayoutID(nil), p.BindGroupLayouts...)
 	src.VertexLayouts = append([][]gfx.VertexBufferLayout(nil), p.VertexLayouts...)
-	c.programs[p.Name] = &program{src: src, where: where, variants: make(map[moduleKey]gfx.ShaderID)}
+	c.programs[p.Name] = &program{shape: shape, src: src, where: where, variants: make(map[moduleKey]gfx.ShaderID)}
 	return nil
 }
 
@@ -165,7 +166,7 @@ func (c *pipelineCache) features(shader string, names []string) (uint32, error) 
 	var mask uint32
 	for _, n := range names {
 		i := slices.Index(p.src.Features, n)
-		if i < 0 {
+		if i < 0 || p.shape != nil && i >= len(p.src.Features)-2 {
 			return 0, fmt.Errorf("render: shader %q has no feature %q", shader, n)
 		}
 		mask |= 1 << i
@@ -508,7 +509,8 @@ func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, e
 		c.mu.Unlock()
 		return nil, 0, fmt.Errorf("%w: %q", gfx.ErrUnknownShader, key.Shader)
 	}
-	if int(key.VertexLayout) >= len(p.src.VertexLayouts) && !(key.VertexLayout == 0 && len(p.src.VertexLayouts) == 0) {
+	// A morph material selects its layout from the shape bits, never from a caller-supplied index.
+	if key.VertexLayout != 0 && (p.shape != nil || int(key.VertexLayout) >= len(p.src.VertexLayouts)) {
 		c.mu.Unlock()
 		return nil, 0, fmt.Errorf("render: shader %q has no vertex layout %d", key.Shader, key.VertexLayout)
 	}
@@ -560,7 +562,7 @@ func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, e
 		mod = m
 	}
 
-	return pipelineDesc(&src, key, mod), gen, nil
+	return pipelineDesc(&src, p.shape, key, mod), gen, nil
 }
 
 // compile preprocesses one variant of a program and creates its module.
@@ -594,7 +596,12 @@ func (c *pipelineCache) compile(name string, src *gfx.ShaderProgram, where *sour
 	return m, nil
 }
 
-func pipelineDesc(src *gfx.ShaderProgram, key gfx.PipelineKey, mod gfx.ShaderID) *gfx.PipelineDesc {
+func pipelineDesc(src *gfx.ShaderProgram, shape *shapeLayouts, key gfx.PipelineKey, mod gfx.ShaderID) *gfx.PipelineDesc {
+	groups := src.BindGroupLayouts
+	if shape != nil {
+		key.VertexLayout = uint8(key.Features >> (len(src.Features) - 2))
+		groups = shape.groups[key.VertexLayout]
+	}
 	var vl []gfx.VertexBufferLayout
 	if len(src.VertexLayouts) > 0 {
 		vl = src.VertexLayouts[key.VertexLayout]
@@ -604,7 +611,7 @@ func pipelineDesc(src *gfx.ShaderProgram, key gfx.PipelineKey, mod gfx.ShaderID)
 		Shader:           mod,
 		VertexEntry:      src.VertexEntry,
 		FragmentEntry:    src.FragmentEntry,
-		BindGroupLayouts: src.BindGroupLayouts,
+		BindGroupLayouts: groups,
 		VertexBuffers:    vl,
 		Topology:         key.Topology,
 		Cull:             key.Cull,
@@ -657,7 +664,13 @@ var errStaleReload = errors.New("render: the program changed while its reload wa
 // built from the old one. It changes nothing; the device calls run without
 // the lock held, so it can run on the background builder.
 func (c *pipelineCache) prepareReload(name, wgsl string) (*reloadBuild, error) {
-	where, err := expand(name, wgsl, c.include)
+	c.mu.Lock()
+	p, ok := c.programs[name]
+	c.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", gfx.ErrUnknownShader, name)
+	}
+	where, err := p.shape.expand(name, wgsl, c.include)
 	if err != nil {
 		return nil, fmt.Errorf("render: reload %q: %w", name, err)
 	}
@@ -665,11 +678,6 @@ func (c *pipelineCache) prepareReload(name, wgsl string) (*reloadBuild, error) {
 		return nil, fmt.Errorf("render: reload %q: %w", name, err)
 	}
 	c.mu.Lock()
-	p, ok := c.programs[name]
-	if !ok {
-		c.mu.Unlock()
-		return nil, fmt.Errorf("%w: %q", gfx.ErrUnknownShader, name)
-	}
 	b := &reloadBuild{name: name, p: p, gen: p.gen, src: p.src, where: where}
 	b.src.WGSL = where.text
 	// Adding the switch can split one module in two. Removing it merges
@@ -709,7 +717,7 @@ func (c *pipelineCache) prepareReload(name, wgsl string) (*reloadBuild, error) {
 		b.mods[f] = m
 	}
 	for _, k := range keys {
-		id, err := c.dev.CreatePipeline(pipelineDesc(&b.src, k, b.mods[c.shaderModule(&b.src, k)]))
+		id, err := c.dev.CreatePipeline(pipelineDesc(&b.src, p.shape, k, b.mods[c.shaderModule(&b.src, k)]))
 		if err != nil {
 			b.release(c.dev)
 			return nil, fmt.Errorf("render: reload %q: pipeline: %w", name, b.where.locate(err))

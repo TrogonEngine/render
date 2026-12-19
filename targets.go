@@ -135,6 +135,7 @@ type viewTargets struct {
 	hudGroup   gfx.BindGroupID
 	postGroup  gfx.BindGroupID // HDR colour
 	decalGroup gfx.BindGroupID // scene depth
+	receivers  receiverTargets
 	lens       lensTargets
 
 	// The lights and their clusters.
@@ -479,7 +480,7 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		Entries: ab.entries()}); err != nil {
 		return err
 	}
-	db := decalPassBindings{DecalDepth: t.depth}
+	db := decalPassBindings{DecalDepth: t.depth, ReceiverDepth: t.depth}
 	if t.decalGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".decals", Layout: r.lay.decalPass,
 		Entries: db.entries()}); err != nil {
 		return err
@@ -548,6 +549,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	if t.out != 0 && !t.surface {
 		r.Defer(t.out.Resource())
 	}
+	t.receivers.release(r)
 	t.taa.release(r)
 	t.edges.release(r)
 	t.volume.release(r)

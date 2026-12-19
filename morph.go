@@ -20,7 +20,8 @@ import (
 
 // morphs is the renderer's state for them.
 type morphs struct {
-	valid, previous int // bytes mirrored on the device, then available for comparison during packing
+	custom          map[string]uint32 // material name to SKINNED bit (next bit is MORPHED)
+	valid, previous int               // bytes mirrored on the device, then available for comparison during packing
 	uploads         instanceUploads
 	registered      bool     // the programs are
 	rigid, skinned  bool     // some mesh, without or with a skin, has targets
@@ -123,14 +124,13 @@ func (r *Renderer) registerMorphs() error {
 		p := gfx.ShaderProgram{Name: b.name, WGSL: text, Features: b.features, VertexEntry: b.vertex, FragmentEntry: b.fragment}
 		for _, skin := range []bool{false, true} {
 			v := p
-			layout, features, group := programLayout(b.name), []string{"MORPHED"}, r.lay.morph
+			features, group := []string{"MORPHED"}, r.lay.morph
 			if skin {
-				layout, features, group = skinLayout(b.name), []string{"SKINNED", "MORPHED"}, r.lay.skinMorph
+				features, group = []string{"SKINNED", "MORPHED"}, r.lay.skinMorph
 				v.Name += ".skin"
 			}
 			v.Name += ".morph"
-			layout[1].Attributes = append(layout[1].Attributes, gfx.VertexAttribute{Location: 15, Offset: 96, Format: gfx.VertexUint32})
-			v.VertexLayouts = [][]gfx.VertexBufferLayout{layout}
+			v.VertexLayouts = [][]gfx.VertexBufferLayout{morphVertexLayout(b.name, skin)}
 			v.Features = append(slices.Clone(b.features), features...)
 			v.BindGroupLayouts = append(b.groups(&r.lay), group)
 			if err := r.cache.registerBuiltin(&v); err != nil {
@@ -146,6 +146,17 @@ func (r *Renderer) registerMorphs() error {
 func (r *Renderer) morphKeys(keys ...gfx.PipelineKey) []gfx.PipelineKey {
 	var out []gfx.PipelineKey
 	for _, k := range keys {
+		if bit := r.morphs.custom[k.Shader]; bit != 0 {
+			k.Features |= bit << 1
+			if r.morphs.rigid {
+				out = append(out, k)
+			}
+			if r.morphs.skinned {
+				k.Features |= bit
+				out = append(out, k)
+			}
+			continue
+		}
 		if r.morphs.rigid {
 			if m := morphKey(k, false); m != k {
 				out = append(out, m)
@@ -349,8 +360,8 @@ func (r *Renderer) morphInstance(p *gfx.FramePacket, i int, m *mesh) (morphed, e
 	if uint64(in.Morphs.First)+uint64(in.Morphs.Count) > uint64(len(p.Morphs)) {
 		return morphed{}, fmt.Errorf("render: instance %d has morph weights %d+%d of %d", i, in.Morphs.First, in.Morphs.Count, len(p.Morphs))
 	}
-	// Only the built-in material shader has a variant that morphs.
-	if mat, ok := r.material(in.Material); ok && mat.lit.Shader != LitShader {
+	// Ordinary custom vertex programs have no morph input.
+	if mat, ok := r.material(in.Material); ok && mat.lit.Shader != LitShader && r.morphs.custom[mat.lit.Shader] == 0 {
 		return morphed{}, nil
 	}
 	if s.lastMesh != in.Mesh || s.lastRange != in.Morphs {

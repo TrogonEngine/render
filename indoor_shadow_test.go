@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -30,9 +31,21 @@ func indoorCorner(t testing.TB, w, h uint32) (*Renderer, *gfx.FramePacket) {
 	return r, p
 }
 
+func gameShadowFilters(t testing.TB, r *Renderer) {
+	t.Helper()
+	// Measure the game filters without multisampling changing the coverage.
+	if err := r.SetAntiAliasing(AAOff); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetPreset("Default"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIndoorShadowContinuity(t *testing.T) {
 	const w, h = 128, 64
 	r, p := indoorCorner(t, w, h)
+	gameShadowFilters(t, r)
 	p.Frame++
 	if err := r.Render(p); err != nil {
 		t.Fatal(err)
@@ -59,10 +72,39 @@ func TestIndoorShadowContinuity(t *testing.T) {
 	}
 }
 
+// A preset switch must change the shadow filter even on a single-sample
+// device and with an unchanged camera, geometry and material.
+func TestShadowPresetSwitch(t *testing.T) {
+	const w, h = 128, 64
+	r, p := indoorCorner(t, w, h)
+	draw := func() []byte {
+		t.Helper()
+		p.Frame++
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+		img := make([]byte, 4*w*h)
+		if err := r.ReadView(0, img); err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	reference := draw()
+	gameShadowFilters(t, r)
+	game := draw()
+	if bytes.Equal(reference, game) {
+		t.Fatal("preset did not change ambient occlusion")
+	}
+	if !bytes.Equal(game, draw()) {
+		t.Fatal("unchanged view produced unstable occlusion")
+	}
+}
+
 // Includes submission and readback. Set GOD3_GFX_BACKEND=vulkan for timing.
 func BenchmarkIndoorShadows(b *testing.B) {
 	const w, h = 640, 360
 	r, p := indoorCorner(b, w, h)
+	gameShadowFilters(b, r)
 	img := make([]byte, 4*w*h)
 	draw := func() {
 		p.Frame++

@@ -59,8 +59,10 @@
 // into the asset plugin's [assets.VRAM] account, so the asset loader's
 // mip dropping sees what the renderer holds (see reportVRAM).
 //
-// Not yet: freeing uploads no instance uses any more (they stay until
-// shutdown).
+// Unused uploads are released after two consecutive frames without a
+// reference from the published viewport or a live world capture. When
+// budget permits, the viewport restores dropped mip levels one at a time.
+// Levels left out of the CPU asset cannot be restored without a reload.
 package scenerender
 
 import (
@@ -133,10 +135,15 @@ type Plugin struct {
 	vramLive  gfx.MemoryBytes // the renderer's memory as last reported
 	vramFrame uint64          // the frame of the last report
 
-	meshes    map[uuid.UUID]*meshEntry
-	materials map[uuid.UUID]*materialEntry
-	textures  map[assets.GUID]*textureEntry
-	shaders   []*shaderEntry // Config.Shaders, by program name
+	mips       mipSchedule
+	publishing uint64                 // packet publication the next draw contributes to
+	capture    *core.World            // non-nil during an on-demand extraction
+	bound      map[gfx.TextureID]bool // scratch for sweep
+	retired    []gfx.TextureID        // replaced textures awaiting material rebinding
+	meshes     map[uuid.UUID]*meshEntry
+	materials  map[uuid.UUID]*materialEntry
+	textures   map[assets.GUID]*textureEntry
+	shaders    []*shaderEntry // Config.Shaders, by program name
 
 	// Per-frame state, kept here so a frame allocates nothing. The
 	// world's store and views are borrowed: draw sets them and clears
@@ -193,6 +200,7 @@ type lastFrame struct {
 func New(cfg Config) *Plugin {
 	p := &Plugin{
 		cfg:        cfg,
+		bound:      map[gfx.TextureID]bool{},
 		meshes:     map[uuid.UUID]*meshEntry{},
 		materials:  map[uuid.UUID]*materialEntry{},
 		textures:   map[assets.GUID]*textureEntry{},
@@ -246,8 +254,18 @@ func (p *Plugin) Build(app *core.App) error {
 		return err
 	}
 	app.SetResource[gfx.SceneExtractor](p)
+	collect := core.System{
+		Name:      "scenerender.collect",
+		WritesRes: core.Types(core.T[gfx.Renderer](), core.T[assets.Registry]()),
+		Run:       p.collect,
+	}
 	if p.cfg.OnDemand {
-		return nil
+		return app.AddSystem(core.PostUpdate, collect)
+	}
+	collect.After = []string{"render.publish"}
+	collect.ReadsRes = core.Types(core.T[*gfx.Packets]())
+	if err := app.AddSystem(core.PostUpdate, collect); err != nil {
+		return err
 	}
 	systems, ok := app.Resource[world.Systems]()
 	if !ok {
@@ -363,6 +381,10 @@ func (p *Plugin) Shutdown(*core.App) error {
 			_ = p.r.DestroyTexture(e.id)
 		}
 	}
+	for _, id := range p.retired {
+		_ = p.r.DestroyTexture(id)
+	}
+	p.retired = nil
 	clear(p.materials)
 	clear(p.meshes)
 	clear(p.textures)
@@ -402,6 +424,7 @@ func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		p.alpha = ctx.Time().Alpha
 	}
 	p.viewRect = p.bounds(ctx.Resource[platform.Window]())
+	p.publishing = pk.Published() + 1
 	p.draw(ctx, r, s, pk.Back())
 	pk.Back().Elapsed = float32(ctx.Time().Delta.Seconds())
 	p.extracted++
@@ -412,7 +435,9 @@ func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		viewRect: p.viewRect, play: p.play, moving: p.moving, alpha: p.alpha}
 }
 
-// ExtractWorld implements [gfx.SceneExtractor].
+// ExtractWorld implements [gfx.SceneExtractor]. The returned packet borrows
+// uploads until the next capture of this world, world restart or destruction,
+// renderer rebuild or asset reload. Re-extract after any of these changes.
 func (p *Plugin) ExtractWorld(w *core.World, dst *gfx.FramePacket) (int, error) {
 	if p.app == nil {
 		return 0, core.Codef(core.CodeInternal, "scenerender: not started")
@@ -427,7 +452,15 @@ func (p *Plugin) ExtractWorld(w *core.World, dst *gfx.FramePacket) (int, error) 
 	}
 	p.viewRect = image.Rectangle{} // the caller adds its own view
 	p.alpha, p.play = 1, w.Mode() == core.WorldPlay
+	for _, e := range p.meshes {
+		delete(e.use.captures, w)
+	}
+	for _, e := range p.materials {
+		delete(e.use.captures, w)
+	}
+	p.capture = w
 	p.draw(nil, r, s, dst)
+	p.capture = nil
 	return p.pending, nil
 }
 
@@ -437,7 +470,11 @@ func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *g
 	if r != p.r {
 		p.renderer(r)
 	}
-	p.refresh()
+	if p.refresh() && p.capture != nil && !p.cfg.OnDemand {
+		// A capture may have refreshed a mesh or material in the front
+		// packet. Even a zero-tick viewport frame must now re-extract.
+		p.app.MustResource[*gfx.Packets]().Invalidate()
+	}
 	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
 	p.inst = world.Read[gfx.MeshInstance](ctx, s)
 	p.morphs = world.Read[gfx.MorphWeights](ctx, s)

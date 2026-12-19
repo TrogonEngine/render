@@ -15,6 +15,7 @@ import (
 // material is a material's GPU side: its uniform and group-2 bind group,
 // and the pipeline keys it draws with.
 type material struct {
+	maps    materialBindings // borrowed by pre-lighting projections
 	uniform gfx.BufferID
 	group   gfx.BindGroupID
 	mask    bool // alpha-tested: the masked depth and shadow programs
@@ -195,6 +196,7 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		return material{}, err
 	}
 	mb.Material = m.uniform
+	m.maps = mb
 	if err = r.dev.WriteBuffer(m.uniform, 0, data[:]); err == nil {
 		m.group, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: d.Label + ".material", Layout: r.lay.material,
 			Entries: mb.entries()})
@@ -226,6 +228,9 @@ func (r *Renderer) DestroyMaterial(id gfx.MaterialID) error {
 	if !ok || id == 0 {
 		return fmt.Errorf("%w: material %x", gfx.ErrInvalidHandle, uint64(id))
 	}
+	if r.decals.surface.material == id {
+		r.decals.surface.release(r)
+	}
 	m.free(r)
 	r.materials.Remove(materialHandle(id))
 	return nil
@@ -238,33 +243,69 @@ func (r *Renderer) DestroyMaterial(id gfx.MaterialID) error {
 // dropped, down to one level; a texture with no level within the device's
 // size limit is refused with [gfx.ErrUnsupported] (§15.12).
 func (r *Renderer) UploadTexture(t *gfx.TextureData) (gfx.TextureID, error) {
+	id, _, err := r.UploadTextureLevels(t, 0)
+	return id, err
+}
+
+// UploadTextureLevels returns the texture and its actual resident mip count.
+// Zero requests the normal adaptive upload. A positive count requests exactly
+// that many levels, starting from the smallest. If the dimension or memory
+// limit prevents an upgrade, the result is (0, 0, nil) with no GPU allocation.
+func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.TextureID, int, error) {
 	if r.closed {
-		return 0, gfx.ErrClosed
+		return 0, 0, gfx.ErrClosed
 	}
 	f := t.Format
 	switch {
 	case t.Width == 0 || t.Height == 0 || len(t.Mips) == 0:
-		return 0, fmt.Errorf("render: texture %q: size %dx%d, %d levels", t.Label, t.Width, t.Height, len(t.Mips))
+		return 0, 0, fmt.Errorf("render: texture %q: size %dx%d, %d levels", t.Label, t.Width, t.Height, len(t.Mips))
 	case f == gfx.FormatUndefined || f >= gfx.NumTextureFormats || f.IsDepth():
-		return 0, fmt.Errorf("render: texture %q: format %s cannot be uploaded", t.Label, f)
+		return 0, 0, fmt.Errorf("render: texture %q: format %s cannot be uploaded", t.Label, f)
 	case len(t.Mips) > int(gfx.MipCount(t.Width, t.Height)):
-		return 0, fmt.Errorf("render: texture %q: %d levels for %dx%d", t.Label, len(t.Mips), t.Width, t.Height)
+		return 0, 0, fmt.Errorf("render: texture %q: %d levels for %dx%d", t.Label, len(t.Mips), t.Width, t.Height)
 	case f.IsCompressed() && (t.Width%4 != 0 || t.Height%4 != 0):
-		return 0, fmt.Errorf("render: texture %q: %s needs a size in whole 4x4 blocks, not %dx%d", t.Label, f, t.Width, t.Height)
+		return 0, 0, fmt.Errorf("render: texture %q: %s needs a size in whole 4x4 blocks, not %dx%d", t.Label, f, t.Width, t.Height)
 	}
 	for i, m := range t.Mips {
 		if want := gfx.LevelBytes(f, t.Width, t.Height, uint32(i)); uint64(len(m)) != want {
-			return 0, fmt.Errorf("render: texture %q: level %d has %d bytes, want %d", t.Label, i, len(m), want)
+			return 0, 0, fmt.Errorf("render: texture %q: level %d has %d bytes, want %d", t.Label, i, len(m), want)
+		}
+	}
+	// A residency upgrade competes with the still-live lower-resolution texture.
+	// Refuse it before decoding or allocating if both cannot fit.
+	first := 0
+	if levels != 0 {
+		if levels < 1 || levels > len(t.Mips) {
+			return 0, 0, fmt.Errorf("render: invalid requested mip count %d", levels)
+		}
+		first = len(t.Mips) - levels
+		w, h := gfx.MipSize(t.Width, t.Height, uint32(first))
+		caps := r.dev.Caps()
+		if limit := caps.Limits.MaxTextureDimension2D; limit > 0 && uint64(max(w, h)) > limit {
+			return 0, 0, nil
+		}
+		format := f
+		if f.IsCompressed() {
+			if !caps.Features.Has(gfx.FeatureTextureCompressionBC) {
+				format = bc.DecodedFormat(f)
+			} else if w%4 != 0 || h%4 != 0 {
+				return 0, 0, nil
+			}
+		}
+		desc := gfx.TextureDesc{Width: w, Height: h, Format: format, MipLevels: uint32(levels)}
+		if desc.Bytes() > r.textureHeadroom() {
+			return 0, 0, nil
 		}
 	}
 	mips := t.Mips
 	if f.IsCompressed() && !r.dev.Caps().Features.Has(gfx.FeatureTextureCompressionBC) {
 		mips = make([][]byte, len(t.Mips))
-		for i, m := range t.Mips {
+		for i := first; i < len(t.Mips); i++ {
+			m := t.Mips[i]
 			w, h := gfx.MipSize(t.Width, t.Height, uint32(i))
 			d, err := bc.Decode(f, w, h, m)
 			if err != nil {
-				return 0, fmt.Errorf("render: texture %q: level %d: %w", t.Label, i, err)
+				return 0, 0, fmt.Errorf("render: texture %q: level %d: %w", t.Label, i, err)
 			}
 			mips[i] = d
 		}
@@ -272,18 +313,17 @@ func (r *Renderer) UploadTexture(t *gfx.TextureData) (gfx.TextureID, error) {
 	}
 	// Drop top levels while larger than the device allows, then while over
 	// the budget; a compressed base stays in whole blocks.
-	first := 0
 	canDrop := func() bool {
-		if first+1 >= len(mips) {
+		if levels != 0 || first+1 >= len(mips) {
 			return false
 		}
 		w, h := gfx.MipSize(t.Width, t.Height, uint32(first+1))
 		return !f.IsCompressed() || (w%4 == 0 && h%4 == 0)
 	}
-	if limit := r.dev.Caps().Limits.MaxTextureDimension2D; limit > 0 {
+	if limit := r.dev.Caps().Limits.MaxTextureDimension2D; levels == 0 && limit > 0 {
 		for w, h := t.Width, t.Height; uint64(max(w, h)) > limit; w, h = gfx.MipSize(t.Width, t.Height, uint32(first)) {
 			if !canDrop() {
-				return 0, fmt.Errorf("render: texture %q: %dx%d with %d levels has none within the device's %d texels: %w",
+				return 0, 0, fmt.Errorf("render: texture %q: %dx%d with %d levels has none within the device's %d texels: %w",
 					t.Label, t.Width, t.Height, len(mips), limit, gfx.ErrUnsupported)
 			}
 			first++
@@ -293,14 +333,8 @@ func (r *Renderer) UploadTexture(t *gfx.TextureData) (gfx.TextureID, error) {
 				"texture", t.Label, "width", t.Width, "height", t.Height, "limit", limit, "dropped", first)
 		}
 	}
-	stats := r.dev.Stats()
-	if budget := r.textureBudget(stats); budget > 0 {
-		used := stats.Memory.Total()
-		available := budget - min(used, budget)
-		// Account for untagged driver allocations against the heap only.
-		if stats.HeapBudget != 0 {
-			available = min(available, stats.HeapBudget-min(stats.HeapUsage, stats.HeapBudget))
-		}
+	if levels == 0 {
+		available := r.textureHeadroom()
 		for canDrop() && levelsBytes(mips[first:]) > available {
 			first++
 		}
@@ -318,18 +352,34 @@ func (r *Renderer) UploadTexture(t *gfx.TextureData) (gfx.TextureID, error) {
 				first++
 				continue
 			}
-			return 0, fmt.Errorf("render: texture %q: %w", t.Label, err)
+			return 0, 0, fmt.Errorf("render: texture %q: %w", t.Label, err)
 		}
-		r.stats.Memory.DroppedMips += uint64(first) + uint64(t.OmittedMips)
+		if levels == 0 {
+			r.stats.Memory.DroppedMips += uint64(first) + uint64(t.OmittedMips)
+		}
 		for i, m := range mips[first:] {
 			if err := r.dev.WriteTexture(id, uint32(i), 0, m); err != nil {
 				_ = r.dev.Release(id.Resource())
-				return 0, fmt.Errorf("render: texture %q: level %d: %w", t.Label, first+i, err)
+				return 0, 0, fmt.Errorf("render: texture %q: level %d: %w", t.Label, first+i, err)
 			}
 		}
 		r.textures[id] = t.Format
-		return id, nil
+		return id, len(mips) - first, nil
 	}
+}
+
+func (r *Renderer) textureHeadroom() uint64 {
+	stats := r.dev.Stats()
+	if budget := r.textureBudget(stats); budget > 0 {
+		used := stats.Memory.Total()
+		available := budget - min(used, budget)
+		// Account for untagged driver allocations against the heap only.
+		if stats.HeapBudget != 0 {
+			available = min(available, stats.HeapBudget-min(stats.HeapUsage, stats.HeapBudget))
+		}
+		return available
+	}
+	return ^uint64(0)
 }
 
 func levelsBytes(mips [][]byte) uint64 {

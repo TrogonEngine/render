@@ -176,8 +176,8 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	r.stats.Lights.Lights += n
 	r.stats.Lights.ClusterOverflow += lb.fill()
 	f.Cluster, f.ClusterZ = clusterGrid()
-	// Game presets filter specular highlights. Preserve raw material
-	// roughness in the packet renderer for reference and asset previews.
+	// Game presets smooth specular highlights, soft shadows and AO.
+	// Packet rendering and probe captures keep the reference samples.
 	if r.stats.Preset != "" {
 		f.ClusterZ[2] = 1
 	}

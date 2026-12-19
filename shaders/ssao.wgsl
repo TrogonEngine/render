@@ -1,5 +1,5 @@
 // Screen-space ambient occlusion (god3.ssao, §6 indoor lighting): a
-// normal-oriented hemisphere of 8 samples around each pixel's view-space
+// normal-oriented hemisphere of 8 or 12 samples around each pixel's view-space
 // position, rotated per pixel by a 4x4 pattern the opaque pass blurs away.
 // The green channel is the sun's contact shadow: a short ray march
 // through the depth buffer towards the sun, which catches the small
@@ -123,23 +123,36 @@ fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
     if (dot(n, -p) < 0.0) {
         n = -n;
     }
-    // Each bilinear blur now covers all 16 rotation phases. Eight
-    // hemisphere taps per pixel give 128 contributions per footprint.
-    var kernel = array<vec3<f32>, 8>(
+    // The four reference taps each see a full hemisphere kernel.
+    // Game filters combine all 16 rotation phases and need only 8 samples.
+    var kernel = array<vec3<f32>, 12>(
         vec3<f32>(0.53, 0.18, 0.29), vec3<f32>(-0.41, 0.33, 0.21), vec3<f32>(0.10, -0.62, 0.35),
         vec3<f32>(-0.23, -0.30, 0.64), vec3<f32>(0.71, -0.22, 0.46), vec3<f32>(-0.66, -0.12, 0.52),
-        vec3<f32>(0.15, 0.80, 0.41), vec3<f32>(-0.05, 0.12, 0.95));
+        vec3<f32>(0.15, 0.80, 0.41), vec3<f32>(-0.05, 0.12, 0.95), vec3<f32>(0.32, 0.41, 0.72),
+        vec3<f32>(-0.48, 0.61, 0.40), vec3<f32>(0.25, -0.36, 0.18), vec3<f32>(-0.18, -0.71, 0.27));
     let pattern = f32((px.x & 3) * 4 + (px.y & 3)) / 16.0;
     let angle = pattern * 6.2831853;
-    // Rotate in the tangent plane itself. Projecting a screen-space
-    // circle onto a grazing wall would collapse the disk to a line.
-    let axis = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
-    let tangent = normalize(cross(n, axis));
-    let t = tangent * cos(angle) + cross(n, tangent) * sin(angle);
+    var taps = 12;
+    var t: vec3<f32>;
+    if (game_filters()) {
+        taps = 8;
+        // Rotate in the tangent plane to avoid a collapsed disk at grazing angles.
+        let axis = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+        let tangent = normalize(cross(n, axis));
+        t = tangent * cos(angle) + cross(n, tangent) * sin(angle);
+    } else {
+        let spin = vec3<f32>(cos(angle), sin(angle), 0.0);
+        let tv = spin - n * dot(spin, n);
+        if (length(tv) > 0.1) {
+            t = normalize(tv);
+        } else {
+            t = normalize(cross(n, vec3<f32>(0.0, 1.0, 0.0)));
+        }
+    }
     let b = cross(n, t);
     let inv_radius = 1.0 / frame.ao_settings.x;
     var occluded = 0.0;
-    for (var i = 0; i < 8; i = i + 1) {
+    for (var i = 0; i < taps; i = i + 1) {
         let k = kernel[i];
         let s = p + (t * k.x + b * k.y + n * k.z) * frame.ao_settings.x;
         let uv = image_uv(s);
@@ -149,6 +162,12 @@ fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
             continue;
         }
         let z = view_z(vec2<i32>(uv.xy * frame.viewport.xy));
+        if (!game_filters()) {
+            if (z >= s.z + frame.ao_settings.z) {
+                occluded += clamp(frame.ao_settings.x / max(abs(p.z - z), 1e-4), 0.0, 1.0);
+            }
+            continue;
+        }
         // Fade across the receiver bias and the outer reach rather
         // than exposing the outline of every tap on broad planar walls.
         let separation = abs(p.z - z) * inv_radius;
@@ -156,6 +175,6 @@ fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
         let penetration = (z - s.z - frame.ao_settings.z) * inv_radius;
         occluded += range * smoothstep(0.0, 0.08, penetration);
     }
-    let ao = 1.0 - occluded / 8.0;
+    let ao = 1.0 - occluded / f32(taps);
     return clamp(1.0 - (1.0 - ao * ao) * frame.ao_settings.y, 0.0, 1.0);
 }

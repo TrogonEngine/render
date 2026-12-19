@@ -37,6 +37,7 @@ func (r *uploadRetry) fail() bool {
 // logged keeps a broken asset to one log line.
 
 type meshEntry struct {
+	use    uploadUse
 	retry  uploadRetry
 	h      assets.Handle
 	rev    uint32
@@ -48,7 +49,17 @@ type meshEntry struct {
 	morphs meshMorphs
 }
 
+// Optional extension of gfx.Renderer. Simple renderers can continue to
+// provide only UploadTexture and keep their own residency policy.
+type mipUploader interface {
+	UploadTextureLevels(*gfx.TextureData, int) (gfx.TextureID, int, error)
+}
+
 type textureEntry struct {
+	nextLevels     int // zero if no more levels can be restored
+	promotionRetry uploadRetry
+
+	used   bool
 	retry  uploadRetry
 	h      assets.Handle
 	rev    uint32
@@ -57,6 +68,8 @@ type textureEntry struct {
 }
 
 type materialEntry struct {
+	use    uploadUse
+	wanted [assets.NumTextureSlots]assets.GUID
 	retry  uploadRetry
 	h      assets.Handle
 	rev    uint32
@@ -70,11 +83,14 @@ type materialEntry struct {
 // on r from the loaded assets.
 func (p *Plugin) renderer(r gfx.Renderer) {
 	p.r = r
+	p.mips = mipSchedule{}
+	p.retired = p.retired[:0]
 	for _, e := range p.meshes {
 		e.retry = uploadRetry{}
 		e.id, e.rev = 0, 0
 	}
 	for _, e := range p.textures {
+		e.nextLevels = 0
 		e.retry = uploadRetry{}
 		e.id, e.rev = 0, 0
 	}
@@ -100,6 +116,9 @@ func (p *Plugin) refresh() bool {
 	for g, e := range p.meshes {
 		changed = p.updateMesh(g, e) || changed
 	}
+	if p.capture == nil && !p.mips.pending.IsZero() {
+		changed = p.promoteMip() || changed
+	}
 	for g, e := range p.materials {
 		changed = p.updateMaterial(g, e) || changed
 	}
@@ -114,18 +133,21 @@ func (p *Plugin) meshFor(g uuid.UUID) *meshEntry {
 		return nil
 	}
 	e := p.meshes[g]
-	if e == nil {
-		e = &meshEntry{}
-		p.meshes[g] = e
-		h, err := p.reg.Request(p.scope, assets.GUID(g), assets.KindMesh)
-		if err != nil {
-			e.logged = true
-			p.log.Error("scenerender: requesting mesh", "guid", g, "err", err)
-			return e
-		}
-		e.h = h
-		p.updateMesh(g, e)
+	if e != nil {
+		e.use.touch(p)
+		return e
 	}
+	e = &meshEntry{}
+	e.use.touch(p)
+	p.meshes[g] = e
+	h, err := p.reg.Request(p.scope, assets.GUID(g), assets.KindMesh)
+	if err != nil {
+		e.logged = true
+		p.log.Error("scenerender: requesting mesh", "guid", g, "err", err)
+		return e
+	}
+	e.h = h
+	p.updateMesh(g, e)
 	return e
 }
 
@@ -136,18 +158,21 @@ func (p *Plugin) materialFor(g uuid.UUID) gfx.MaterialID {
 		return 0
 	}
 	e := p.materials[g]
-	if e == nil {
-		e = &materialEntry{}
-		p.materials[g] = e
-		h, err := p.reg.Request(p.scope, assets.GUID(g), assets.KindMaterial)
-		if err != nil {
-			e.logged = true
-			p.log.Error("scenerender: requesting material", "guid", g, "err", err)
-			return 0
-		}
-		e.h = h
-		p.updateMaterial(g, e)
+	if e != nil {
+		e.use.touch(p)
+		return e.id
 	}
+	e = &materialEntry{}
+	e.use.touch(p)
+	p.materials[g] = e
+	h, err := p.reg.Request(p.scope, assets.GUID(g), assets.KindMaterial)
+	if err != nil {
+		e.logged = true
+		p.log.Error("scenerender: requesting material", "guid", g, "err", err)
+		return 0
+	}
+	e.h = h
+	p.updateMaterial(g, e)
 	return e.id
 }
 
@@ -262,15 +287,24 @@ func (p *Plugin) updateTexture(g assets.GUID, e *textureEntry) bool {
 		return false
 	}
 	data := t.TextureData()
-	id, err := p.r.UploadTexture(&data)
+	var id gfx.TextureID
+	var err error
+	var levels int
+	if r, ok := p.r.(mipUploader); ok {
+		id, levels, err = r.UploadTextureLevels(&data, 0)
+	} else {
+		id, err = p.r.UploadTexture(&data)
+	}
 	if err != nil {
 		if e.retry.fail() {
 			p.log.Error("scenerender: uploading texture", "guid", uuid.UUID(g), "err", err)
 		}
 		return false
 	}
+	e.nextLevels = p.nextLevels(levels, &data)
+	e.promotionRetry = uploadRetry{}
 	if e.id != 0 {
-		_ = p.r.DestroyTexture(e.id)
+		p.retired = append(p.retired, e.id)
 	}
 	e.id, e.logged, e.rev, e.retry = id, false, rev, uploadRetry{}
 	return true
@@ -294,6 +328,9 @@ func (p *Plugin) updateMaterial(g uuid.UUID, e *materialEntry) bool {
 	// p.desc, not a local: a local whose address reaches CreateMaterial
 	// would be allocated on every call, and this runs every frame.
 	p.desc = m.MaterialDesc(p.textureID)
+	for i, ref := range m.Textures {
+		e.wanted[i] = ref.Texture
+	}
 	if !changed && p.desc.Textures == e.tex {
 		return false
 	}

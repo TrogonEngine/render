@@ -34,7 +34,7 @@ func fogKey() gfx.PipelineKey {
 }
 
 // decalKey draws the far faces of a decal's box, so that it also shows to a
-// camera inside the box. Its features are the first two of [LitShader].
+// camera inside the box. The first two feature bits match [LitShader].
 func decalKey(features uint32) gfx.PipelineKey {
 	k := fullscreenKey(decalShader, features, hdrFormat)
 	k.Cull, k.Blend = gfx.CullFront, gfx.BlendAlpha
@@ -123,18 +123,43 @@ func (r *Renderer) colorPass(ctx *gfx.PassContext, label string) gfx.RenderPassD
 
 // decalState is the frame's decals in drawing order.
 type decalState struct {
-	order []int32      // indices of the packet's decals
-	bound []mgl32.Vec4 // the bounding sphere of each in order
-	data  []byte
-	buf   gfx.BufferID
-	cap   int
+	surface  surfaceState
+	filter   DecalFilter
+	channels func(gfx.Decal) DecalChannels
+	order    []int32      // indices of the packet's decals
+	bound    []mgl32.Vec4 // the bounding sphere of each in order
+	data     []byte
+	buf      gfx.BufferID
+	cap      int
 }
 
 func (d *decalState) free(r *Renderer) {
+	d.surface.release(r)
+	if d.surface.layout != 0 {
+		r.Defer(d.surface.layout.Resource())
+	}
 	if d.buf != 0 {
 		r.Defer(d.buf.Resource())
 	}
 	*d = decalState{}
+}
+
+func decalFade(angle float32) (float32, float32) {
+	if angle <= 0 {
+		angle = defaultDecalAngle
+	}
+	angle = min(angle, math.Pi)
+	least := float32(math.Cos(float64(angle)))
+	full := float32(math.Cos(float64(angle) * .75))
+	return least, 1 / max(full-least, 1e-4)
+}
+
+func (d *decalState) channelBits(g gfx.Decal) DecalChannels {
+	active := DecalAll
+	if d.channels != nil {
+		active &= d.channels(g)
+	}
+	return active
 }
 
 // prepareDecals sorts the packet's decals and uploads them. One whose box
@@ -142,6 +167,7 @@ func (d *decalState) free(r *Renderer) {
 func (r *Renderer) prepareDecals(p *gfx.FramePacket) error {
 	r.stats.Decals = gfx.DecalStats{}
 	d := &r.decals
+	d.surface.count = 0
 	d.order, d.bound, d.data = d.order[:0], d.bound[:0], d.data[:0]
 	for i := range p.Decals {
 		g := &p.Decals[i]
@@ -154,6 +180,11 @@ func (r *Renderer) prepareDecals(p *gfx.FramePacket) error {
 		return nil
 	}
 	slices.SortStableFunc(d.order, func(a, b int32) int { return cmp.Compare(p.Decals[a].Order, p.Decals[b].Order) })
+	if d.surface.selectBox != nil {
+		if err := d.surface.prepare(r, p); err != nil || len(d.order) == 0 {
+			return err
+		}
+	}
 	d.data = slices.Grow(d.data, len(d.order)*decalStride)[:len(d.order)*decalStride]
 	for k, i := range d.order {
 		g := &p.Decals[i]
@@ -165,13 +196,7 @@ func (r *Renderer) prepareDecals(p *gfx.FramePacket) error {
 		}
 		center := m.Col(3).Vec3()
 		d.bound = append(d.bound, center.Vec4((m.Col(0).Vec3().Len()+m.Col(1).Vec3().Len()+m.Col(2).Vec3().Len())/2))
-		angle := g.MaxAngle
-		if angle <= 0 {
-			angle = defaultDecalAngle
-		}
-		angle = min(angle, math.Pi)
-		least := float32(math.Cos(float64(angle)))
-		full := float32(math.Cos(float64(angle) * .75))
+		least, scale := decalFade(g.MaxAngle)
 		out := d.data[k*decalStride:]
 		for row := range 3 {
 			a, b := m.Row(row), inv.Row(row)
@@ -180,9 +205,10 @@ func (r *Renderer) prepareDecals(p *gfx.FramePacket) error {
 		}
 		putFloats(out[96:], g.Color[:])
 		putF32(out[112:], least)
-		putF32(out[116:], 1/max(full-least, 1e-4))
+		putF32(out[116:], scale)
 		putF32(out[120:], float32(probeFor(p, center)))
-		putF32(out[124:], 0)
+		active := d.channelBits(*g)
+		putF32(out[124:], float32(active))
 	}
 	if len(d.order) > d.cap {
 		n := max(16, d.cap)
@@ -211,7 +237,14 @@ func (decalPass) OwnTargets() bool { return true }
 func (p decalPass) Encode(ctx *gfx.PassContext) error {
 	r, t, d := p.r, p.r.cur, &p.r.decals
 	c := ctx.Cmds
-	open, drawn := false, 0
+	open, drawn := false, d.surface.count
+	decalGroup := t.decalGroup
+	if d.filter.Receiver != nil && len(d.order) > 0 {
+		if err := r.drawReceivers(ctx); err != nil {
+			return err
+		}
+		decalGroup = t.receivers.group
+	}
 	var bound gfx.PipelineID
 	var group gfx.BindGroupID
 	first, count := 0, 0 // decals with the bound pipeline and material, not yet drawn
@@ -235,6 +268,9 @@ func (p decalPass) Encode(ctx *gfx.PassContext) error {
 		if m.lit.Shader == LitShader {
 			features = m.lit.Features & (LitUnlit | LitNormalMap)
 		}
+		if d.filter.Receiver != nil && (d.filter.Projector == nil || d.filter.Projector(ctx.Packet.Decals[i])) {
+			features |= 1 << 2 // FILTER_RECEIVERS
+		}
 		pipe, ok, failed := r.optional(r.sceneKey(decalKey(features), false))
 		if failed {
 			return errBuiltinFailed
@@ -248,7 +284,7 @@ func (p decalPass) Encode(ctx *gfx.PassContext) error {
 			c.BeginPass(r.colorPass(ctx, "decals"))
 			c.SetBindGroup(0, ctx.FrameGroup)
 			c.SetBindGroup(1, t.litGroup)
-			c.SetBindGroup(3, t.decalGroup)
+			c.SetBindGroup(3, decalGroup)
 		}
 		if pipe != bound || m.group != group || first+count != k {
 			flush()

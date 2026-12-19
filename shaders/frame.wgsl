@@ -2,6 +2,12 @@
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 
+// Game presets trade raw packet samples for smoother shading in motion.
+// Probe captures and views without a preset retain the reference kernels.
+fn game_filters() -> bool {
+    return frame.cluster_z.z > 0.5;
+}
+
 // target_uv returns the texture coordinates of the point p, in the view's
 // pixels, in a render target of the view, which is allocated for its size
 // bucket and drawn in its top-left frame.viewport.xy pixels. p is kept

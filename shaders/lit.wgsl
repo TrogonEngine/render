@@ -6,48 +6,12 @@
 // HDR.
 //
 // Feature keys: UNLIT, NORMAL_MAP, ALPHA_MASK.
-#include "frame.wgsl"
-#include "lit_pass.wgsl"
-#include "material.wgsl"
-#include "mesh.wgsl"
+#include "lit_vertex.wgsl"
 #include "coverage.wgsl"
 #include "pbr.wgsl"
-
-struct LitOut {
-    @location(6) @interpolate(flat) fade: f32,
-    @builtin(position) @invariant clip: vec4<f32>,
-    @location(0) world: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) tangent: vec4<f32>,
-    @location(4) color: vec4<f32>,
-    @location(5) @interpolate(flat) probe: u32,
-};
-
-@vertex
-fn vs_main(
-#ifdef MORPHED
-    raw: VSIn,
-#else
-    in: VSIn,
+#ifdef SURFACE_DECALS
+#include "surface_decals.wgsl"
 #endif
-) -> LitOut {
-#ifdef MORPHED
-    let in = morph(raw);
-#endif
-    let model = model_of(in);
-    var out: LitOut;
-    out.clip = clip_position(in);
-    out.world = world_position(in).xyz;
-    let surface = surface_normal(model,in.normal);
-    out.normal = surface.xyz;
-    out.tangent = vec4<f32>((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w*surface.w);
-    out.fade = in.fade;
-    out.uv = in.uv;
-    out.color = in.color;
-    out.probe = in.probe;
-    return out;
-}
 
 @fragment
 fn fs_main(in: LitOut) ->
@@ -65,6 +29,10 @@ fn fs_main(in: LitOut) ->
 
     // Derivatives must run before any masked fragment discards. The
     // variance of a linear slope over a one-pixel box is slope² / 12.
+#ifdef SURFACE_DECALS
+    let dx = dpdx(in.world);
+    let dy = dpdy(in.world);
+#endif
     let geometric = normalize(in.normal);
     let nx = dpdx(geometric);
     let ny = dpdy(geometric);
@@ -83,7 +51,7 @@ fn fs_main(in: LitOut) ->
     let t = normalize(in.tangent.xyz - n * dot(n, in.tangent.xyz));
     let b = cross(n, t) * in.tangent.w;
     var tn = normal_texel.xyz * 2.0 - vec3<f32>(1.0);
-    if (material.alpha.y > 1.5 || (frame.cluster_z.z > 0.5 && material.alpha.y > 0.5)) {
+    if (material.alpha.y > 1.5 || (game_filters() && material.alpha.y > 0.5)) {
         tn.z = sqrt(max(0.0, 1.0 - dot(tn.xy, tn.xy)));
     }
     // Linear RGB mips store the mean normal. Unit vectors have variance
@@ -96,23 +64,95 @@ fn fs_main(in: LitOut) ->
     }
     n = normalize(t * tn.x + b * tn.y + n * tn.z);
 #endif
+#ifdef SURFACE_DECALS
+    var metallic = clamp(material.params.x * mr_tex.b, 0.0, 1.0);
+    var albedo = base.rgb;
+    var emission = material.emissive.rgb * emissive_tex_c.rgb;
+    var occlusion = mix(1.0, occ_tex.r, material.params.w);
+    var raw = clamp(material.params.y * mr_tex.g, 0.045, 1.0);
+    // Composite material inputs, before anti-aliasing and lighting. Use
+    // the receiver's geometric normal for projection, even under overlaps.
+    let at = vec4<f32>(in.world, 1.0);
+    for (var i = 0u; i < projections.count; i = i + 1u) {
+        let box = projections.boxes[i];
+#ifdef EXCLUDE_RESTRICTED
+        if (box.params.z > 0.5) { continue; }
+#endif
+        let local = vec3<f32>(dot(box.inv0, at), dot(box.inv1, at), dot(box.inv2, at));
+        if (any(abs(local) > vec3<f32>(0.5))) { continue; }
+        let fade = clamp((dot(geometric, normalize(box.inv2.xyz)) - box.params.x) * box.params.y, 0.0, 1.0);
+        if (fade <= 0.0) { continue; }
+        let gx = vec2<f32>(dot(box.inv0.xyz, dx), -dot(box.inv1.xyz, dx));
+        let gy = vec2<f32>(dot(box.inv0.xyz, dy), -dot(box.inv1.xyz, dy));
+        let footprint = max(abs(gx), abs(gy));
+        let uv = vec2<f32>(local.x + 0.5, 0.5 - local.y);
+        let paint = coating.base_color * box.tint * textureSampleGrad(coating_base, material_sampler,
+                coating_uv(uv, footprint, textureDimensions(coating_base)), gx, gy);
+        let weight = fade * clamp(paint.a, 0.0, 1.0);
+        if (weight <= 0.0) { continue; }
+        let channels = u32(box.params.w);
+        if ((channels & 1u) != 0u) {
+            albedo = mix(albedo, paint.rgb, weight);
+        }
+        if ((channels & 2u) != 0u) {
+            var tn = textureSampleGrad(coating_normal, material_sampler,
+                coating_uv(uv, footprint, textureDimensions(coating_normal)), gx, gy).xyz * 2.0 - vec3<f32>(1.0);
+            if (coating.alpha.y > 0.5) {
+                tn.z = sqrt(max(0.0, 1.0 - dot(tn.xy, tn.xy)));
+            }
+            let right = normalize(box.inv0.xyz);
+            let tangent = right - geometric * dot(geometric, right);
+            if (dot(tangent, tangent) > 0.00001) {
+                let axis = normalize(tangent);
+                let up = cross(geometric, axis) * sign(dot(cross(geometric, axis), box.inv1.xyz));
+                let painted = normalize((axis * tn.x + up * tn.y) * coating.params.z + geometric * max(tn.z, 0.05));
+                let result = mix(n, painted, weight);
+                if (dot(result, result) > 0.00001) { n = normalize(result); }
+            }
+        }
+        if ((channels & 12u) != 0u) {
+            let mr = textureSampleGrad(coating_mr, material_sampler,
+                coating_uv(uv, footprint, textureDimensions(coating_mr)), gx, gy);
+            if ((channels & 4u) != 0u) {
+                metallic = mix(metallic, clamp(coating.params.x * mr.b, 0.0, 1.0), weight);
+            }
+            if ((channels & 8u) != 0u) {
+                raw = mix(raw, clamp(coating.params.y * mr.g, 0.045, 1.0), weight);
+            }
+        }
+        if ((channels & 16u) != 0u) {
+            let ao = textureSampleGrad(coating_ao, material_sampler,
+                coating_uv(uv, footprint, textureDimensions(coating_ao)), gx, gy).r;
+            occlusion = mix(occlusion, mix(1.0, ao, coating.params.w), weight);
+        }
+        if ((channels & 32u) != 0u) {
+            let glow = textureSampleGrad(coating_glow, material_sampler,
+                coating_uv(uv, footprint, textureDimensions(coating_glow)), gx, gy).rgb;
+            emission = mix(emission, coating.emissive.rgb * glow, weight);
+        }
+    }
+#else
     let metallic = clamp(material.params.x * mr_tex.b, 0.0, 1.0);
-    // Add variance in squared GGX width (alpha = roughness²).
     let raw = clamp(material.params.y * mr_tex.g, 0.045, 1.0);
+    let albedo = base.rgb;
+    let occlusion = mix(1.0, occ_tex.r, material.params.w);
+    let emission = material.emissive.rgb * emissive_tex_c.rgb;
+#endif
+    // Add variance in squared GGX width (alpha = roughness²).
     let alpha = raw * raw;
     var rough = raw;
-    if (frame.cluster_z.z > 0.5 && variance > 0.0) {
+    if (game_filters() && variance > 0.0) {
         rough = sqrt(sqrt(min(1.0, alpha * alpha + min(variance, 0.18))));
     }
-    let diffuse = base.rgb * (1.0 - metallic);
-    let f0 = mix(vec3<f32>(0.04), base.rgb, metallic);
+    let diffuse = albedo * (1.0 - metallic);
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let screen = screen_shadows(in.clip.xy);
-    let occ = mix(1.0, occ_tex.r, material.params.w) * screen.x;
+    let occ = occlusion * screen.x;
 
     // From here on each step adds its light before the next one starts, and
     // computes what it needs itself. GPUs with few registers otherwise build
     // the shader half as wide.
-    var color = material.emissive.rgb * emissive_tex_c.rgb;
+    var color = emission;
 
     // Diffuse light from the environment, or inside a baked irradiance
     // volume, from it (it holds the sky as the scene occludes it, bounced

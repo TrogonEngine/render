@@ -33,6 +33,12 @@ It opens a window with sprites over a 3D scene. Drag a tile with the left button
 | [`worldui`](worldui) | Screens on panels in the 3D scene |
 | [`testscene`](testscene) | Shared reference geometry |
 
+## Shadow filtering
+
+With no preset, the renderer uses a Vogel disk for soft shadows and 12 samples per pixel for ambient occlusion. Use this path for reproducible packet captures and asset previews. Probe captures also use the reference shadow disk.
+
+Call `r.SetPreset("Default")` between frames to smooth shadow edges during play. Game presets use concentric rings for soft shadows and combine all 16 rotation phases of the screen-space filter with eight occlusion samples per pixel. Low disables ambient occlusion. High can replace the screen-space pass with ray tracing. An explicit `render.AAOff` keeps geometry single-sampled when comparing shadow filters.
+
 ## Sun shadow range
 
 `gfx.Sun.ShadowDistance` sets the maximum view depth covered by the sun's shadow maps. Zero uses 40 metres. Lit surfaces fade the final cascade over its last 13%, matching foliage. Cloud shadows remain active past the end of the maps. [TestSunRange](sun_range_test.go) checks a shaded floor on both sides of the boundary.
@@ -224,8 +230,32 @@ shadows, colour, picking and probes.
 - Bounds grow by what the weights can move, and a morphed instance picks finer
   LODs when its targets stretch it. It draws whole, without meshlet culling.
 - A scene without morph targets builds no extra program and draws the same.
-- Materials with a shader of their own draw the base shape. Ray tracing leaves
-  morphed instances out.
+- Ray tracing leaves morphed instances out. A custom vertex shader registered
+  with `RegisterShader` still draws the base shape.
+
+### Custom shading on a moving face
+
+Use `RegisterMorphMaterial` to give the mesh your own fragment shader while
+keeping the lit vertex stage. For example, tint the surface by its normal.
+
+```go
+const fragment = `@fragment fn fs_main(in: LitOut) -> @location(0) vec4<f32> {
+    let rgb = normalize(in.normal) * 0.5 + vec3<f32>(0.5);
+    return vec4<f32>(rgb, 1.0);
+}`
+if err := r.RegisterMorphMaterial("face.normals", fragment); err != nil {
+    return err
+}
+mat, err := r.CreateMaterial(&gfx.MaterialDesc{Shader: "face.normals"})
+```
+
+Use `mat` as the instance material after checking `err`. The
+[shared vertex stage](shaders/lit_vertex.wgsl) supplies `LitOut`, frame
+and material bindings, and mesh functions. Reload with the fragment source
+alone. The renderer selects the skin and morph layouts automatically and
+reserves `SKINNED` and `MORPHED`, leaving up to 30 authored feature names.
+For masked or fading materials, apply the same fragment coverage as
+[the lit shader](shaders/lit.wgsl).
 
 Set `TROGON_MORPH_OUT` to an existing directory and run `TestMorphPicture` to
 save a strip of one shape at several weights.
@@ -241,12 +271,84 @@ save a strip of one shape at several weights.
 They are also plain fields of the frame packet: `Fog`, `Decals` and `View.Lens`.
 A scene without them renders the same pixels with the same passes as before.
 
-- A decal covers everything in its box, also a character walking through.
+- By default a decal covers every opaque surface in its box, including a character walking through.
   Keep boxes thin. One frame draws at most `gfx.MaxDecals` per view and counts
   the rest in `Stats().Decals`.
 - Particles have no depth of their own, so depth of field blurs them like what
   is behind them. The Low preset leaves depth of field out.
 - Captures of a world get its fog and decals but no lens.
+
+To keep marks on the floor while characters cross them, set a filter between
+frames. For example, if the floor has its own material, use
+
+```go
+err := r.SetDecalFilter(render.DecalFilter{
+    Receiver: func(_ int, i gfx.Instance) bool { return i.Material == floorMaterial },
+})
+```
+
+An optional `Projector func(gfx.Decal) bool` selects which decals share this
+receiver set. Other decals still project everywhere. Filtering adds a depth
+pass for each view with decals. Excluded meshes still occlude receivers,
+though exactly coplanar surfaces sharing the same depth are indistinguishable.
+Call `r.SetDecalFilter(render.DecalFilter{})` to disable it and release its targets.
+
+Use `SetDecalChannels` to choose the material inputs per projector. For
+example, two projectors can share one material while only one glows.
+
+```go
+err := r.SetDecalChannels(func(d gfx.Decal) render.DecalChannels {
+    if d.Order == 1 {
+        return render.DecalAll &^ render.DecalEmissive
+    }
+    return render.DecalAll
+})
+```
+
+The six flags control base RGB, normal, metallic, roughness, occlusion and
+emission. Conventional decals composite a shaded color onto the scene.
+With an input disabled they use the projector tint, surface geometry
+normal, zero metal, full roughness, no material occlusion or no emission
+respectively. Alpha and angle fade still apply. Pass `nil` to
+`SetDecalChannels` to restore every channel.
+
+### Change only the receiving surface's roughness
+
+For a wet patch, use a low-roughness material and select its projectors
+with `SetSurfaceDecals`. The opaque pass blends the selected channels into
+the receiver before lighting. The receiver keeps every other channel.
+Here, water changes the reflection while the floor retains its color.
+
+```go
+if err := r.SetSurfaceDecals(func(d gfx.Decal) bool {
+    return d.Material == water
+}); err != nil {
+    return err
+}
+if err := r.SetDecalChannels(func(d gfx.Decal) render.DecalChannels {
+    if d.Material == water {
+        return render.DecalRoughness
+    }
+    return render.DecalAll
+}); err != nil {
+    return err
+}
+```
+
+Use the same packet decals as before. Up to eight selected boxes can
+share one projector material. A packet exceeding that limit or mixing
+selected materials returns a render error. The boxes blend in stable
+`Order` sequence, before conventional decals. Each blend uses the
+projector's base texture alpha, material alpha, tint alpha and angle
+fade. A channel selection of zero leaves the surface alone. The receiver
+filter also works for these boxes and splits mixed batches as needed.
+
+Only rigid built-in PBR draws receive the material change. Unlit, skinned,
+actively morphed and custom draws, probe captures and the ray-tracing
+scene keep their original inputs. The extra shader variant and uniform
+are created on demand. Every participating fragment checks the selected
+boxes, so keep the list short. Pass `nil` to `SetSurfaceDecals` to release
+the projector data and return to conventional projection.
 
 Run `go test -count=1 . -run 'Fog|Decal|Exposure|Vignette|DepthOfField'` for
 the checks against computed pixels. Set `TROGON_ATMOSPHERE_OUT` to an existing

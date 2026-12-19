@@ -1,6 +1,6 @@
 // Projected decals (god3.decal): draws a decal's box, finds the surface
 // each of its pixels shows in the prepass depth, and shades the decal's
-// material there with the scene's light. Feature keys: UNLIT, NORMAL_MAP.
+// material there with the scene's light. Feature keys: UNLIT, NORMAL_MAP, FILTER_RECEIVERS.
 #include "frame.wgsl"
 #include "lit_pass.wgsl"
 #include "material.wgsl"
@@ -13,7 +13,7 @@ struct DecalOut {
     @location(1) @interpolate(flat) inv1: vec4<f32>,
     @location(2) @interpolate(flat) inv2: vec4<f32>,
     @location(3) @interpolate(flat) color: vec4<f32>,
-    @location(4) @interpolate(flat) params: vec4<f32>, // x cosine of the widest angle, y 1/fade, z room probe
+    @location(4) @interpolate(flat) params: vec4<f32>, // x cosine of the widest angle, y 1/fade, z room probe, w DecalChannels
 };
 
 @vertex
@@ -75,6 +75,14 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     if (here.w <= 0.0) {
         discard;
     }
+#ifdef FILTER_RECEIVERS
+    // Both passes use the same invariant clip positions and depth format.
+    // Testing the nearest receiver against the original prepass keeps
+    // excluded geometry opaque, including a character crossing a wall.
+    if (textureLoad(receiver_depth, px, 0) != here.w) {
+        discard;
+    }
+#endif
     let world = here.xyz;
     let at = vec4<f32>(world, 1.0);
     let local = vec3<f32>(dot(in.inv0, at), dot(in.inv1, at), dot(in.inv2, at));
@@ -98,7 +106,9 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     let texel = 1.0 / vec2<f32>(textureDimensions(base_color_tex));
     let inset = min(0.5 * max(texel, max(abs(ux), abs(uy))), vec2<f32>(0.5));
     let uv = clamp(vec2<f32>(local.x + 0.5, 0.5 - local.y), inset, 1.0 - inset);
-    let base = material.base_color * in.color * textureSampleGrad(base_color_tex, material_sampler, uv, ux, uy);
+    let channels = u32(in.params.w);
+    let sampled = material.base_color * in.color * textureSampleGrad(base_color_tex, material_sampler, uv, ux, uy);
+    let base = vec4<f32>(select(in.color.rgb, sampled.rgb, (channels & 1u) != 0u), sampled.a);
     let opacity = clamp(base.a, 0.0, 1.0) * fade;
     if (opacity <= 0.0) {
         discard;
@@ -117,16 +127,18 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     }
     let t = normalize(right - n * dot(n, right));
     let b = normalize(top - n * dot(n, top) - t * dot(t, top));
-    n = normalize(t * (tn.x * material.params.z) + b * (tn.y * material.params.z) + n * max(tn.z, 0.05));
+    if ((channels & 2u) != 0u) {
+        n = normalize(t * (tn.x * material.params.z) + b * (tn.y * material.params.z) + n * max(tn.z, 0.05));
+    }
 #endif
-    let metallic = clamp(material.params.x * mr.b, 0.0, 1.0);
-    let rough = clamp(material.params.y * mr.g, 0.045, 1.0);
+    let metallic = select(0.0, clamp(material.params.x * mr.b, 0.0, 1.0), (channels & 4u) != 0u);
+    let rough = select(1.0, clamp(material.params.y * mr.g, 0.045, 1.0), (channels & 8u) != 0u);
     let diffuse = base.rgb * (1.0 - metallic);
     let f0 = mix(vec3<f32>(0.04), base.rgb, metallic);
     let screen = screen_shadows(in.clip.xy);
-    let occ = mix(1.0, occ_tex, material.params.w) * screen.x;
+    let occ = select(1.0, mix(1.0, occ_tex, material.params.w), (channels & 16u) != 0u) * screen.x;
 
-    var color = material.emissive.rgb * emissive;
+    var color = select(vec3<f32>(0.0), material.emissive.rgb * emissive, (channels & 32u) != 0u);
     var intensity = frame.env.x;
     var spec_dir = reflect(-v, n);
     var layer = 0;
