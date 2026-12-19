@@ -189,3 +189,29 @@ the host. This virtual display sample leaves the frame time target open.
 Compare again on an idle desktop with a physical display before claiming
 a performance improvement. These runs used the M11 shader and semaphore
 changes before the final limit and allocation recovery edits.
+
+## Collect native parity evidence offline
+
+From the Render checkout, build a diagnostic archive for each host. Python 3.11 or newer and the Go toolchain are required on the build machine.
+
+```sh
+python3 validation/native.py --build windows-amd64 windows-amd64.zip
+python3 validation/native.py --build darwin-arm64 darwin-arm64.zip
+python3 validation/native.py --build linux-amd64 linux-amd64.zip
+```
+
+Transfer the archive through a trusted channel. Compare its SHA-256 digest with the one printed by the build machine, extract it on the matching OS and run `python3 native.py results` from the extracted directory. Use a new output directory for every run. The host needs Python 3.11 or newer and a working graphics driver. No Go installation is needed. On Unix, extract with a tool that preserves executable permissions.
+
+The runner checks both executables, verifies that the named tests ran on the same adapter, and records two images, the native compiler and bit-count logs, and a JSON report. The default check rejects CPU and virtual adapters. Use `--diagnostic` for software drivers. A pass checks shader output on this adapter. Display latency, graphics debugger messages and long-running memory stability require separate measurements.
+
+### Check results on the build machine
+
+Keep the original ZIP and its trusted digest. Ask the tester for the entire results directory. From the Render checkout run the following command, replacing the paths with the original archive and returned evidence.
+
+```sh
+python3 -B validation/check_results.py windows-amd64.zip results
+```
+
+The checker runs on Linux, macOS or Windows without extracting or executing the archived programs. It verifies the archived file digests against the manifest and compares the manifest with the report. It also checks the host OS, both named test passes, agreement on backend and adapter, and both PNG files against the reported digests. Add `--diagnostic` only to review a run explicitly collected in diagnostic mode. Such a run cannot pass the hardware check.
+
+A successful check reports the archive SHA-256 and the observed adapter. Compare that digest with the one recorded when building. These checks catch inconsistent evidence. They cannot authenticate a remote tester or independently establish that a physical machine executed the tests.

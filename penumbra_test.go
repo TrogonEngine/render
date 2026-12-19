@@ -12,6 +12,7 @@ import (
 // sun across the left half of the image. The shadow edge is vertical.
 func penumbraScene(t testing.TB, w, h uint32) (*gfx.FramePacket, func() []byte) {
 	r := cloudRenderer(t)
+	gameShadowFilters(t, r)
 	id, err := r.CreateMesh(&gfx.MeshData{Label: "plane", Vertices: []float32{
 		-32, 0, 32, 0, 1, 0,
 		32, 0, 32, 0, 1, 0,

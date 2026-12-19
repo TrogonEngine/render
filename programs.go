@@ -200,7 +200,7 @@ func builtinPrograms() []builtinProgram {
 		}, false, nil},
 		{decalShader, "decal.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.litPass, l.material, l.decalPass}
-		}, false, litFeatures()[:2]},
+		}, false, append(litFeatures()[:2], "FILTER_RECEIVERS")},
 		{exposureTiles, "lens.wgsl", "vs_main", "fs_tiles", lensGroups, false, nil},
 		{exposureShader, "lens.wgsl", "vs_main", "fs_measure", lensGroups, false, nil},
 		{exposureKeep, "lens.wgsl", "vs_main", "fs_keep", lensGroups, false, nil},

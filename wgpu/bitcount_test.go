@@ -103,6 +103,8 @@ func checkCrossBitCount(t *testing.T, backend gfx.Backend) {
 	if d.Caps().Backend != backend || !d.BuiltinSPIRV() {
 		t.Fatal("expected SPIR-V device", backend, d.Caps())
 	}
+	caps := d.Caps()
+	t.Log(caps.String())
 	target := backend
 	if target == gfx.BackendVulkan {
 		target = gfx.BackendDX12

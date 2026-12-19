@@ -18,5 +18,6 @@ require (
 require (
 	github.com/go-webgpu/goffi v0.6.8 // indirect
 	github.com/go-webgpu/webgpu v0.6.0 // indirect
+	github.com/mlange-42/ark v0.8.3 // indirect
 	github.com/trogonengine/goffi v0.6.9-0.20261216030932-c763cf27edd2 // indirect
 )

@@ -5,7 +5,10 @@ package render
 import (
 	"bytes"
 	"errors"
+	"image"
+	"image/png"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -144,7 +147,20 @@ func checkBuiltinParity(t *testing.T, backend gfx.Backend) {
 		return pixels
 	}
 	reference := draw(struct{ gfx.Device }{dev}) // only the regular WGSL entry point
-	if native := draw(dev); !bytes.Equal(reference, native) {
+	native := draw(dev)
+	if dir := os.Getenv("TROGON_PARITY_DIR"); dir != "" {
+		for name, pixels := range map[string][]byte{"wgsl.png": reference, "spirv.png": native} {
+			f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			img := &image.NRGBA{Pix: pixels, Stride: 64 * 4, Rect: image.Rect(0, 0, 64, 32)}
+			if err := errors.Join(png.Encode(f, img), f.Close()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !bytes.Equal(reference, native) {
 		for i := range native {
 			if native[i] != reference[i] {
 				t.Fatalf("pixel %d, channel %d: SPIR-V %d, WGSL %d", i/4, i%4, native[i], reference[i])

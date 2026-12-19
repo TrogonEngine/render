@@ -31,6 +31,9 @@ func builtinTargetSources(t *testing.T) map[string]string {
 	if err := r.registerMorphs(); err != nil {
 		t.Fatal(err)
 	}
+	if err := r.SetSurfaceDecals(func(gfx.Decal) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
 	src := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(r.cache.programs)) {
 		p := r.cache.programs[name]

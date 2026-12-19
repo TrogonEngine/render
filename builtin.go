@@ -382,7 +382,14 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 		if !ok || !r.batchInView(b, t) {
 			continue
 		}
-		pipe, ok, failed := r.readyFor(r.sceneKey(msh.key(m.lit, b), true), b.mirrored)
+		if r.decals.surface.count > 0 && m.lit.Shader == LitShader && m.lit.Features&LitUnlit == 0 && !b.morphed && msh.joints == 0 {
+			if err := r.drawSurface(ctx, b, m, msh); err != nil {
+				return err
+			}
+			bound = 0
+			continue
+		}
+		pipe, ok, failed := r.readyFor(r.sceneKey(r.materialShape(msh, m.lit, b), true), b.mirrored)
 		if failed {
 			if pipe, ok, _ = r.readyFor(r.sceneKey(errorKey(false), true), b.mirrored); ok {
 				r.stats.Shaders.ErrorDraws++

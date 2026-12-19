@@ -53,6 +53,14 @@ fn shadow_spin(pos: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(cos(a), sin(a));
 }
 
+// Reference views sample a Vogel spiral. The radius grows as
+// sqrt((i + 0.5) / SHADOW_TAPS) and the angle advances by 2.4 radians.
+const VOGEL = array<vec2<f32>, 12>(
+    vec2<f32>(0.2041241, 0.0000000), vec2<f32>(-0.2607080, 0.2388123), vec2<f32>(0.0399376, -0.4546849),
+    vec2<f32>(0.3285473, 0.4286296), vec2<f32>(-0.6029957, -0.1067529), vec2<f32>(0.5712918, -0.3632616),
+    vec2<f32>(-0.1912204, 0.7107049), vec2<f32>(-0.3641984, -0.7016834), vec2<f32>(0.7904717, 0.2889426),
+    vec2<f32>(-0.8225548, 0.3392201), vec2<f32>(0.3967831, -0.8470910), vec2<f32>(0.2926046, 0.9341926));
+
 // Equal-area disk quadrature. Three samples cover the central quarter
 // of the area and nine cover the remaining annulus. Each ring has zero
 // centroid, so rotating the kernel cannot shift its centre of mass.
@@ -78,7 +86,7 @@ const SHADOW_DISK = array<vec2<f32>, 12>(
 // the radius applied afterwards, compilers keep the 12 turned taps from one
 // shadow to the next, and the shader runs out of registers.
 fn shadow_offset(i: i32, turn: vec2<f32>) -> vec2<f32> {
-    let t = SHADOW_DISK[i];
+    let t = select(VOGEL[i], SHADOW_DISK[i], game_filters());
     return vec2<f32>(t.x * turn.x - t.y * turn.y, t.y * turn.x + t.x * turn.y);
 }
 
@@ -117,6 +125,9 @@ fn shadow_filter(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: vec2<
 // projected light disk. A hard max would keep the penumbra unchanged
 // for the first texel of separation, especially inside small rooms.
 fn soft_radius(penumbra: f32) -> f32 {
+    if (!game_filters()) {
+        return clamp(penumbra, 1.0, MAX_FILTER_TEXELS);
+    }
     return min(sqrt(1.0 + penumbra * penumbra), MAX_FILTER_TEXELS);
 }
 

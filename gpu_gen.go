@@ -685,6 +685,56 @@ func (s *gpuBlitPass) Encode(b []byte) {
 	}
 }
 
+// gpuSurfaceBox is WGSL struct SurfaceBox (types.wgsl:192).
+type gpuSurfaceBox struct {
+	Inv0   mgl32.Vec4
+	Inv1   mgl32.Vec4
+	Inv2   mgl32.Vec4
+	Tint   mgl32.Vec4
+	Params mgl32.Vec4
+}
+
+// gpuSurfaceBoxSize is the size of SurfaceBox in bytes.
+const gpuSurfaceBoxSize = 80
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuSurfaceBoxSize bytes; padding is left as it is.
+func (s *gpuSurfaceBox) Encode(b []byte) {
+	_ = b[gpuSurfaceBoxSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Inv0[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Inv1[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Inv2[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Tint[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Params[i]))
+	}
+}
+
+// gpuSurfaceDecals is WGSL struct SurfaceDecals (types.wgsl:200).
+type gpuSurfaceDecals struct {
+	Boxes [8]gpuSurfaceBox
+	Count uint32
+}
+
+// gpuSurfaceDecalsSize is the size of SurfaceDecals in bytes.
+const gpuSurfaceDecalsSize = 656
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuSurfaceDecalsSize bytes; padding is left as it is.
+func (s *gpuSurfaceDecals) Encode(b []byte) {
+	_ = b[gpuSurfaceDecalsSize-1]
+	for i1 := range 8 {
+		s.Boxes[i1].Encode(b[0+i1*80:])
+	}
+	putU32(b[640:], s.Count)
+}
+
 // gpuStructLayouts is the WGSL layout of every generated struct.
 func gpuStructLayouts() []wgsl.StructLayout {
 	return []wgsl.StructLayout{
@@ -833,6 +883,17 @@ func gpuStructLayouts() []wgsl.StructLayout {
 		}},
 		{Name: "BlitPass", Size: 16, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "origin", Offset: 0, Size: 16},
+		}},
+		{Name: "SurfaceBox", Size: 80, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "inv0", Offset: 0, Size: 16},
+			{Name: "inv1", Offset: 16, Size: 16},
+			{Name: "inv2", Offset: 32, Size: 16},
+			{Name: "tint", Offset: 48, Size: 16},
+			{Name: "params", Offset: 64, Size: 16},
+		}},
+		{Name: "SurfaceDecals", Size: 656, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "boxes", Offset: 0, Size: 640},
+			{Name: "count", Offset: 640, Size: 4},
 		}},
 	}
 }
@@ -1046,18 +1107,21 @@ const groupDecalPass = 3
 func layoutDecalPass() gfx.BindGroupLayoutDesc {
 	return gfx.BindGroupLayoutDesc{Label: "decal_pass", Entries: []gfx.BindingLayout{
 		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
 	}}
 }
 
 // decalPassBindings are the resources of the bindings declared in decal_pass.wgsl.
 type decalPassBindings struct {
-	DecalDepth gfx.TextureID // @binding(0) decal_depth: texture_depth_2d
+	DecalDepth    gfx.TextureID // @binding(0) decal_depth: texture_depth_2d
+	ReceiverDepth gfx.TextureID // @binding(1) receiver_depth: texture_depth_2d
 }
 
 // entries returns the bind-group entries, in binding order.
 func (r *decalPassBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Texture: r.DecalDepth},
+		{Binding: 1, Texture: r.ReceiverDepth},
 	}
 }
 
@@ -1473,6 +1537,46 @@ type skinBindings struct {
 func (r *skinBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Buffer: r.Joints, Size: 0},
+	}
+}
+
+// groupSurfaceDecals is the bind group surface_decals.wgsl declares its bindings in.
+const groupSurfaceDecals = 3
+
+// layoutSurfaceDecals is the layout of the bindings declared in surface_decals.wgsl.
+func layoutSurfaceDecals() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "surface_decals", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 656},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 80},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 4, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 5, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 6, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+	}}
+}
+
+// surfaceDecalsBindings are the resources of the bindings declared in surface_decals.wgsl.
+type surfaceDecalsBindings struct {
+	Projections   gfx.BufferID  // @binding(0) projections: SurfaceDecals
+	Coating       gfx.BufferID  // @binding(1) coating: Material
+	CoatingBase   gfx.TextureID // @binding(2) coating_base: texture_2d<f32>
+	CoatingMr     gfx.TextureID // @binding(3) coating_mr: texture_2d<f32>
+	CoatingNormal gfx.TextureID // @binding(4) coating_normal: texture_2d<f32>
+	CoatingAo     gfx.TextureID // @binding(5) coating_ao: texture_2d<f32>
+	CoatingGlow   gfx.TextureID // @binding(6) coating_glow: texture_2d<f32>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *surfaceDecalsBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Projections, Size: 656},
+		{Binding: 1, Buffer: r.Coating, Size: 80},
+		{Binding: 2, Texture: r.CoatingBase},
+		{Binding: 3, Texture: r.CoatingMr},
+		{Binding: 4, Texture: r.CoatingNormal},
+		{Binding: 5, Texture: r.CoatingAo},
+		{Binding: 6, Texture: r.CoatingGlow},
 	}
 }
 

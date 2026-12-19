@@ -222,7 +222,7 @@ func (r *Renderer) ready(key gfx.PipelineKey) (id gfx.PipelineID, ok, failed boo
 	case pipeFailed:
 		return 0, false, true
 	}
-	if waitsForMorph(key) {
+	if waitsForMorph(key) || key.Features&(r.morphs.custom[key.Shader]<<1) != 0 {
 		r.cache.Request(key)
 		r.incomplete = true
 		return 0, false, false
@@ -359,7 +359,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		if !okm {
 			continue
 		}
-		if _, ok, failed := r.readyFor(msh.key(m.capture, b), b.mirrored); !ok && !failed {
+		if _, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored); !ok && !failed {
 			return false, nil
 		}
 		if _, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading), b)); !ok {
@@ -454,7 +454,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			if !ok {
 				continue
 			}
-			pipe, ok, failed := r.readyFor(msh.key(m.capture, b), b.mirrored)
+			pipe, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored)
 			if failed {
 				pipe, ok = errPipe, true // its winding may be wrong; it marks a failure
 			}

@@ -1011,8 +1011,8 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			radius := bind
 			mat, found := r.material(in.Material)
 			if m.joints != 0 {
-				if found && mat.lit.Shader != LitShader {
-					return fmt.Errorf("render: skinning requires the built-in PBR shader")
+				if found && mat.lit.Shader != LitShader && r.morphs.custom[mat.lit.Shader] == 0 {
+					return fmt.Errorf("render: skinning requires the built-in PBR shader or a registered morph material")
 				}
 				joints, err := jointsOf(p, &p.Instances[i], m)
 				if err != nil {

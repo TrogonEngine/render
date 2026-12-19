@@ -32,7 +32,7 @@ struct Frame {
     cascade_texel: vec4<f32>,   // world size of one shadow texel, per cascade
     counts: vec4<u32>,          // lights, cascades, probes, first light-shadow layer
     cluster: vec4<f32>,         // light cluster grid: tiles x, tiles y, depth slices
-    cluster_z: vec4<f32>,       // a view distance d is in slice log(d) * x + y, z enables game normal filtering
+    cluster_z: vec4<f32>,       // a view distance d is in slice log(d) * x + y, z enables game lighting filters
     env: vec4<f32>,             // intensity, exposure, specular mip count - 1, AO map drawn
     viewport: vec4<f32>,        // width, height, 1/width, 1/height
     target_size: vec4<f32>,     // the view's render targets (size buckets, at least the viewport): width, height, 1/width, 1/height
@@ -186,3 +186,19 @@ struct EnvPass {
 struct BlitPass {
     origin: vec4<f32>,
 };
+
+#ifdef SURFACE_DECALS
+// World-to-box rows, linear tint, angle ramp, receiver flag and channel bits.
+struct SurfaceBox {
+    inv0: vec4<f32>,
+    inv1: vec4<f32>,
+    inv2: vec4<f32>,
+    tint: vec4<f32>,
+    params: vec4<f32>,
+};
+
+struct SurfaceDecals {
+    boxes: array<SurfaceBox, 8>,
+    count: u32,
+};
+#endif
