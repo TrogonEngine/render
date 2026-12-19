@@ -13,6 +13,8 @@ import (
 func TestJointBuffer(t *testing.T) {
 	r, d := newRenderer(t, null.Config{}, Config{ShadowSize: 64, ProbeSize: 16})
 	defer closeAll(t, r, d)
+	stage := &stagingDevice{Device: r.dev, r: r}
+	r.dev = stage
 	if err := r.PrewarmBuiltins(); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +58,7 @@ func TestJointBuffer(t *testing.T) {
 		for j, i := range r.order {
 			first := binary.LittleEndian.Uint32(r.instData[j*instanceStride+84:])
 			want := matrixBytes(mgl32.Translate3D(0, float32(i), 44))
-			if got := r.jointData[(first+44)*jointStride:][:jointStride]; string(got) != string(want) {
+			if got := stage.data[(first+44)*jointStride:][:jointStride]; string(got) != string(want) {
 				t.Fatalf("%d characters: instance %d has the joints of another", n, i)
 			}
 		}

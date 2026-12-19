@@ -208,14 +208,30 @@ func (b *bvhBuilder) split(ni int, leafMax int) {
 
 // appendNodes encodes nodes for the GPU.
 func appendNodes(dst []byte, nodes []bvhNode, stop *atomic.Bool) []byte {
+	if len(nodes) == 0 {
+		return dst
+	}
+	if stopped(stop, 0) || len(nodes) > (math.MaxInt-len(dst))/gpuBvhNodeSize {
+		return nil
+	}
+	start := len(dst)
+	size := len(nodes) * gpuBvhNodeSize
+	dst = slices.Grow(dst, size)[:start+size]
 	for j, nd := range nodes {
 		if stopped(stop, j) {
 			return nil
 		}
-		g := gpuBvhNode{Bmin: nd.lo, LeftOrFirst: nd.leftOrFirst, Bmax: nd.hi, Count: nd.count}
-		n := len(dst)
-		dst = append(dst, make([]byte, gpuBvhNodeSize)...)
-		g.Encode(dst[n:])
+		// Fixed offsets let the compiler check the node bounds once.
+		// TestPackedRayNodes compares this layout with the generated encoder.
+		d := (*[gpuBvhNodeSize]byte)(dst[start+j*gpuBvhNodeSize:])
+		putF32(d[:], nd.lo[0])
+		putF32(d[4:], nd.lo[1])
+		putF32(d[8:], nd.lo[2])
+		putU32(d[12:], nd.leftOrFirst)
+		putF32(d[16:], nd.hi[0])
+		putF32(d[20:], nd.hi[1])
+		putF32(d[24:], nd.hi[2])
+		putU32(d[28:], nd.count)
 	}
 	return dst
 }
@@ -633,6 +649,21 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 
 // transformBox returns the world box of an object box under m.
 func transformBox(m mgl32.Mat4, lo, hi mgl32.Vec3) (wlo, whi mgl32.Vec3) {
+	// Each axis is a sum of independent terms. Pick the smaller and
+	// larger product per column, keeping the corner transform's sum order.
+	for a := range 3 {
+		x, y, z := m[a], m[4+a], m[8+a]
+		wlo[a] = min(x*lo[0], x*hi[0]) + min(y*lo[1], y*hi[1]) + min(z*lo[2], z*hi[2]) + m[12+a]
+		whi[a] = max(x*lo[0], x*hi[0]) + max(y*lo[1], y*hi[1]) + max(z*lo[2], z*hi[2]) + m[12+a]
+	}
+	if !finite(wlo[:]...) || !finite(whi[:]...) {
+		return transformBoxCorners(m, lo, hi)
+	}
+	return
+}
+
+// Preserve the original NaN propagation if any intermediate overflows.
+func transformBoxCorners(m mgl32.Mat4, lo, hi mgl32.Vec3) (wlo, whi mgl32.Vec3) {
 	inf := float32(math.Inf(1))
 	wlo, whi = mgl32.Vec3{inf, inf, inf}, mgl32.Vec3{-inf, -inf, -inf}
 	for k := range 8 {

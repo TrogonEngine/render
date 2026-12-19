@@ -1632,11 +1632,12 @@ func putFloats(dst []byte, f []float32) {
 	}
 }
 
-// uploadBytes borrows pointer-free 32-bit words in GPU byte order. Callers
+// uploadBytes borrows pointer-free words or matrices in GPU byte order. Callers
 // must treat the view as read-only. Device.WriteBuffer copies its input
-// before returning, so the owner can reuse the mesh after CreateMesh.
-func uploadBytes[T float32 | uint32](words []T) []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(words))), len(words)*4)
+// before returning, so the owner can reuse the source after the call.
+func uploadBytes[T float32 | uint32 | mgl32.Mat4](words []T) []byte {
+	var element T
+	return unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(words))), len(words)*int(unsafe.Sizeof(element)))
 }
 
 func floatBytes(f []float32) []byte {

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/binary"
 	"fmt"
 	"slices"
 
@@ -133,6 +134,10 @@ func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
 			r.morphs.gen++ // skinned meshes bind both buffers
 		}
 		s.joints, s.skinGroup, s.jointCap = b, g, capacity
+	}
+	// A Mat4 is 16 column-major float32s, already in the GPU layout.
+	if binary.NativeEndian.Uint16([]byte{1, 0}) == 1 {
+		return r.dev.WriteBuffer(s.joints, 0, uploadBytes(joints))
 	}
 	size := len(joints) * jointStride
 	r.jointData = slices.Grow(r.jointData[:0], size)[:size]
