@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"unsafe"
 
 	"github.com/go-gl/mathgl/mgl32"
 
@@ -123,6 +124,9 @@ type Config struct {
 	// GPUShadowCulling compacts large caster batches on the GPU before each
 	// shadow layer. Unsupported devices and small draws use CPU culling.
 	GPUShadowCulling bool
+	// DisableRayTracing skips building mesh acceleration structures and
+	// ignores ray tracing requests, including those from quality presets.
+	DisableRayTracing bool
 	// AutoInstanceIndex builds a background spatial index for large,
 	// mostly off-camera packets with stable instance ordering.
 	AutoInstanceIndex bool
@@ -213,17 +217,18 @@ type Renderer struct {
 	inFrame  bool
 	closed   bool
 
-	lay       layouts
-	meshes    core.Arena[mesh]
-	materials core.Arena[material]
-	defMat    material
-	textures  map[gfx.TextureID]gfx.TextureFormat // original formats, even after BC fallback
-	probes    core.Arena[probe]
-	views     []viewTargets
-	lod       lodViews // level selection over every view, per frame
-	hud       surfaceHUD
-	shared    shared
-	cur       *viewTargets // the view being encoded
+	lay           layouts
+	pendingMeshes map[*MeshUpload]struct{}
+	meshes        core.Arena[mesh]
+	materials     core.Arena[material]
+	defMat        material
+	textures      map[gfx.TextureID]gfx.TextureFormat // original formats, even after BC fallback
+	probes        core.Arena[probe]
+	views         []viewTargets
+	lod           lodViews // level selection over every view, per frame
+	hud           surfaceHUD
+	shared        shared
+	cur           *viewTargets // the view being encoded
 
 	surf      gfx.SurfaceDevice // nil when the device cannot draw to a window
 	frameSurf struct {
@@ -455,7 +460,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(envSkyShader, 0, hdrFormat), fullscreenKey(envSpecShader, 0, hdrFormat),
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
 		volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
-		fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat),
+	}
+	if !r.cfg.DisableRayTracing {
+		keys = append(keys, fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat))
 	}
 	for _, k := range keys {
 		switch k.Shader {
@@ -525,18 +532,30 @@ func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
 }
 
 func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID, error) {
+	var u MeshUpload
+	if err := r.prepareMesh(m, &u); err != nil {
+		return 0, err
+	}
+	if err := errors.Join(r.dev.WriteBuffer(u.mesh.vbuf, 0, u.vertices), r.dev.WriteBuffer(u.mesh.ibuf, 0, u.indices)); err != nil {
+		u.release()
+		return 0, err
+	}
+	return u.publish(staticGeometry)
+}
+
+func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload) error {
 	n := m.Format.Floats()
 	if len(m.Vertices) == 0 || len(m.Vertices)%n != 0 || len(m.Indices) == 0 {
-		return 0, fmt.Errorf("render: mesh %q: %d floats and %d indices", m.Label, len(m.Vertices), len(m.Indices))
+		return fmt.Errorf("render: mesh %q: %d floats and %d indices", m.Label, len(m.Vertices), len(m.Indices))
 	}
 	verts := uint32(len(m.Vertices) / n)
 	for _, i := range m.Indices {
 		if i >= verts {
-			return 0, fmt.Errorf("render: mesh %q: index %d out of %d vertices", m.Label, i, verts)
+			return fmt.Errorf("render: mesh %q: index %d out of %d vertices", m.Label, i, verts)
 		}
 	}
 	if err := validateLevels(m, verts); err != nil {
-		return 0, err
+		return err
 	}
 	subs := []gfx.IndexRange{{Count: uint32(len(m.Indices))}}
 	if len(m.Submeshes) > 0 {
@@ -544,12 +563,12 @@ func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID,
 	}
 	for k, s := range subs {
 		if s.Count == 0 || s.Count%3 != 0 || uint64(s.First)+uint64(s.Count) > uint64(len(m.Indices)) {
-			return 0, fmt.Errorf("render: mesh %q: submesh %d is indices %d+%d of %d", m.Label, k, s.First, s.Count, len(m.Indices))
+			return fmt.Errorf("render: mesh %q: submesh %d is indices %d+%d of %d", m.Label, k, s.First, s.Count, len(m.Indices))
 		}
 	}
 	targets, deltas, err := packMorphs(m, verts)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	vb := widenVertices(m)
 	all, levels := levelIndices(m)
@@ -557,39 +576,42 @@ func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID,
 	var msh mesh
 	if len(m.Skin) > 0 {
 		if len(m.Skin) != int(verts) {
-			return 0, fmt.Errorf("render: mesh %q: a skin for %d of %d vertices", m.Label, len(m.Skin), verts)
+			return fmt.Errorf("render: mesh %q: a skin for %d of %d vertices", m.Label, len(m.Skin), verts)
 		}
 		if vb, msh.joints, err = skinVertices(vb, m.Skin); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	msh.levels = levels
 	msh.center, msh.radius = boundingSphere(m)
 	if msh.vbuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)),
 		Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemMesh}); err != nil {
-		return 0, err
+		return err
 	}
 	if msh.ibuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".indices", Size: uint64(len(ib)),
 		Usage: gfx.BufferIndex | gfx.BufferCopyDst, Tag: gfx.MemMesh}); err != nil {
 		_ = r.dev.Release(msh.vbuf.Resource())
-		return 0, err
+		return err
 	}
-	if err = errors.Join(r.dev.WriteBuffer(msh.vbuf, 0, vb), r.dev.WriteBuffer(msh.ibuf, 0, ib)); err != nil {
-		_ = r.dev.Release(msh.vbuf.Resource())
-		_ = r.dev.Release(msh.ibuf.Resource())
-		return 0, err
-	}
-	if targets != nil {
-		if msh.morphs, err = r.createMorphs(m.Label, targets, deltas, msh.joints != 0); err != nil {
-			_ = r.dev.Release(msh.vbuf.Resource())
-			_ = r.dev.Release(msh.ibuf.Resource())
+	msh.submeshes = subs
+	*u = MeshUpload{owner: r, source: m, mesh: msh, vertices: vb, indices: ib, targets: targets, deltas: deltas}
+	return nil
+}
+
+func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
+	r, m, msh := u.owner, u.source, u.mesh
+	if u.targets != nil {
+		var err error
+		if msh.morphs, err = r.createMorphs(m.Label, u.targets, u.deltas, msh.joints != 0); err != nil {
+			u.release()
 			return 0, err
 		}
 	}
-	msh.submeshes = subs
 	id := gfx.MeshID(r.meshes.Insert(msh))
 	if staticGeometry && r.builtins && msh.joints == 0 {
-		r.rt.addMesh(id, m, r.log)
+		if !r.cfg.DisableRayTracing {
+			r.rt.addMesh(id, m, r.log)
+		}
 		if len(m.Meshlets) > 0 || slices.ContainsFunc(m.LODs, func(l gfx.MeshLOD) bool { return len(l.Meshlets) > 0 }) {
 			r.cull.addMesh(id, m)
 		}
@@ -1003,10 +1025,11 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				// transformed bind sphere. Include moving extremities when
 				// deciding which cascades can skip this caster.
 				for j := range joints {
-					delta := joints[j].Mul4x1(m.center.Vec4(1)).Vec3().Sub(m.center)
-					scale := maxScale(joints[j])
+					cx, cy, cz, scale := instanceBounds(&joints[j], m.center)
+					dx, dy, dz := cx-m.center[0], cy-m.center[1], cz-m.center[2]
+					distance := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
 					stretch = max(stretch, scale)
-					radius = max(radius, delta.Len()+bind*scale)
+					radius = max(radius, distance+bind*scale)
 				}
 				shape.grow = radius - m.radius
 			}
@@ -1019,14 +1042,14 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 					continue
 				}
 			}
-			center, scale := instanceBounds(t, m.center)
-			sphere := center.Vec4(radius * scale)
+			cx, cy, cz, scale := instanceBounds(t, m.center)
+			sphere := mgl32.Vec4{cx, cy, cz, radius * scale}
 			if found {
 				sphere[3] += mat.margin
 			}
 			var level uint8
 			if len(m.levels) > 1 {
-				level = r.lod.level(m, center, scale, shape, stretch)
+				level = r.lod.level(m, mgl32.Vec3{cx, cy, cz}, scale, shape, stretch)
 			}
 			r.instLOD[i] = level
 			// Leave clustered levels to the GPU, including its visibility
@@ -1087,41 +1110,61 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	// bounded ranges that cover all changes, including billboard data.
 	var uploads instanceUploads
 	var packed [instanceStride]byte
+	batchEnd := 0
+	var current *batch
 	for j, i := range r.order {
 		in := &inst[i]
-		putFloats(packed[:], in.Transform[:])
-		putFloats(packed[64:], in.Color[:])
-		putU32(packed[80:], probeFor(p, in.Transform.Col(3).Vec3()))
+		// A floating origin changes the translation of entire forests.
+		// If Z changed, pack directly into the mirror. Otherwise retain
+		// the full byte comparison to catch changes in every field.
+		offset := j * instanceStride
+		dst := (*[instanceStride]byte)(r.instData[offset:])
+		changed := offset >= r.instValid || binary.LittleEndian.Uint32(dst[56:]) != math.Float32bits(in.Transform[14])
+		record := &packed
+		if changed {
+			record = dst
+		}
+		putInstanceBase(record, in)
+		var probe uint32
+		if len(p.Probes) > 0 {
+			probe = probeFor(p, in.Transform.Col(3).Vec3())
+		}
+		putU32(record[80:], probe)
 		var palette uint32
 		if k := in.Palette; k != 0 && uint64(k) <= uint64(len(p.Palettes)) {
 			palette = p.Palettes[k-1].First
 		}
-		putU32(packed[84:], palette)
-		putU32(packed[88:], uint32(i)+1)
-		putF32(packed[92:], in.Fade)
+		putU32(record[84:], palette)
+		putU32(record[88:], uint32(i)+1)
+		putF32(record[92:], in.Fade)
 		shape := r.morphs.state(i)
-		putU32(packed[96:], shape)
-		offset := j * instanceStride
-		dst := (*[instanceStride]byte)(r.instData[offset:])
-		if offset >= r.instValid || *dst != packed {
+		putU32(record[96:], shape)
+		if !changed && *dst != packed {
 			*dst = packed
+			changed = true
+		}
+		if changed {
 			uploads.add(offset, offset+instanceStride)
 		}
-		l, mir := r.instLOD[i], r.mirror[i]
-		shadowOnly := split && r.shadowOnly[i]
-		if in.MotionID != 0 && !shadowOnly && shape == 0 && in.Palette == 0 && r.temporal() {
-			if err := r.motion.add(in, l, packed[:]); err != nil {
+		if j == batchEnd {
+			// Counting sort leaves each group's exclusive end in rank. A
+			// single group skips sorting and covers the whole instance list.
+			batchEnd = len(r.order)
+			if len(r.draws.groups) > 1 {
+				group := uint32(r.draws.keys[len(r.batches)].tail)
+				batchEnd = int(r.draws.rank[group])
+			}
+			r.batches = append(r.batches, batch{shadowOnly: split && r.shadowOnly[i], mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: r.instLOD[i],
+				mirrored: r.mirror[i], morphed: shape != 0, first: uint32(j), count: uint32(batchEnd - j), job: -1})
+			current = &r.batches[len(r.batches)-1]
+		}
+		if in.Fade != 0 {
+			current.fading = true
+		}
+		if in.MotionID != 0 && !current.shadowOnly && shape == 0 && in.Palette == 0 && r.temporal() {
+			if err := r.motion.add(in, current.lod, dst[:]); err != nil {
 				return err
 			}
-		}
-
-		if k := len(r.batches) - 1; k >= 0 && r.batches[k].mesh == in.Mesh && r.batches[k].submesh == in.Submesh &&
-			r.batches[k].lod == l && r.batches[k].material == in.Material && r.batches[k].mirrored == mir && r.batches[k].shadowOnly == shadowOnly && r.batches[k].morphed == (shape != 0) {
-			r.batches[k].count++
-			r.batches[k].fading = r.batches[k].fading || in.Fade != 0
-		} else {
-			r.batches = append(r.batches, batch{shadowOnly: shadowOnly, fading: in.Fade != 0, mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: l,
-				mirrored: mir, morphed: shape != 0, first: uint32(j), count: 1, job: -1})
 		}
 	}
 	if len(p.Billboards) != 0 && len(p.Views) != 0 {
@@ -1185,7 +1228,7 @@ type drawGroups struct {
 	lookup map[groupKey]int32 // meshes with more than chainLimit groups
 	next   []int32            // the next group of the same mesh, or -1
 	of     []int32            // the group of each added instance
-	rank   []int32            // group number -> place in sorted order, then start
+	rank   []int32            // group number -> count, then start, then exclusive end
 	keys   []groupKey         // the groups, then in sorted order
 	sorted []int32            // scratch for the placed instances
 }
@@ -1498,6 +1541,9 @@ func (r *Renderer) Close() error {
 		return nil
 	}
 	r.closed = true
+	for u := range r.pendingMeshes {
+		u.Cancel()
+	}
 	r.index.close()
 	var errs []error
 	if r.last != 0 {
@@ -1555,19 +1601,57 @@ func (r *Renderer) Close() error {
 	return errors.Join(errs...)
 }
 
+// Fixed offsets avoid the per-component loop and slice bounds checks in
+// this hot path. The GPU expects matrix columns followed by linear colour.
+func putInstanceBase(dst *[instanceStride]byte, in *gfx.Instance) {
+	putF32(dst[0:], in.Transform[0])
+	putF32(dst[4:], in.Transform[1])
+	putF32(dst[8:], in.Transform[2])
+	putF32(dst[12:], in.Transform[3])
+	putF32(dst[16:], in.Transform[4])
+	putF32(dst[20:], in.Transform[5])
+	putF32(dst[24:], in.Transform[6])
+	putF32(dst[28:], in.Transform[7])
+	putF32(dst[32:], in.Transform[8])
+	putF32(dst[36:], in.Transform[9])
+	putF32(dst[40:], in.Transform[10])
+	putF32(dst[44:], in.Transform[11])
+	putF32(dst[48:], in.Transform[12])
+	putF32(dst[52:], in.Transform[13])
+	putF32(dst[56:], in.Transform[14])
+	putF32(dst[60:], in.Transform[15])
+	putF32(dst[64:], in.Color[0])
+	putF32(dst[68:], in.Color[1])
+	putF32(dst[72:], in.Color[2])
+	putF32(dst[76:], in.Color[3])
+}
+
 func putFloats(dst []byte, f []float32) {
 	for i, v := range f {
 		binary.LittleEndian.PutUint32(dst[i*4:], math.Float32bits(v))
 	}
 }
 
+// uploadBytes borrows pointer-free 32-bit words in GPU byte order. Callers
+// must treat the view as read-only. Device.WriteBuffer copies its input
+// before returning, so the owner can reuse the mesh after CreateMesh.
+func uploadBytes[T float32 | uint32](words []T) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(words))), len(words)*4)
+}
+
 func floatBytes(f []float32) []byte {
+	if binary.NativeEndian.Uint16([]byte{1, 0}) == 1 {
+		return uploadBytes(f)
+	}
 	b := make([]byte, len(f)*4)
 	putFloats(b, f)
 	return b
 }
 
 func uint32Bytes(u []uint32) []byte {
+	if binary.NativeEndian.Uint16([]byte{1, 0}) == 1 {
+		return uploadBytes(u)
+	}
 	b := make([]byte, len(u)*4)
 	for i, v := range u {
 		binary.LittleEndian.PutUint32(b[i*4:], v)

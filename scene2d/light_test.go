@@ -94,6 +94,13 @@ func TestLight(t *testing.T) {
 	if l, rr := img.NRGBAAt(20, 16).R, img.NRGBAAt(23, 16).R; l < rr+20 {
 		t.Errorf("bevel: left %d, right %d", l, rr)
 	}
+	// The four-pixel post still blocks a long ray towards the sun.
+	sun := draw(&Lighting{Sun: gfx.DirectionalLight{
+		Direction: mgl32.Vec3{2, 0, -1}, Color: mgl32.Vec3{1, 1, 1},
+	}})
+	if lit, shaded := sun.NRGBAAt(12, 16).R, sun.NRGBAAt(28, 16).R; lit == 0 || shaded != 0 {
+		t.Errorf("sun: lit %d, shadow %d", lit, shaded)
+	}
 	// The same light from an effect, whose Y points up, in metres.
 	fx := gfx.FramePacket{Lights: []gfx.Light{{Position: mgl32.Vec3{0, 1, .125}, Color: mgl32.Vec3{1, 1, 1}, Intensity: 1.2, Range: 20}}}
 	same := draw(&Lighting{Unit: 8}, Effects{Packet: &fx, X: 10, Y: 24})

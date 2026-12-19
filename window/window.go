@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"image"
 	"log/slog"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -78,6 +79,9 @@ type Config struct {
 	OnCloseRequest func() bool
 	// NoVSync turns vertical sync off.
 	NoVSync bool
+	// PreferCanvasFormat permits RGBA8 or BGRA8 on WebGPU. Leave disabled
+	// for DrawFrame overlays, which require BGRA8.
+	PreferCanvasFormat bool
 	// LowPower asks gogpu for the power-saving adapter (an integrated
 	// GPU). The default is the high-performance one, so a hybrid laptop
 	// draws on its discrete GPU (§15.12). The GOGPU_POWER_PREFERENCE
@@ -87,7 +91,8 @@ type Config struct {
 	// most of each wait and spins the rest. Zero means no cap. It is meant
 	// for NoVSync, where nothing else paces the loop; with vsync the
 	// display paces it and the cap only matters if it is below the
-	// refresh rate.
+	// refresh rate. Continuous browser windows honor the cap by skipping
+	// early animation callbacks instead of sleeping inside them.
 	MaxFPS int
 	// NoFallback turns off the fallback to gogpu's software driver when
 	// the window gets no usable GPU adapter, including a blocked driver
@@ -235,6 +240,7 @@ func New(cfg Config) *Plugin {
 		WithVSync(!cfg.NoVSync).
 		WithOptionalFeatures(gpupolicy.OptionalFeatures).
 		WithContinuousRender(cfg.NeedsDraw == nil)
+	gc.PreferCanvasFormat = cfg.PreferCanvasFormat
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
 	p := &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc)}
 	p.display = p.gp
@@ -436,10 +442,14 @@ func (p *Plugin) state() core.AppState {
 }
 
 // drawStale reports whether gogpu has not called the draw callback for
-// longer than hiddenAfter.
+// longer than hiddenAfter beyond any deliberate frame pacing.
 func (p *Plugin) drawStale(now time.Time) bool {
 	t := p.lastDraw.Load()
-	return t != 0 && now.Sub(time.Unix(0, t)) > hiddenAfter
+	timeout := hiddenAfter
+	if fps := p.maxFPS.Load(); fps > 0 {
+		timeout += time.Second / time.Duration(fps)
+	}
+	return t != 0 && now.Sub(time.Unix(0, t)) > timeout
 }
 
 // noteDraw records a call of the draw callback at t; presented says
@@ -579,6 +589,9 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 	period := func() time.Duration { return time.Second / time.Duration(app.FrameConfig().TickRate) }
 	var limit *core.FrameLimiter
 	var limited int32
+	var browser browserPacer
+	var skipDraw bool
+	useRAF := runtime.GOOS == "js" && p.cfg.NeedsDraw == nil
 
 	p.gp.OnSurfaceLost(func(err error) {
 		p.count(func(s *Stats) { s.SurfaceLosses++ })
@@ -641,7 +654,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 		}
 		if fps := p.maxFPS.Load(); fps != limited {
 			limited, limit = fps, nil
-			if fps > 0 {
+			if fps > 0 && !useRAF {
 				limit = core.NewFrameLimiter(time.Second / time.Duration(fps))
 			}
 		}
@@ -656,6 +669,14 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 		if app.QuitRequested() {
 			p.gp.Quit()
 			return
+		}
+		if useRAF {
+			skipDraw = !browser.ready(now, limited)
+			if skipDraw {
+				// Presentation above already consumed the previous draw.
+				p.drew.Store(false)
+				return
+			}
 		}
 		p.native.find()
 		st := p.state()
@@ -676,7 +697,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 		// Nothing was presented since the last update, so no vsync will
 		// pace this loop: sleep for the rest of one tick instead of
 		// spinning.
-		if p.idle(app.Rendering()) {
+		if p.idle(app.Rendering()) && runtime.GOOS != "js" {
 			if rest := period() - time.Since(now); rest > 0 {
 				time.Sleep(rest)
 				p.count(func(s *Stats) { s.Sleeps++ })
@@ -685,6 +706,12 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 	})
 
 	p.gp.OnDraw(func(dc *gogpu.Context) {
+		if skipDraw {
+			// Keep the current canvas image. No surface acquisition or
+			// presentation, but the window is still receiving callbacks.
+			p.noteDraw(time.Now(), false)
+			return
+		}
 		defer func() { p.noteDraw(time.Now(), p.gotImage) }()
 		if !started.Load() {
 			errMu.Lock()

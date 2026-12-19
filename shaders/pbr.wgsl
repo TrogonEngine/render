@@ -41,7 +41,7 @@ fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse:
 // Soft shadows: percentage-closer soft shadows (Fernando, NVIDIA 2005).
 // A blocker search finds the average depth of the casters around the
 // receiver; the penumbra grows with the receiver's distance past them,
-// and a rotated Vogel disk of comparison taps filters that wide. Taps are
+// and a rotated disk of comparison taps filters that wide. Taps are
 // spun per pixel by interleaved gradient noise; SHADOW_TAPS is the count.
 const SHADOW_TAPS: i32 = 12;
 const MAX_FILTER_TEXELS: f32 = 10.0;
@@ -53,20 +53,32 @@ fn shadow_spin(pos: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(cos(a), sin(a));
 }
 
-// The disk before the turn: tap i lies at 2.4 i radians, sqrt((i + 0.5) /
-// SHADOW_TAPS) from the centre. One sine and cosine a tap and a light was
-// most of a fragment's cost on small GPUs.
-const VOGEL = array<vec2<f32>, 12>(
-    vec2<f32>(0.2041241, 0.0000000), vec2<f32>(-0.2607080, 0.2388123), vec2<f32>(0.0399376, -0.4546849),
-    vec2<f32>(0.3285473, 0.4286296), vec2<f32>(-0.6029957, -0.1067529), vec2<f32>(0.5712918, -0.3632616),
-    vec2<f32>(-0.1912204, 0.7107049), vec2<f32>(-0.3641984, -0.7016834), vec2<f32>(0.7904717, 0.2889426),
-    vec2<f32>(-0.8225548, 0.3392201), vec2<f32>(0.3967831, -0.8470910), vec2<f32>(0.2926046, 0.9341926));
+// Equal-area disk quadrature. Three samples cover the central quarter
+// of the area and nine cover the remaining annulus. Each ring has zero
+// centroid, so rotating the kernel cannot shift its centre of mass.
+// Generate with r * (cos(a), sin(a)): r = .31 at a = 20 + 120*i degrees,
+// r = .797 at a = 40*i degrees. The inner radius was fitted to straight
+// edge coverage. The outer radius matches the disk's mean squared radius
+// of 1/2: sqrt((6 - 3 * .31^2) / 9). Precompute to avoid per-tap trig.
+const SHADOW_DISK = array<vec2<f32>, 12>(
+    vec2<f32>(0.2913047, 0.1060262),
+    vec2<f32>(-0.2374738, 0.1992642),
+    vec2<f32>(-0.0538309, -0.3052904),
+    vec2<f32>(0.7970000, 0.0000000),
+    vec2<f32>(0.6105374, 0.5123017),
+    vec2<f32>(0.1383976, 0.7848918),
+    vec2<f32>(-0.3985000, 0.6902222),
+    vec2<f32>(-0.7489350, 0.2725901),
+    vec2<f32>(-0.7489350, -0.2725901),
+    vec2<f32>(-0.3985000, -0.6902222),
+    vec2<f32>(0.1383976, -0.7848918),
+    vec2<f32>(0.6105374, -0.5123017));
 
-// vogel is tap i under a turn, which carries the disk's radius too. With
+// shadow_offset is tap i under a turn, which carries the disk's radius too. With
 // the radius applied afterwards, compilers keep the 12 turned taps from one
 // shadow to the next, and the shader runs out of registers.
-fn vogel(i: i32, turn: vec2<f32>) -> vec2<f32> {
-    let t = VOGEL[i];
+fn shadow_offset(i: i32, turn: vec2<f32>) -> vec2<f32> {
+    let t = SHADOW_DISK[i];
     return vec2<f32>(t.x * turn.x - t.y * turn.y, t.y * turn.x + t.x * turn.y);
 }
 
@@ -82,7 +94,7 @@ fn blockers(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: vec2<f32>)
     var sum = 0.0;
     var n = 0.0;
     for (var i = 0; i < SHADOW_TAPS; i = i + 1) {
-        let p = clamp(uv * size + vogel(i, turn), vec2<f32>(0.0), vec2<f32>(size - 1.0));
+        let p = clamp(uv * size + shadow_offset(i, turn), vec2<f32>(0.0), vec2<f32>(size - 1.0));
         let d = textureLoad(shadow_map, vec2<i32>(p), i32(layer), 0);
         if (d > depth) {
             sum = sum + d;
@@ -96,9 +108,16 @@ fn shadow_filter(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: vec2<
     let turn = spin * (radius * frame.shadow.x);
     var s = 0.0;
     for (var i = 0; i < SHADOW_TAPS; i = i + 1) {
-        s = s + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vogel(i, turn), i32(layer), depth);
+        s = s + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + shadow_offset(i, turn), i32(layer), depth);
     }
     return s / f32(SHADOW_TAPS);
+}
+
+// Combine the map's one-texel reconstruction footprint with the
+// projected light disk. A hard max would keep the penumbra unchanged
+// for the first texel of separation, especially inside small rooms.
+fn soft_radius(penumbra: f32) -> f32 {
+    return min(sqrt(1.0 + penumbra * penumbra), MAX_FILTER_TEXELS);
 }
 
 // Reverse-Z shadow maps: the caster nearest the light has the greatest
@@ -134,7 +153,7 @@ fn sun_cascade_visibility(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: 
             return 1.0;
         }
         let metres = (b.x - depth) * frame.cascade_depth[c];
-        radius = clamp(frame.soft.x * metres / texel, 1.0, MAX_FILTER_TEXELS);
+        radius = soft_radius(frame.soft.x * metres / texel);
     }
     let shade = shadow_filter(uv, c, depth, radius, spin);
     if (c + 1u < frame.counts.y) {
@@ -178,7 +197,7 @@ fn slot_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32, spin: vec2<f32
         }
         let db = sp.y / (b.x + sp.x);
         let penumbra = sp.w * max(dr - db, 0.0) / max(db, 1e-3); // metres at the receiver
-        radius = clamp(penumbra * sp.z / dr * size, 1.0, MAX_FILTER_TEXELS);
+        radius = soft_radius(penumbra * sp.z / dr * size);
     }
     return shadow_filter(uv, layer, depth, radius, spin);
 }

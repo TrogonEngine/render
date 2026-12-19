@@ -163,11 +163,9 @@ type viewTargets struct {
 	// shadowReach is each light layer's light position and range (zero
 	// for a cascade): a caster beyond it cannot shade what the light lights.
 	shadowReach [maxCascades + MaxShadowSlots]mgl32.Vec4
-	// viewPlanes are the view's side (and finite far) planes: a batch with
-	// no instance inside them is not drawn in the view's own passes.
-	viewPlanes casterFrustum
-	viewNear   mgl32.Vec4 // and its near plane
-	aoOn       bool
+	// Shared by the depth, opaque and decal passes for this view.
+	frustum instanceCamera
+	aoOn    bool
 
 	// Light selection history, for hysteresis: the frame each packet
 	// light index was last shaded in this view.

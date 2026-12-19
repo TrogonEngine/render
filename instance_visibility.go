@@ -45,7 +45,12 @@ func (r *Renderer) packetCamera(p *gfx.FramePacket, shadows bool) instanceCamera
 		return instanceCamera{}
 	}
 	v := &p.Views[0]
-	vp := v.Proj.Mul4(v.View)
+	return cameraFrustum(v.Proj.Mul4(v.View), shadows)
+}
+
+// Cache the near-plane length with the side and far planes. A view can
+// test thousands of batches and decals against the same projection.
+func cameraFrustum(vp mgl32.Mat4, shadows bool) instanceCamera {
 	near := vp.Row(3).Sub(vp.Row(2))
 	return instanceCamera{planes: casterPlanes(vp), near: near, nearLength: near.Vec3().Len(), enabled: true, shadows: shadows}
 }
@@ -64,16 +69,16 @@ func mirroredTransform(t *mgl32.Mat4) bool {
 // Read the three linear columns in place. Computing a world-space centre
 // and the largest axis scale together avoids copying a matrix and extracting
 // temporary columns for every candidate, including those outside the view.
-func instanceBounds(t *mgl32.Mat4, c mgl32.Vec3) (mgl32.Vec3, float32) {
+// Scalar results let the caller consume the centre in registers, whether
+// forming a culling sphere or measuring a joint's displacement.
+func instanceBounds(t *mgl32.Mat4, c mgl32.Vec3) (cx, cy, cz, scale float32) {
 	x := t[0]*t[0] + t[1]*t[1] + t[2]*t[2]
 	y := t[4]*t[4] + t[5]*t[5] + t[6]*t[6]
 	z := t[8]*t[8] + t[9]*t[9] + t[10]*t[10]
-	center := mgl32.Vec3{
-		t[0]*c[0] + t[4]*c[1] + t[8]*c[2] + t[12],
+	return t[0]*c[0] + t[4]*c[1] + t[8]*c[2] + t[12],
 		t[1]*c[0] + t[5]*c[1] + t[9]*c[2] + t[13],
 		t[2]*c[0] + t[6]*c[1] + t[10]*c[2] + t[14],
-	}
-	return center, float32(math.Sqrt(float64(max(x, y, z))))
+		float32(math.Sqrt(float64(max(x, y, z))))
 }
 
 // translate expresses the camera planes in the local space of a placement.

@@ -189,6 +189,11 @@ func TestDeviceRebuild(t *testing.T) {
 	}
 	before := draw(0)
 	oldDev, oldAd := d.dev, d.ad
+	unavailable := errors.New("device temporarily unavailable")
+	err = d.rebuild(func(*gw.DeviceDescriptor) (*gw.Device, error) { return nil, unavailable })
+	if !errors.Is(err, unavailable) {
+		t.Fatalf("failed request: %v", err)
+	}
 	if err := d.Rebuild(); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}

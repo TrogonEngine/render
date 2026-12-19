@@ -20,6 +20,8 @@ struct Lighting2D {
 // every box.
 fn l2_reaches(p: vec3<f32>, d: vec3<f32>) -> bool {
     let step = select(d, vec3<f32>(1e-4), abs(d) < vec3<f32>(1e-4));
+    // The ray parameter is a fraction of d. Keep the tolerance in pixels.
+    let eps = 1e-3 / max(length(d), 1e-3);
     for (var i = 0u; i < u32(lighting.sun.w); i = i + 1u) {
         let a = (lighting.box_min[i].xyz - p) / step;
         let b = (lighting.box_max[i].xyz - p) / step;
@@ -28,7 +30,7 @@ fn l2_reaches(p: vec3<f32>, d: vec3<f32>) -> bool {
         let enter = max(max(lo.x, lo.y), lo.z);
         let leave = min(min(hi.x, hi.y), hi.z);
         // Starting on a box's top is outside it.
-        if (leave > max(enter, 0.0) + 1e-3 && enter < 0.999) { return false; }
+        if (leave > max(enter, 0.0) + eps && enter < 1.0 - eps) { return false; }
     }
     return true;
 }

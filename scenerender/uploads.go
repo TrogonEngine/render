@@ -7,11 +7,37 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
+// A failed upload gets one immediate retry, then increasingly spaced retries.
+// A new asset revision bypasses the delay. Only successful uploads own a rev.
+type uploadRetry struct {
+	revision    uint32
+	delay, skip uint8
+}
+
+func (r *uploadRetry) wait(rev uint32) bool {
+	if r.revision != rev {
+		*r = uploadRetry{revision: rev}
+	}
+	if r.skip == 0 {
+		return false
+	}
+	r.skip--
+	return true
+}
+
+// fail schedules another attempt and reports whether to log the error.
+func (r *uploadRetry) fail() bool {
+	r.skip = r.delay
+	r.delay = min(60, 2*r.delay+1)
+	return r.skip == 0
+}
+
 // An upload cache entry: the asset the plugin's scope holds, the asset
 // revision its GPU copy was made from, and the GPU copy (0 until made).
 // logged keeps a broken asset to one log line.
 
 type meshEntry struct {
+	retry  uploadRetry
 	h      assets.Handle
 	rev    uint32
 	id     gfx.MeshID
@@ -23,6 +49,7 @@ type meshEntry struct {
 }
 
 type textureEntry struct {
+	retry  uploadRetry
 	h      assets.Handle
 	rev    uint32
 	id     gfx.TextureID
@@ -30,6 +57,7 @@ type textureEntry struct {
 }
 
 type materialEntry struct {
+	retry  uploadRetry
 	h      assets.Handle
 	rev    uint32
 	tex    gfx.MaterialTextures // the textures id was built with
@@ -43,12 +71,15 @@ type materialEntry struct {
 func (p *Plugin) renderer(r gfx.Renderer) {
 	p.r = r
 	for _, e := range p.meshes {
+		e.retry = uploadRetry{}
 		e.id, e.rev = 0, 0
 	}
 	for _, e := range p.textures {
+		e.retry = uploadRetry{}
 		e.id, e.rev = 0, 0
 	}
 	for _, e := range p.materials {
+		e.retry = uploadRetry{}
 		e.id, e.rev, e.tex = 0, 0, gfx.MaterialTextures{}
 	}
 	p.resetShaders()
@@ -185,28 +216,31 @@ func (p *Plugin) ready(h assets.Handle, rev uint32, logged *bool, what string, g
 
 func (p *Plugin) updateMesh(g uuid.UUID, e *meshEntry) bool {
 	rev, changed := p.ready(e.h, e.rev, &e.logged, "mesh", g)
-	if !changed {
+	if !changed || e.retry.wait(rev) {
 		return false
 	}
-	e.rev = rev
 	m, ok := p.reg.Mesh(e.h)
 	if !ok {
-		return true
+		return false
 	}
 	data, err := m.MeshData()
 	if err != nil {
-		p.log.Error("scenerender: mesh", "guid", g, "err", err)
-		return true
+		if e.retry.fail() {
+			p.log.Error("scenerender: mesh", "guid", g, "err", err)
+		}
+		return false
 	}
 	id, err := p.r.CreateMesh(&data)
 	if err != nil {
-		p.log.Error("scenerender: uploading mesh", "guid", g, "err", err)
-		return true
+		if e.retry.fail() {
+			p.log.Error("scenerender: uploading mesh", "guid", g, "err", err)
+		}
+		return false
 	}
 	if e.id != 0 {
 		_ = p.r.DestroyMesh(e.id)
 	}
-	e.id, e.logged = id, false
+	e.id, e.logged, e.rev, e.retry = id, false, rev, uploadRetry{}
 	e.morphs.load(m)
 	e.mats = e.mats[:0]
 	for _, s := range m.Submeshes {
@@ -220,24 +254,25 @@ func (p *Plugin) updateMesh(g uuid.UUID, e *meshEntry) bool {
 
 func (p *Plugin) updateTexture(g assets.GUID, e *textureEntry) bool {
 	rev, changed := p.ready(e.h, e.rev, &e.logged, "texture", uuid.UUID(g))
-	if !changed {
+	if !changed || e.retry.wait(rev) {
 		return false
 	}
-	e.rev = rev
 	t, ok := p.reg.Texture(e.h)
 	if !ok {
-		return true
+		return false
 	}
 	data := t.TextureData()
 	id, err := p.r.UploadTexture(&data)
 	if err != nil {
-		p.log.Error("scenerender: uploading texture", "guid", uuid.UUID(g), "err", err)
-		return true
+		if e.retry.fail() {
+			p.log.Error("scenerender: uploading texture", "guid", uuid.UUID(g), "err", err)
+		}
+		return false
 	}
 	if e.id != 0 {
 		_ = p.r.DestroyTexture(e.id)
 	}
-	e.id, e.logged = id, false
+	e.id, e.logged, e.rev, e.retry = id, false, rev, uploadRetry{}
 	return true
 }
 
@@ -262,15 +297,20 @@ func (p *Plugin) updateMaterial(g uuid.UUID, e *materialEntry) bool {
 	if !changed && p.desc.Textures == e.tex {
 		return false
 	}
-	e.rev = rev
+	if e.retry.wait(rev) {
+		return false
+	}
 	id, err := p.r.CreateMaterial(&p.desc)
 	if err != nil {
-		p.log.Error("scenerender: creating material", "guid", g, "err", err)
-		return true
+		if e.retry.fail() {
+			p.log.Error("scenerender: creating material", "guid", g, "err", err)
+		}
+		return false
 	}
 	if e.id != 0 {
 		_ = p.r.DestroyMaterial(e.id)
 	}
 	e.id, e.tex, e.logged = id, p.desc.Textures, false
+	e.rev, e.retry = rev, uploadRetry{}
 	return true
 }

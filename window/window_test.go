@@ -216,3 +216,13 @@ func TestWindowDevicePreflight(t *testing.T) {
 		t.Fatalf("ignoring driver rule hid limit failure: %v", err)
 	}
 }
+
+func TestFrameLimitDoesNotOcclude(t *testing.T) {
+	p := New(Config{})
+	p.maxFPS.Store(2)
+	now := time.Now()
+	p.noteDraw(now, true)
+	if p.drawStale(now.Add(time.Second/2)) || !p.drawStale(now.Add(time.Second)) {
+		t.Fatal("expected one frame period in addition to the stale draw timeout")
+	}
+}
