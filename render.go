@@ -217,17 +217,18 @@ type Renderer struct {
 	inFrame  bool
 	closed   bool
 
-	lay       layouts
-	meshes    core.Arena[mesh]
-	materials core.Arena[material]
-	defMat    material
-	textures  map[gfx.TextureID]gfx.TextureFormat // original formats, even after BC fallback
-	probes    core.Arena[probe]
-	views     []viewTargets
-	lod       lodViews // level selection over every view, per frame
-	hud       surfaceHUD
-	shared    shared
-	cur       *viewTargets // the view being encoded
+	lay           layouts
+	pendingMeshes map[*MeshUpload]struct{}
+	meshes        core.Arena[mesh]
+	materials     core.Arena[material]
+	defMat        material
+	textures      map[gfx.TextureID]gfx.TextureFormat // original formats, even after BC fallback
+	probes        core.Arena[probe]
+	views         []viewTargets
+	lod           lodViews // level selection over every view, per frame
+	hud           surfaceHUD
+	shared        shared
+	cur           *viewTargets // the view being encoded
 
 	surf      gfx.SurfaceDevice // nil when the device cannot draw to a window
 	frameSurf struct {
@@ -531,18 +532,30 @@ func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
 }
 
 func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID, error) {
+	var u MeshUpload
+	if err := r.prepareMesh(m, &u); err != nil {
+		return 0, err
+	}
+	if err := errors.Join(r.dev.WriteBuffer(u.mesh.vbuf, 0, u.vertices), r.dev.WriteBuffer(u.mesh.ibuf, 0, u.indices)); err != nil {
+		u.release()
+		return 0, err
+	}
+	return u.publish(staticGeometry)
+}
+
+func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload) error {
 	n := m.Format.Floats()
 	if len(m.Vertices) == 0 || len(m.Vertices)%n != 0 || len(m.Indices) == 0 {
-		return 0, fmt.Errorf("render: mesh %q: %d floats and %d indices", m.Label, len(m.Vertices), len(m.Indices))
+		return fmt.Errorf("render: mesh %q: %d floats and %d indices", m.Label, len(m.Vertices), len(m.Indices))
 	}
 	verts := uint32(len(m.Vertices) / n)
 	for _, i := range m.Indices {
 		if i >= verts {
-			return 0, fmt.Errorf("render: mesh %q: index %d out of %d vertices", m.Label, i, verts)
+			return fmt.Errorf("render: mesh %q: index %d out of %d vertices", m.Label, i, verts)
 		}
 	}
 	if err := validateLevels(m, verts); err != nil {
-		return 0, err
+		return err
 	}
 	subs := []gfx.IndexRange{{Count: uint32(len(m.Indices))}}
 	if len(m.Submeshes) > 0 {
@@ -550,12 +563,12 @@ func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID,
 	}
 	for k, s := range subs {
 		if s.Count == 0 || s.Count%3 != 0 || uint64(s.First)+uint64(s.Count) > uint64(len(m.Indices)) {
-			return 0, fmt.Errorf("render: mesh %q: submesh %d is indices %d+%d of %d", m.Label, k, s.First, s.Count, len(m.Indices))
+			return fmt.Errorf("render: mesh %q: submesh %d is indices %d+%d of %d", m.Label, k, s.First, s.Count, len(m.Indices))
 		}
 	}
 	targets, deltas, err := packMorphs(m, verts)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	vb := widenVertices(m)
 	all, levels := levelIndices(m)
@@ -563,36 +576,37 @@ func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID,
 	var msh mesh
 	if len(m.Skin) > 0 {
 		if len(m.Skin) != int(verts) {
-			return 0, fmt.Errorf("render: mesh %q: a skin for %d of %d vertices", m.Label, len(m.Skin), verts)
+			return fmt.Errorf("render: mesh %q: a skin for %d of %d vertices", m.Label, len(m.Skin), verts)
 		}
 		if vb, msh.joints, err = skinVertices(vb, m.Skin); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	msh.levels = levels
 	msh.center, msh.radius = boundingSphere(m)
 	if msh.vbuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)),
 		Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemMesh}); err != nil {
-		return 0, err
+		return err
 	}
 	if msh.ibuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".indices", Size: uint64(len(ib)),
 		Usage: gfx.BufferIndex | gfx.BufferCopyDst, Tag: gfx.MemMesh}); err != nil {
 		_ = r.dev.Release(msh.vbuf.Resource())
-		return 0, err
+		return err
 	}
-	if err = errors.Join(r.dev.WriteBuffer(msh.vbuf, 0, vb), r.dev.WriteBuffer(msh.ibuf, 0, ib)); err != nil {
-		_ = r.dev.Release(msh.vbuf.Resource())
-		_ = r.dev.Release(msh.ibuf.Resource())
-		return 0, err
-	}
-	if targets != nil {
-		if msh.morphs, err = r.createMorphs(m.Label, targets, deltas, msh.joints != 0); err != nil {
-			_ = r.dev.Release(msh.vbuf.Resource())
-			_ = r.dev.Release(msh.ibuf.Resource())
+	msh.submeshes = subs
+	*u = MeshUpload{owner: r, source: m, mesh: msh, vertices: vb, indices: ib, targets: targets, deltas: deltas}
+	return nil
+}
+
+func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
+	r, m, msh := u.owner, u.source, u.mesh
+	if u.targets != nil {
+		var err error
+		if msh.morphs, err = r.createMorphs(m.Label, u.targets, u.deltas, msh.joints != 0); err != nil {
+			u.release()
 			return 0, err
 		}
 	}
-	msh.submeshes = subs
 	id := gfx.MeshID(r.meshes.Insert(msh))
 	if staticGeometry && r.builtins && msh.joints == 0 {
 		if !r.cfg.DisableRayTracing {
@@ -1095,6 +1109,8 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	// bounded ranges that cover all changes, including billboard data.
 	var uploads instanceUploads
 	var packed [instanceStride]byte
+	batchEnd := 0
+	var current *batch
 	for j, i := range r.order {
 		in := &inst[i]
 		// A floating origin changes the translation of entire forests.
@@ -1129,21 +1145,25 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		if changed {
 			uploads.add(offset, offset+instanceStride)
 		}
-		l, mir := r.instLOD[i], r.mirror[i]
-		shadowOnly := split && r.shadowOnly[i]
-		if in.MotionID != 0 && !shadowOnly && shape == 0 && in.Palette == 0 && r.temporal() {
-			if err := r.motion.add(in, l, dst[:]); err != nil {
+		if j == batchEnd {
+			// Counting sort leaves each group's exclusive end in rank. A
+			// single group skips sorting and covers the whole instance list.
+			batchEnd = len(r.order)
+			if len(r.draws.groups) > 1 {
+				group := uint32(r.draws.keys[len(r.batches)].tail)
+				batchEnd = int(r.draws.rank[group])
+			}
+			r.batches = append(r.batches, batch{shadowOnly: split && r.shadowOnly[i], mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: r.instLOD[i],
+				mirrored: r.mirror[i], morphed: shape != 0, first: uint32(j), count: uint32(batchEnd - j), job: -1})
+			current = &r.batches[len(r.batches)-1]
+		}
+		if in.Fade != 0 {
+			current.fading = true
+		}
+		if in.MotionID != 0 && !current.shadowOnly && shape == 0 && in.Palette == 0 && r.temporal() {
+			if err := r.motion.add(in, current.lod, dst[:]); err != nil {
 				return err
 			}
-		}
-
-		if k := len(r.batches) - 1; k >= 0 && r.batches[k].mesh == in.Mesh && r.batches[k].submesh == in.Submesh &&
-			r.batches[k].lod == l && r.batches[k].material == in.Material && r.batches[k].mirrored == mir && r.batches[k].shadowOnly == shadowOnly && r.batches[k].morphed == (shape != 0) {
-			r.batches[k].count++
-			r.batches[k].fading = r.batches[k].fading || in.Fade != 0
-		} else {
-			r.batches = append(r.batches, batch{shadowOnly: shadowOnly, fading: in.Fade != 0, mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: l,
-				mirrored: mir, morphed: shape != 0, first: uint32(j), count: 1, job: -1})
 		}
 	}
 	if len(p.Billboards) != 0 && len(p.Views) != 0 {
@@ -1232,7 +1252,7 @@ type drawGroups struct {
 	lookup map[groupKey]int32 // meshes with more than chainLimit groups
 	next   []int32            // the next group of the same mesh, or -1
 	of     []int32            // the group of each added instance
-	rank   []int32            // group number -> place in sorted order, then start
+	rank   []int32            // group number -> count, then start, then exclusive end
 	keys   []groupKey         // the groups, then in sorted order
 	sorted []int32            // scratch for the placed instances
 }
@@ -1545,6 +1565,9 @@ func (r *Renderer) Close() error {
 		return nil
 	}
 	r.closed = true
+	for u := range r.pendingMeshes {
+		u.Cancel()
+	}
 	r.index.close()
 	var errs []error
 	if r.last != 0 {
