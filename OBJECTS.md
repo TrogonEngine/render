@@ -169,3 +169,19 @@ CGO_ENABLED=0 GOD3_GFX_BACKEND=vulkan go test -count=1 -run '^TestPropVisibility
 ```
 
 Use a target GPU to measure actual frame time. Check moving cameras, shadowed interiors, the busiest outdoor view and transitions between areas. Compare the slowest frames as well as the average. The image test compares rendered pixels against the same packet with early rejection disabled.
+
+## GPU shadow culling
+
+Enable `render.Config.GPUShadowCulling` for scenes where many objects share a mesh and only scattered groups cast into each shadow map. The renderer keeps sorted bounding spheres and workgroup descriptions on the GPU. When batch membership stays stable it uploads only the ranges that changed. For each sun cascade and local shadow map, compute shaders compact the survivors and issue one indirect draw per eligible batch. The same instance data drives masked, skinned and morphed shadows.
+
+Batches below 256 instances, probe captures and devices without the required storage or compute support keep CPU culling. The option defaults to off. The extra GPU buffers cost about 117 bytes per slot of instance buffer capacity. Contiguous batches with few gaps can be faster on the CPU. Compare frame times as well as draw counts.
+
+`Renderer.GPUShadowStats()` reports eligible batches, candidate instances and dispatched shadow layers for the latest frame. `RenderStats.CulledCasters` counts CPU rejections only. Reading survivor counts back from the GPU would stall the rendering loop.
+
+## Animation uploads
+
+Each active morph weight takes 16 bytes in the GPU buffer. Position-only targets use two words per affected vertex. When they move every vertex, the shader reads the deltas directly. Sparse targets use a mask and an offset for each block of 32 vertices. Normals and tangents use the same signed 16-bit precision as positions.
+
+Keep mesh order and weight ranges stable across frames to take advantage of partial uploads. For each of the weight, caster bounds and caster job buffers, the renderer combines nearby changes and issues at most eight writes per frame. It skips unchanged data and retries a full update after a failed write.
+
+Run `go test -run '^$' -bench '^BenchmarkAnimationUploads$' -benchmem .` to measure CPU frame preparation for 8,192 instances on the null device. The `upload-B/frame` metric covers only those three buffers. GPU rendering and display time are excluded.

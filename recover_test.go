@@ -137,10 +137,49 @@ func TestDeviceLossRecovery(t *testing.T) {
 	if err := rp.ReadErrorScreen(0, px); err != nil {
 		t.Fatal(err)
 	}
+	next := null.New(null.Config{})
+	if err := rp.Rebuild(app, next); err != nil {
+		t.Fatal(err)
+	}
+	if rp.errLast != 0 || len(rp.errTargets) != 0 {
+		t.Fatal("error frame resources survived device switch")
+	}
+	if err := dev.Close(); err != nil {
+		t.Fatalf("old device Close: %v", err)
+	}
+	frame()
 	if err := app.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
-	if err := dev.Close(); err != nil {
+	if err := next.Close(); err != nil {
 		t.Fatalf("device Close: %v", err) // fails on leaked handles
+	}
+}
+
+type unavailableDevice struct{ *null.Device }
+
+func (d *unavailableDevice) Rebuild() error { return errInjected }
+
+func TestUnavailableDeviceDoesNotDraw(t *testing.T) {
+	dev := &unavailableDevice{null.New(null.Config{})}
+	rp := NewPlugin(Config{Logger: quietLogger()})
+	app := core.NewApp(&devicePlugin{dev: dev}, rp)
+	if err := app.Start(); err != nil {
+		t.Fatal(err)
+	}
+	rp.DeviceLost()
+	for range MaxRebuildFailures + 1 {
+		if err := app.Frame(time.Second / 60); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !errors.Is(rp.Lost(), errInjected) || rp.ErrorFrames() != 0 {
+		t.Fatalf("lost %v, frames %d", rp.Lost(), rp.ErrorFrames())
+	}
+	if err := app.Shutdown(); err != nil {
+		t.Error(err)
+	}
+	if err := dev.Close(); err != nil {
+		t.Error(err)
 	}
 }

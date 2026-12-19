@@ -378,6 +378,11 @@ func TestShowAndKeys(t *testing.T) {
 		t.Errorf("a picture: %+v", h)
 	}
 	show(t, pl, 1)
+	// Between the camera and the near plane: clipped and not hit.
+	pl.Center = mgl32.Vec3{0, 0, -.05}
+	if h := f.pass.Pick(&v, viewW/2, viewH/2, 0); h.Panel != nil {
+		t.Errorf("near-clipped panel hit: %+v", h)
+	}
 	// Behind the camera: not hit.
 	pl.Center = mgl32.Vec3{0, 0, 3}
 	if h := f.pass.Pick(&v, viewW/2, viewH/2, 0); h.Panel != nil {

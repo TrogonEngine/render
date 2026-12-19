@@ -434,6 +434,10 @@ func (d *Device) dropSurfaceLocked() {
 // library owns it and ends its run when it is lost, so Rebuild returns an
 // error wrapping [gfx.ErrUnsupported].
 func (d *Device) Rebuild() error {
+	return d.rebuild(d.ad.RequestDevice)
+}
+
+func (d *Device) rebuild(request func(*gw.DeviceDescriptor) (*gw.Device, error)) error {
 	if d.adopted {
 		return fmt.Errorf("%w: the window library owns this device", gfx.ErrUnsupported)
 	}
@@ -451,17 +455,13 @@ func (d *Device) Rebuild() error {
 	d.mu.Lock()
 	live := d.releaseAllLocked()
 	d.mu.Unlock()
-	d.dev.Release()
-
-	dev, err := d.ad.RequestDevice(&d.devDesc)
+	// Close still owns the old device until a replacement is available.
+	// A failed request must leave the adapter alive for the next attempt.
+	dev, err := request(&d.devDesc)
 	if err != nil {
-		d.mu.Lock()
-		d.closed = true // nothing is left to use or free
-		d.mu.Unlock()
-		d.ad.Release()
-		d.inst.Release()
 		return fmt.Errorf("wgpu: rebuild: request device: %w", err)
 	}
+	d.dev.Release()
 	d.dev, d.queue = dev, dev.Queue()
 	d.state.reset()
 	var errs []error

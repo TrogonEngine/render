@@ -197,7 +197,7 @@ func (pl *Panel) coords(v *gfx.View, x, y float32) (coords, bool) {
 	w := c0[3] + a*cr[3] + b*cu[3]
 	z := c0[2] + a*cr[2] + b*cu[2]
 	c := coords{u: (a + 1) / 2, v: (1 - b) / 2, a: a, b: b, depth: float32(z / w)}
-	return c, w > 0 && -1 <= a && a <= 1 && -1 <= b && b <= 1
+	return c, w > 0 && z >= 0 && z <= w && -1 <= a && a <= 1 && -1 <= b && b <= 1
 }
 
 // Clicker turns a pointer button's presses and releases into activations.

@@ -442,10 +442,14 @@ func (p *Plugin) state() core.AppState {
 }
 
 // drawStale reports whether gogpu has not called the draw callback for
-// longer than hiddenAfter.
+// longer than hiddenAfter beyond any deliberate frame pacing.
 func (p *Plugin) drawStale(now time.Time) bool {
 	t := p.lastDraw.Load()
-	return t != 0 && now.Sub(time.Unix(0, t)) > hiddenAfter
+	timeout := hiddenAfter
+	if fps := p.maxFPS.Load(); fps > 0 {
+		timeout += time.Second / time.Duration(fps)
+	}
+	return t != 0 && now.Sub(time.Unix(0, t)) > timeout
 }
 
 // noteDraw records a call of the draw callback at t; presented says

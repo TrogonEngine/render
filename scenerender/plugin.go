@@ -86,6 +86,9 @@ const SystemExtract = "scenerender.extract"
 
 // Config configures the [Plugin].
 type Config struct {
+	// OnDemand exposes ExtractWorld without extracting a viewport every
+	// frame. The caller supplies its own camera and decides when to draw.
+	OnDemand bool
 	// World names the world to draw. Empty draws the first live world, in
 	// creation order.
 	World string
@@ -218,13 +221,10 @@ func (*Plugin) Requires() []core.Capability {
 	return []core.Capability{world.Capability, gfx.CapRenderer, assets.CapAssets}
 }
 
-// Build registers the components and the extraction system.
-func (p *Plugin) Build(app *core.App) error {
-	p.log = p.cfg.Log
-	if p.log == nil {
-		p.log = slog.Default()
-	}
-	if err := world.Register(app,
+// RegisterComponents installs the scene schema on a world host without
+// requiring a device or renderer. Call it after the world plugin builds.
+func RegisterComponents(app *core.App) error {
+	return world.Register(app,
 		world.Define[gfx.MeshInstance](gfx.DefaultMeshInstance()),
 		world.Define[gfx.SceneLight](gfx.DefaultSceneLight()),
 		world.Define[gfx.Camera](gfx.DefaultCamera()),
@@ -233,10 +233,22 @@ func (p *Plugin) Build(app *core.App) error {
 		world.Define[gfx.SceneDecal](gfx.DefaultSceneDecal()),
 		world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
 		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()),
-	); err != nil {
+	)
+}
+
+// Build registers the components and the extraction system.
+func (p *Plugin) Build(app *core.App) error {
+	p.log = p.cfg.Log
+	if p.log == nil {
+		p.log = slog.Default()
+	}
+	if err := RegisterComponents(app); err != nil {
 		return err
 	}
 	app.SetResource[gfx.SceneExtractor](p)
+	if p.cfg.OnDemand {
+		return nil
+	}
 	systems, ok := app.Resource[world.Systems]()
 	if !ok {
 		return core.Codef(core.CodeInternal, "scenerender: no world.Systems resource")
@@ -271,7 +283,7 @@ func (p *Plugin) Init(app *core.App) error {
 	if err := p.bindShaders(); err != nil {
 		return err
 	}
-	if pk, ok := app.Resource[*gfx.Packets](); ok {
+	if pk, ok := app.Resource[*gfx.Packets](); ok && !p.cfg.OnDemand {
 		pk.AddChangeSource(p.changed)
 	}
 	return nil
