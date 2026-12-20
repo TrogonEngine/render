@@ -85,8 +85,8 @@ func levelIndices(m *gfx.MeshData) ([]uint32, []meshLevel) {
 	return all, levels
 }
 
-// boundingSphere returns a sphere around the mesh's vertices (the box's).
-func boundingSphere(m *gfx.MeshData) (mgl32.Vec3, float32) {
+// meshBounds returns the local box center, half extents and enclosing radius.
+func meshBounds(m *gfx.MeshData) (mgl32.Vec3, mgl32.Vec3, float32) {
 	n := m.Format.Floats()
 	inf := float32(math.Inf(1))
 	lo, hi := mgl32.Vec3{inf, inf, inf}, mgl32.Vec3{-inf, -inf, -inf}
@@ -96,7 +96,7 @@ func boundingSphere(m *gfx.MeshData) (mgl32.Vec3, float32) {
 			lo[k], hi[k] = extendMin(lo[k], x), extendMax(hi[k], x)
 		}
 	}
-	return lo.Add(hi).Mul(0.5), hi.Sub(lo).Len() / 2
+	return lo.Add(hi).Mul(0.5), hi.Sub(lo).Mul(.5), hi.Sub(lo).Len() / 2
 }
 
 // maxScale is the largest axis scale of a transform.

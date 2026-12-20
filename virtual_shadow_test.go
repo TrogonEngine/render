@@ -57,7 +57,7 @@ func TestVirtualShadowPressure(t *testing.T) {
 				used |= 1 << id
 			}
 		}
-		var cleared uint32
+		var cleared, preserved uint32
 		for _, pass := range d.LastSubmit().Passes {
 			if pass.Depth.Target != r.shared.shadowMap {
 				continue
@@ -66,10 +66,15 @@ func TestVirtualShadowPressure(t *testing.T) {
 			if layer < 0 || layer >= MaxShadowSlots || used&(15<<(4*layer+1)) == 0 {
 				t.Fatal("draw to unmapped layer")
 			}
-			if (pass.Depth.Load == gfx.LoadKeep) != (cleared&(1<<layer) != 0) {
-				t.Fatal("must clear each dirty layer exactly once")
+			bit := uint32(1) << layer
+			if pass.Depth.Load == gfx.LoadClear {
+				if (cleared|preserved)&bit != 0 {
+					t.Fatal("late layer clear would erase a neighboring page")
+				}
+				cleared |= bit
+			} else if cleared&bit == 0 {
+				preserved |= bit
 			}
-			cleared |= 1 << layer
 		}
 	}
 	check(49, 0, 48, 1)
@@ -195,7 +200,28 @@ func TestVirtualShadowLowGPUCulling(t *testing.T) {
 	if err := r.Render(p); err != nil {
 		t.Fatal(err)
 	}
-	if s := r.ShadowCacheStats(); s.Rendered != 4 || s.Reused != 12 {
-		t.Fatalf("one changed coarse page requires its three neighbors: %+v", s)
+	if s := r.ShadowCacheStats(); s.Rendered != 1 || s.Reused != 15 || r.GPUShadowStats().Layers != 1 {
+		t.Fatalf("one changed coarse page must preserve its three neighbors: %+v", s)
+	}
+	list := d.LastSubmit()
+	inside, clears := false, 0
+	for _, cmd := range list.Cmds {
+		switch cmd.Op {
+		case gfx.OpBeginPass:
+			depth := list.Passes[cmd.Index].Depth
+			inside = depth.Target == r.shared.shadowMap
+			if inside && depth.Load != gfx.LoadKeep {
+				t.Fatal("lost cached siblings")
+			}
+		case gfx.OpEndPass:
+			inside = false
+		case gfx.OpDraw:
+			if inside && cmd.Count == 6 {
+				clears++
+			}
+		}
+	}
+	if clears != 1 {
+		t.Fatalf("expected one page clear, got %d", clears)
 	}
 }

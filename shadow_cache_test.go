@@ -56,8 +56,9 @@ func TestShadowCacheLayers(t *testing.T) {
 	draw(1, 2)
 	p.Sun.Direction = mgl32.Vec3{1, -1, 0}
 	draw(2, 1)
+	// This distant caster intersects only the outer cascade.
 	p.Instances[1].Transform[12]++
-	draw(3, 0)
+	draw(1, 2)
 	draw(0, 3)
 	other, err := r.CreateMesh(cube())
 	if err != nil {

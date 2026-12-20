@@ -28,6 +28,7 @@ type shadowLayer struct {
 // owns it. Queue ordering lets a later frame read it without waiting.
 type shadowCache struct {
 	layers                [maxCascades + maxShadowPages]shadowLayer
+	changed               []shadowBox
 	batches               []batch
 	joints                []byte // owned copy of matrices used by skinned casters
 	stats                 ShadowCacheStats
@@ -86,6 +87,8 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 	}
 	if changed {
 		s.invalidate()
+	} else {
+		s.invalidateMoved()
 	}
 	s.enabled = true
 }

@@ -178,7 +178,12 @@ Light color and brightness can change independently. Camera movement can
 invalidate sun cascades while local maps stay valid. Each view checks the
 last writer of the shared layer. A room capture borrows the first cascade.
 
-Changes to packed mesh instances or depth batches invalidate all layers.
+For up to 64 changed rigid caster records per frame, the renderer checks
+both the previous and current mesh boxes against each cached projection.
+The old box removes shadows where the object used to be. The new box
+updates shadows at its destination. Moving a non-caster alone does not
+invalidate the maps. A larger update, a change to the depth batches or
+missing prior transforms triggers a full refresh.
 Skinned casters keep a CPU snapshot of joint matrices indexed by palette
 offset. Shared poses occupy the same range. A change to a caster’s joint
 matrices or an upload touching its packed morph weights also refreshes all
@@ -227,7 +232,9 @@ quadrants. Deforming receivers, lit particles and scenes exceeding 512
 visible receiver bounds conservatively request all quadrants.
 `VirtualShadowStats()` counts pages, fine and coarse faces, skipped faces
 and lights that overflowed. `ShadowCacheStats()` counts each local page
-separately. Replacing a page redraws its active neighbors on that layer.
+separately. When a layer has reusable pages the renderer clears only
+the changed rectangles. If the clear pipeline is unavailable, the renderer
+redraws that layer's active pages together.
 Each page costs a pass and uses fragment clipping, so check GPU time on
 moving scenes. Custom shadow shaders must honor the tile in `ShadowPass`
 when paging is enabled.

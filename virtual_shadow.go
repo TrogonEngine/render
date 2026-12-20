@@ -196,3 +196,36 @@ func (r *Renderer) uploadShadowPages(t *viewTargets) error {
 	}
 	return r.dev.WriteBuffer(t.lb.shadowTable, 0, v.data[:v.faces*gpuShadowFaceSize])
 }
+
+// shadowPageClears selects depth layers where a dirty page shares storage
+// with a cache hit. Preserve those layers and clear only the dirty rectangles.
+// A full clear is cheaper when there are no hits, and remains the safe
+// fallback when the optional clear pipeline is unavailable.
+func (r *Renderer) shadowPageClears(t *viewTargets) (uint32, gfx.PipelineID) {
+	base := r.cfg.Cascades
+	var dirty, hits uint32
+	for _, layer := range t.pages[:t.slots] {
+		entry := &r.shadowCache.layers[layer]
+		bit := uint32(1) << (base + (layer-base)/4)
+		if entry.valid && entry.vp == t.shadowVP[layer] && entry.reach == t.shadowReach[layer] {
+			hits |= bit
+		} else {
+			dirty |= bit
+		}
+	}
+	var pipe gfx.PipelineID
+	preserve := dirty & hits
+	if preserve != 0 {
+		var ok bool
+		pipe, ok, _ = r.ready(shadowClearKey())
+		if !ok {
+			preserve = 0
+		}
+	}
+	// Clear metadata for inactive siblings too. A later view might request them.
+	for full := dirty &^ preserve; full != 0; full &= full - 1 {
+		first := base + 4*(bits.TrailingZeros32(full)-base)
+		clear(r.shadowCache.layers[first : first+4])
+	}
+	return preserve, pipe
+}

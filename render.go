@@ -185,6 +185,7 @@ type mesh struct {
 	levels []meshLevel
 	center mgl32.Vec3 // bounding sphere, for level selection and shadow culling
 	radius float32
+	half   mgl32.Vec3 // local box half extents for shadow cache updates
 	// drawHead is the first of this mesh's draw groups in the frame whose
 	// drawGroups epoch is drawEpoch.
 	drawEpoch uint64
@@ -521,6 +522,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
 		volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
 	}
+	if r.cfg.VirtualShadows {
+		keys = append(keys, shadowClearKey())
+	}
 	if !r.cfg.DisableRayTracing {
 		keys = append(keys, fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat))
 	}
@@ -643,7 +647,7 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload) error {
 		}
 	}
 	msh.levels = levels
-	msh.center, msh.radius = boundingSphere(m)
+	msh.center, msh.half, msh.radius = meshBounds(m)
 	usage := gfx.BufferVertex | gfx.BufferCopyDst
 	if _, ok := r.dev.(rayVertexDevice); ok && (len(m.Skin) != 0 || len(deltas) != 0) {
 		usage |= gfx.BufferStorage
@@ -1072,6 +1076,7 @@ func (r *Renderer) resizeInstances(n uint32) error {
 // packs them into the instance buffer with their room probe, and builds
 // the draw batches. Only buffer resizes allocate on the packing path.
 func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
+	r.shadowCache.changed = r.shadowCache.changed[:0]
 	r.stats.PoseSamples = len(p.Palettes)
 	if err := r.uploadJoints(p); err != nil {
 		return err
@@ -1228,6 +1233,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		changed := offset >= oldValid || binary.LittleEndian.Uint32(dst[56:]) != math.Float32bits(in.Transform[14])
 		record := &packed
 		if changed {
+			r.rememberCaster(in, dst, offset < oldValid)
 			record = dst
 		}
 		putInstanceBase(record, in)
@@ -1246,6 +1252,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		shape := r.morphs.state(i)
 		putU32(record[96:], shape)
 		if !changed && *dst != packed {
+			r.rememberCaster(in, dst, true)
 			*dst = packed
 			changed = true
 		}
@@ -1272,9 +1279,6 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				return err
 			}
 		}
-	}
-	if uploads.count != 0 {
-		r.shadowCache.invalidate()
 	}
 	if len(p.Billboards) != 0 && len(p.Views) != 0 {
 		need = r.packQuads(p, &uploads, oldValid)

@@ -267,17 +267,11 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 	if len(r.batches) == 0 && r.frame.FogColor[3] <= 0 {
 		return nil
 	}
-	// A depth clear affects all four pages on a layer. Mark dirty layers
-	// before encoding any cache hits, including pages unused by this view.
 	base := r.cfg.Cascades
+	var preserve uint32
+	var clearPage gfx.PipelineID
 	if r.cfg.VirtualShadows {
-		for _, layer := range t.pages[:t.slots] {
-			entry := r.shadowCache.layers[layer]
-			if !entry.valid || entry.vp != t.shadowVP[layer] || entry.reach != t.shadowReach[layer] {
-				first := base + (layer-base)/4*4
-				clear(r.shadowCache.layers[first : first+4])
-			}
-		}
+		preserve, clearPage = r.shadowPageClears(t)
 	}
 	var cleared uint32
 	write := func(layer int) error {
@@ -296,7 +290,7 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 			page, size := uint32(layer-base), r.localPageSize()
 			depth.Layer = uint32(base) + page/4
 			bit := uint32(1) << depth.Layer
-			if cleared&bit != 0 {
+			if (cleared|preserve)&bit != 0 {
 				depth.Load = gfx.LoadKeep
 			}
 			cleared |= bit
@@ -311,6 +305,10 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: depth})
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, t.shadowG[layer])
+		if preserve&(1<<depth.Layer) != 0 {
+			c.SetPipeline(clearPage)
+			c.Draw(6, 1, 0, 0)
+		}
 		skipped := r.stats.SkippedDraws
 		r.drawCasters(t.shadowVP[layer], t.shadowReach[layer], gpu)
 		*entry = shadowLayer{vp: sp.ViewProj, reach: sp.Reach, valid: cache.enabled && skipped == r.stats.SkippedDraws}
