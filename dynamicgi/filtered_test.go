@@ -1,0 +1,115 @@
+package dynamicgi
+
+import (
+	"encoding/binary"
+	"math"
+	"os"
+	"testing"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/wgpu"
+)
+
+// A uniformly emitting box has constant radiance. Its directional SH
+// coefficients should tend to zero as rotated ray sets are averaged.
+func TestVulkanFilteredProbeHistory(t *testing.T) {
+	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := dev.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	const count = 3
+	v := gfx.IrradianceVolume{Min: vec{-.25, 0, 0}, Max: vec{.25, 0, 0}, Res: [3]int{count, 1, 1}}
+	// A small ray set leaves a measurable directional error in one sweep.
+	s, err := NewScene(v, 13, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, 96*count)
+	out, err := dev.CreateBuffer(&gfx.BufferDesc{Size: uint64(len(data)), Usage: gfx.BufferStorage | gfx.BufferCopySrc | gfx.BufferCopyDst})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := dev.Release(out.Resource()); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := dev.WriteBuffer(out, 0, data); err != nil {
+		t.Fatal(err)
+	}
+
+	p, src := room()
+	word := func(record, i int) float32 {
+		t.Helper()
+		x := math.Float32frombits(binary.LittleEndian.Uint32(data[48*record+4*i:]))
+		if !finite(x) {
+			t.Fatalf("non-finite probe record %d word %d", record, i)
+		}
+		return x
+	}
+	run := func(center, emission vec) {
+		t.Helper()
+		p.Instances[0].Transform = mgl32.Translate3D(center[0], center[1], center[2])
+		src.Materials[2].Params.Emissive = emission
+		var initial [count]float32
+		for sweep := 1; sweep <= 4; sweep++ {
+			left, fence, err := s.ComputeFiltered(dev, out, &p, src, count, false)
+			if err != nil || left != (4-sweep)*count || fence == 0 {
+				t.Fatalf("sweep %d pending=%d fence=%d error=%v", sweep, left, fence, err)
+			}
+			if err := dev.ReadBuffer(out, 0, data); err != nil {
+				t.Fatal(err)
+			}
+			for k := range count {
+				// History follows all SH records, with +XYZ and -XYZ
+				// distances packed alongside the sample count and phase.
+				offset := center.Sub(vec{float32(k-1) * .25, 0, 0})
+				for axis, d := range offset {
+					pos, neg := word(k+count, axis), word(k+count, 4+axis)
+					if mgl32.Abs(pos-(1+d)) > .0001 || mgl32.Abs(neg-(1-d)) > .0001 {
+						t.Fatalf("probe %d axis %d reach +%g -%g, want +%g -%g", k, axis, pos, neg, 1+d, 1-d)
+					}
+				}
+				if n, phase := word(k+count, 3), word(k+count, 7); n != float32(sweep) || phase != float32(sweep%4) {
+					t.Fatalf("probe %d sweep %d has %g samples, phase %g", k, sweep, n, phase)
+				}
+				var residual float32
+				for channel, light := range emission {
+					if dc := word(k, 4*channel); mgl32.Abs(dc-light*float32(math.Sqrt(4*math.Pi))) > .001 {
+						t.Fatalf("probe %d sweep %d channel %d DC=%g for emission %g", k, sweep, channel, dc, light)
+					}
+					for j := 1; j < 4; j++ {
+						x := word(k, 4*channel+j)
+						residual += x * x
+					}
+				}
+				if sweep == 1 {
+					initial[k] = residual
+				}
+				if sweep == 4 && (initial[k] < 1e-6 || residual >= initial[k]/4) {
+					t.Fatalf("probe %d directional error squared %g -> %g after four sweeps", k, initial[k], residual)
+				}
+			}
+		}
+		if left, fence, err := s.ComputeFiltered(dev, out, &p, src, count, false); err != nil || left != 0 || fence != 0 {
+			t.Fatalf("static room still dispatching: pending=%d fence=%d error=%v", left, fence, err)
+		}
+	}
+	run(vec{}, vec{1, 0, 0})
+	// Equal total brightness keeps the lighting threshold from masking
+	// a missed blocker change. No explicit reset or history clear here.
+	run(vec{.11, .23, -.36}, vec{0, 0, 1})
+}

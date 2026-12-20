@@ -22,6 +22,10 @@ type Sources struct {
 	// Textures supplies mip zero of the base color, emission and metallic maps.
 	// Use RGBA8 or BGRA8 (linear or sRGB). Replace the pointer on reload.
 	Textures map[gfx.TextureID]*gfx.TextureData
+	// Absorption is the RGB extinction coefficient per world unit inside
+	// each closed glass volume. Missing entries transmit without absorption.
+	// It applies only when Specular is enabled.
+	Absorption map[gfx.MaterialID]mgl32.Vec3
 }
 
 type triangle struct {
@@ -192,7 +196,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 			}
 			item.alpha, item.params, item.noShadow = d.Alpha, d.Params, d.NoCastShadows
 			var err error
-			item.maps, err = resolveTextures(src, d)
+			item.maps, err = resolveTextures(src, in.Material, d)
 			if err != nil {
 				return fmt.Errorf("dynamicgi: instance %d: %w", i, err)
 			}
@@ -263,8 +267,15 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	if lightsChanged {
 		w.sun, w.lamps = sun, lamps
 	}
-	s.grid.pending = len(s.grid.base)
+	s.restartProbes()
 	return nil
+}
+
+func (s *Scene) restartProbes() {
+	s.grid.pending = len(s.grid.base)
+	if s.gpu != nil && s.gpu.filtered {
+		s.grid.pending *= 4
+	}
 }
 
 func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {

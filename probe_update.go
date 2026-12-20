@@ -31,7 +31,11 @@ func (r *Renderer) UpdateSceneGI(p *gfx.FramePacket, scene *dynamicgi.Scene, src
 		p.Environment.Irradiance = prev
 		return 0, err
 	}
-	left, idx, err := scene.Compute(r.dev, r.gi.buf, p, src, budget, reset)
+	compute := scene.Compute
+	if scene == r.autoGI.scene {
+		compute = scene.ComputeFiltered
+	}
+	left, idx, err := compute(r.dev, r.gi.buf, p, src, budget, reset)
 	if err != nil {
 		p.Environment.Irradiance = prev
 		return left, err

@@ -123,7 +123,9 @@ func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
 	if r.msaa() || r.anyMSAA() {
 		r.requestSamples(m.lit)
 	}
-	return gfx.MaterialID(r.materials.Insert(m)), nil
+	id := gfx.MaterialID(r.materials.Insert(m))
+	r.autoGI.material(id, d)
+	return id, nil
 }
 
 func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
@@ -250,6 +252,8 @@ func (r *Renderer) DestroyMaterial(id gfx.MaterialID) error {
 	}
 	m.free(r)
 	r.materials.Remove(materialHandle(id))
+	delete(r.autoGI.src.Materials, id)
+	delete(r.autoGI.src.Absorption, id)
 	return nil
 }
 
@@ -382,6 +386,7 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 		}
 		r.textures[id] = t.Format
 		r.rememberAlpha(id, f, w, h, mips[first])
+		r.autoGI.texture(id, f, w, h, mips[first:])
 		return id, len(mips) - first, nil
 	}
 }
@@ -415,6 +420,7 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 		return fmt.Errorf("%w: texture %x", gfx.ErrInvalidHandle, uint64(id))
 	}
 	delete(r.textures, id)
+	delete(r.autoGI.src.Textures, id)
 	delete(r.rt.alpha, id)
 	r.Defer(id.Resource())
 	return nil

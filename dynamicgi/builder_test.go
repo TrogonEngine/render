@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/trogonengine/core/contracts/gfx"
@@ -82,8 +83,10 @@ func TestBuildRetryAndRefit(t *testing.T) {
 	run(1)
 	d.failSubmit = false
 	run(1)
-	if len(d.writes) != 3 || d.writes[2].id != b.keys || d.writes[1] != (probeWrite{c.input[2], uint64(middle * 12 * triangleStride), 12 * triangleStride}) {
-		t.Fatalf("expected settings, one moving cube and its indices: %v", d.writes)
+	cube := probeWrite{c.input[2], uint64(middle * 12 * triangleStride), 12 * triangleStride}
+	indices := probeWrite{b.keys, uint64(b.count) * 16, 8}
+	if len(d.writes) != 3 || d.writes[1] != cube || d.writes[2] != indices {
+		t.Fatalf("expected settings, one moving cube and its index range: %v", d.writes)
 	}
 	p.Instances[middle].Color[0] = .4
 	run(0)
@@ -192,6 +195,113 @@ func TestVulkanTreeRecords(t *testing.T) {
 				t.Fatal("lost triangle", id)
 			}
 		}
+	}
+}
+
+// Changing Z leaves the original Morton ordering in place. Verify every
+// ancestor, including paths shared by duplicate and nonadjacent leaf IDs.
+func TestVulkanSparseBranchBounds(t *testing.T) {
+	s := sceneForTest(t, 1)
+	dev, out := probeTreeTarget(t, s)
+	d := &readableTreeDevice{dev}
+	p, src := sheetScene()
+	p.Instances = make([]gfx.Instance, 533)
+	for i := range p.Instances {
+		p.Instances[i] = probeSheet(1, 0)
+		p.Instances[i].Transform[12] = float32(i % 7)
+	}
+	if _, _, err := s.Compute(d, out, &p, src, 3, true); err != nil {
+		t.Fatal(err)
+	}
+	c := s.gpu
+	data := make([]byte, c.sizes[1])
+	for move, changes := range []int{1, 2, 7, 12, 31, 32, 33, 63, 64} {
+		for j := range changes {
+			// Alternate sequential ranges and scattered changes.
+			id := j
+			if move%2 == 0 {
+				id = (j*53 + 532) % len(p.Instances)
+			}
+			p.Instances[id].Transform[14] = float32((move + 1) * (j + 1))
+		}
+		if _, _, err := s.Compute(d, out, &p, src, 3, true); err != nil {
+			t.Fatal(changes, err)
+		}
+		if c.builder.refits != move+1 {
+			t.Fatal("unexpected rebuild", changes)
+		}
+		if err := dev.ReadBuffer(c.input[1], 0, data); err != nil {
+			t.Fatal(changes, err)
+		}
+		word := func(node, field int) uint32 {
+			return binary.LittleEndian.Uint32(data[node*nodeStride+field*4:])
+		}
+		for i := len(data)/nodeStride - 1; i >= 0; i-- {
+			n := int(word(i, 7))
+			var lo, hi float32
+			if n == 0 {
+				left := i + 1
+				right := int(word(left, 3))
+				lo = min(math.Float32frombits(word(left, 2)), math.Float32frombits(word(right, 2)))
+				hi = max(math.Float32frombits(word(left, 6)), math.Float32frombits(word(right, 6)))
+			} else {
+				lo = math.MaxFloat32
+				for j := range n {
+					z := p.Instances[word(i, 8+j)].Transform[14]
+					lo, hi = min(lo, z), max(hi, z)
+				}
+			}
+			if math.Float32frombits(word(i, 2)) != lo || math.Float32frombits(word(i, 6)) != hi {
+				t.Fatalf("%d changes: stale Z bounds for node %d, want [%g,%g]", changes, i, lo, hi)
+			}
+		}
+	}
+}
+
+// Isolate branch refits and their queue fence from scene preparation,
+// periodic rebuilds and probe tracing measured by BenchmarkVulkanProbeTree.
+func BenchmarkVulkanSparseRefit(b *testing.B) {
+	for _, n := range []int{1, 12, maxSparseTris} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			p, src := sheetScene()
+			p.Instances = make([]gfx.Instance, 12288)
+			for i := range p.Instances {
+				p.Instances[i] = probeSheet(1, 0)
+				// Separate consecutive triangle IDs in Morton order.
+				p.Instances[i].Transform[12] = float32((i * 193) % len(p.Instances))
+			}
+			s, err := NewScene(gfx.IrradianceVolume{Res: [3]int{1, 1, 1}}, 8, 1)
+			if err != nil {
+				b.Fatal(err)
+			}
+			dev, out := probeTreeTarget(b, s)
+			_, idx, err := s.Compute(dev, out, &p, src, 1, false)
+			if err != nil || idx == 0 || s.gpu.builder == nil {
+				b.Fatal("device build failed", idx, err)
+			}
+			if err := dev.Wait(idx); err != nil {
+				b.Fatal(err)
+			}
+			c := s.gpu
+			c.builder.moved = true
+			for i := range n {
+				c.tris = append(c.tris, i)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				var cmd gfx.CommandList
+				if _, err := c.builder.encode(&cmd, c); err != nil {
+					b.Fatal(err)
+				}
+				idx, err := dev.Submit(&cmd)
+				if err != nil || idx == 0 {
+					b.Fatal(idx, err)
+				}
+				if err := dev.Wait(idx); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

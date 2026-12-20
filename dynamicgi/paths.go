@@ -207,6 +207,29 @@ func (w *world) direct(sum, pos, n, throughput mgl32.Vec3, i int) mgl32.Vec3 {
 type continuation struct {
 	tint, axis mgl32.Vec3
 	rough      float32
+	transmits  bool
+}
+
+// The ray stack stores material offsets so both the refractive index and
+// the RGB absorption coefficients follow the most recently entered volume.
+// Offset zero denotes air.
+func (t textureTable) ior(m uint32) float32 {
+	if m == 0 {
+		return 1
+	}
+	return math.Float32frombits(t[m+6])
+}
+
+func (t textureTable) attenuate(light mgl32.Vec3, m uint32, distance float32) mgl32.Vec3 {
+	if m != 0 {
+		for j := range light {
+			sigma := math.Float32frombits(t[m+7+uint32(j)])
+			if sigma != 0 {
+				light[j] *= float32(math.Exp(float64(-distance * sigma)))
+			}
+		}
+	}
+	return light
 }
 
 func fresnel(cosine, f0 float32) float32 {
@@ -216,8 +239,7 @@ func fresnel(cosine, f0 float32) float32 {
 
 // scatter returns the diffuse share for direct lighting and one secondary
 // direction. A zero axis selects the existing cosine-weighted diffuse path.
-// Glass interfaces separate air and the authored medium, with outward winding.
-func (h surfaceHit) scatter(d, n mgl32.Vec3, exiting bool, seed uint32) (float32, continuation) {
+func (h surfaceHit) scatter(d, n mgl32.Vec3, from, to float32, seed uint32) (float32, continuation) {
 	cosine := min(float32(1), -n.Dot(d))
 	mirror := d.Add(n.Mul(2 * cosine))
 	white := mgl32.Vec3{1, 1, 1}
@@ -228,31 +250,28 @@ func (h surfaceHit) scatter(d, n mgl32.Vec3, exiting bool, seed uint32) (float32
 	f := fresnel(cosine, .04)
 	coat := h.coat * f
 	if h.ior != 0 {
-		eta := 1 / h.ior
-		if exiting {
-			eta = h.ior
-		}
+		eta := from / to
 		k := 1 - eta*eta*(1-cosine*cosine)
-		r := (h.ior - 1) / (h.ior + 1)
+		r := (to - from) / (to + from)
 		glass := fresnel(cosine, r*r)
-		if h.ior == 1 {
+		if from == to {
 			glass = 0
 		}
 		if k < 0 || draw < coat+(1-coat)*glass {
-			return 0, continuation{white, mirror, h.rough}
+			return 0, continuation{tint: white, axis: mirror, rough: h.rough}
 		}
 		refracted := d.Mul(eta).Add(n.Mul(eta*cosine - float32(math.Sqrt(float64(k)))))
-		return 0, continuation{h.albedo, refracted, h.rough}
+		return 0, continuation{tint: h.albedo, axis: refracted, rough: h.rough, transmits: true}
 	}
 	diffuse := (1 - coat) * (1 - h.metal) * (1 - f)
 	if draw < coat {
-		return diffuse, continuation{white, mirror, 0}
+		return diffuse, continuation{tint: white, axis: mirror}
 	}
 	if draw < coat+(1-coat)*h.metal {
-		return diffuse, continuation{h.albedo, mirror, h.rough}
+		return diffuse, continuation{tint: h.albedo, axis: mirror, rough: h.rough}
 	}
 	if draw < 1-diffuse {
-		return diffuse, continuation{white, mirror, h.rough}
+		return diffuse, continuation{tint: white, axis: mirror, rough: h.rough}
 	}
 	return diffuse, continuation{tint: h.albedo}
 }
@@ -265,7 +284,12 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 	var sum mgl32.Vec3
 	throughput := mgl32.Vec3{1, 1, 1}
 	skip := -1
+	// One implicit air layer and at most one transition per hit.
+	var media [9]uint32
+	level := 0
 	for depth := range s.bounces {
+		current := media[level]
+		nextLevel := level
 		near, remaining := float32(1e-5), float32(1)
 		choice := float32((ray*2654435769+1013904223)>>8) * (1.0 / 16777216)
 		var next, pos, n mgl32.Vec3
@@ -283,20 +307,40 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 			if exiting {
 				normal = normal.Mul(-1)
 			}
+			medium, target := current, h.ior
+			if h.ior != 0 && exiting {
+				// A probe can start inside a volume and encounter its back face first.
+				if level == 0 {
+					medium = t.material &^ noShadow
+				}
+				target = w.textures.ior(media[max(0, level-1)])
+			}
 			diffuse, bounce := float32(1), continuation{tint: h.albedo}
 			if h.rough >= 0 {
-				diffuse, bounce = h.scatter(d, normal, exiting, ray)
+				diffuse, bounce = h.scatter(d, normal, w.textures.ior(medium), target, ray)
 			}
-			reflected := product(throughput, h.albedo).Mul(diffuse)
+			incident := w.textures.attenuate(throughput, medium, h.distance)
+			reflected := product(incident, h.albedo).Mul(diffuse)
 			weight := remaining * h.alpha
-			sum = sum.Add(product(throughput, h.emission).Mul(weight))
+			sum = sum.Add(product(incident, h.emission).Mul(weight))
 			if reflected != (mgl32.Vec3{}) {
 				sum = w.direct(sum, at, normal, reflected.Mul(weight), h.index)
 			}
 			remaining *= 1 - h.alpha
 			if i < 0 && choice >= remaining {
 				selected = bounce
-				next, pos, n, i = product(throughput, bounce.tint), at, normal, h.index
+				next, pos, n, i = product(incident, bounce.tint), at, normal, h.index
+				// Only the selected continuation can change media. Reflection
+				// retains its incident volume, including an inferred interior.
+				if h.ior != 0 {
+					switch {
+					case exiting && bounce.transmits:
+						nextLevel = max(0, level-1)
+					case !exiting && bounce.transmits, exiting && level == 0 && !bounce.transmits:
+						nextLevel++
+						media[nextLevel] = t.material &^ noShadow
+					}
+				}
 			}
 			if remaining == 0 {
 				break
@@ -306,7 +350,7 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 		if i < 0 || next == (mgl32.Vec3{}) || depth+1 == s.bounces {
 			break
 		}
-		throughput = next
+		throughput, level = next, nextLevel
 		ray = ray*1664525 + 1013904223
 		// Roughness broadens the ideal ray toward a cosine sample on
 		// the same side of the interface. Smooth mirrors remain exact.

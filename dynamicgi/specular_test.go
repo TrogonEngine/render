@@ -64,7 +64,7 @@ func TestSpecularMaterialParameters(t *testing.T) {
 	if math.Abs(float64(h.rough-.1)) > 1e-6 || math.Abs(float64(h.metal-.32)) > 1e-6 || h.coat != .4 {
 		t.Fatalf("material factors %+v", h)
 	}
-	share, _ := h.scatter(vec{0, 0, -1}, vec{0, 0, 1}, false, 0)
+	share, _ := h.scatter(vec{0, 0, -1}, vec{0, 0, 1}, 1, 1, 0)
 	if math.Abs(float64(share-(1-.4*.04)*(1-.32)*.96)) > 1e-6 {
 		t.Fatal("diffuse energy share", share)
 	}

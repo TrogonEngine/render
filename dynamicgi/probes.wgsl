@@ -179,8 +179,20 @@ fn direct(accumulated: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, throughput: vec3
 }
 
 struct Continuation {
-    diffuse: f32, tint: vec3<f32>, axis: vec3<f32>, rough: f32,
+    diffuse: f32, tint: vec3<f32>, axis: vec3<f32>, rough: f32, transmits: bool,
 };
+
+fn mediumIOR(m: u32) -> f32 {
+    if (m == 0u) { return 1.0; }
+    return bitcast<f32>(maps[m+6u]);
+}
+
+fn attenuate(light: vec3<f32>, m: u32, distance: f32) -> vec3<f32> {
+    if (m == 0u) { return light; }
+    let sigma = bitcast<vec3<f32>>(vec3<u32>(maps[m+7u],maps[m+8u],maps[m+9u]));
+    if (all(sigma == vec3<f32>(0.0))) { return light; }
+    return light*exp(-distance*sigma);
+}
 
 fn fresnel(cosine: f32, f0: f32) -> f32 {
     let x = 1.0-cosine;
@@ -188,7 +200,7 @@ fn fresnel(cosine: f32, f0: f32) -> f32 {
 }
 
 // Match surfaceHit.scatter, including the lobe draw and interface winding.
-fn scatter(h: Hit, d: vec3<f32>, n: vec3<f32>, exiting: bool, seed: u32) -> Continuation {
+fn scatter(h: Hit, d: vec3<f32>, n: vec3<f32>, incidentIOR: f32, transmittedIOR: f32, seed: u32) -> Continuation {
     let cosine = min(1.0,-dot(n,d));
     let mirror = d+n*(2.0*cosine);
     let white = vec3<f32>(1.0);
@@ -198,21 +210,21 @@ fn scatter(h: Hit, d: vec3<f32>, n: vec3<f32>, exiting: bool, seed: u32) -> Cont
     let f = fresnel(cosine,0.04);
     let coat = h.coat*f;
     if (h.ior != 0.0) {
-        let eta = select(1.0/h.ior,h.ior,exiting);
+        let eta = incidentIOR/transmittedIOR;
         let k = 1.0-eta*eta*(1.0-cosine*cosine);
-        let r = (h.ior-1.0)/(h.ior+1.0);
-        let glass = select(fresnel(cosine,r*r),0.0,h.ior==1.0);
+        let r = (transmittedIOR-incidentIOR)/(transmittedIOR+incidentIOR);
+        let glass = select(fresnel(cosine,r*r),0.0,incidentIOR==transmittedIOR);
         if (k<0.0 || draw<coat+(1.0-coat)*glass) {
-            return Continuation(0.0,white,mirror,h.rough);
+            return Continuation(0.0,white,mirror,h.rough,false);
         }
         let refracted = d*eta+n*(eta*cosine-sqrt(k));
-        return Continuation(0.0,h.albedo,refracted,h.rough);
+        return Continuation(0.0,h.albedo,refracted,h.rough,true);
     }
     let diffuse = (1.0-coat)*(1.0-h.metal)*(1.0-f);
-    if (draw < coat) { return Continuation(diffuse,white,mirror,0.0); }
-    if (draw < coat+(1.0-coat)*h.metal) { return Continuation(diffuse,h.albedo,mirror,h.rough); }
-    if (draw < 1.0-diffuse) { return Continuation(diffuse,white,mirror,h.rough); }
-    return Continuation(diffuse,h.albedo,vec3<f32>(0.0),0.0);
+    if (draw < coat) { return Continuation(diffuse,white,mirror,0.0,false); }
+    if (draw < coat+(1.0-coat)*h.metal) { return Continuation(diffuse,h.albedo,mirror,h.rough,false); }
+    if (draw < 1.0-diffuse) { return Continuation(diffuse,white,mirror,h.rough,false); }
+    return Continuation(diffuse,h.albedo,vec3<f32>(0.0),0.0,false);
 }
 
 fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
@@ -222,7 +234,12 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
     var seed = index;
     var sum = vec3<f32>(0.0);
     var throughput = vec3<f32>(1.0);
+    // Entry zero is air. Each hit can enter at most one more medium.
+    var media: array<u32,9>;
+    var level = 0u;
     for (var depth = 0u; depth < cfg.bounces; depth++) {
+        let current = media[level];
+        var nextLevel = level;
         var near = 1e-5;
         var remaining = 1.0;
         let choice = f32((seed*2654435769u+1013904223u)>>8u)*(1.0/16777216.0);
@@ -239,17 +256,32 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
             var normal = normalize(cross(t.e1,t.e2));
             let exiting = dot(normal,d)>0.0;
             if (exiting) { normal = -normal; }
-            var sampled = Continuation(1.0,h.albedo,vec3<f32>(0.0),0.0);
-            if (h.rough>=0.0) { sampled = scatter(h,d,normal,exiting,seed); }
-            let reflected = throughput*h.albedo*sampled.diffuse;
+            var sampled = Continuation(1.0,h.albedo,vec3<f32>(0.0),0.0,false);
+            var medium = current;
+            var destination = h.ior;
+            if (h.ior!=0.0 && exiting) {
+                if (level==0u) { medium=t.material & ~NO_SHADOW; }
+                destination = mediumIOR(media[max(1u,level)-1u]);
+            }
+            if (h.rough>=0.0) { sampled = scatter(h,d,normal,mediumIOR(medium),destination,seed); }
+            let incident = attenuate(throughput,medium,h.distance);
+            let reflected = incident*h.albedo*sampled.diffuse;
             let weight = remaining*h.alpha;
-            sum += throughput*h.emission*weight;
+            sum += incident*h.emission*weight;
             if (any(reflected!=vec3<f32>(0.0))) {sum = direct(sum,at,normal,reflected*weight,h.index);}
             remaining *= 1.0-h.alpha;
             if (selected==MISS && choice>=remaining) {
                 selected = h.index;
                 continuation = sampled;
-                next = throughput*sampled.tint;
+                next = incident*sampled.tint;
+                if (h.ior!=0.0) {
+                    if (exiting && sampled.transmits) {
+                        nextLevel = max(1u,level)-1u;
+                    } else if ((!exiting && sampled.transmits) || (exiting && level==0u && !sampled.transmits)) {
+                        nextLevel++;
+                        media[nextLevel] = t.material & ~NO_SHADOW;
+                    }
+                }
                 pos = at;
                 n = normal;
             }
@@ -258,6 +290,7 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
         }
         if (selected==MISS || all(next==vec3<f32>(0.0)) || depth+1u == cfg.bounces) { break; }
         throughput = next;
+        level = nextLevel;
         seed = seed*1664525u+1013904223u;
         if (dot(continuation.axis,n)<0.0) { n = -n; }
         var bounce = n + dirs[(seed>>8u)%cfg.rays].xyz;
@@ -273,6 +306,25 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
     return sum;
 }
 
+// Six lanes measure axial support for interpolation across thin walls.
+// Ignore cutouts and transmissive layers just as for lighting paths.
+fn support(o: vec3<f32>, lane: u32) -> f32 {
+    var axis = vec3<f32>(0.0);
+    axis[lane%3u] = select(1.0,-1.0,lane>=3u);
+    var near = 1e-5;
+    for (var layer=0u; layer<MAX_LAYERS; layer++) {
+        let h = closest(o,axis,near,FAR,MISS,true);
+        if (h.index==MISS) { break; }
+        // Shadow hits sample coverage only. Read the interface IOR
+        // directly from the packed specular material.
+        let m = triangles[h.index].material & ~NO_SHADOW;
+        if (h.alpha>=0.95 && (m==0u || maps[m+6u]==0u)) { return h.distance; }
+        near = h.distance;
+    }
+    return FAR;
+}
+
+var<workgroup> reach: array<f32,6>;
 var<workgroup> partial: array<SH,64>;
 fn project(c: vec4<f32>) -> vec4<f32> {
     let amplitude = sqrt(3.0*dot(c.yzw,c.yzw));
@@ -283,7 +335,9 @@ fn project(c: vec4<f32>) -> vec4<f32> {
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let slot = group.x+256u*group.y;
     let r = cfg.res;
-    let k = (cfg.start+slot)%(r.x*r.y*r.z);
+    let count = r.x*r.y*r.z;
+    let filtered = arrayLength(&probes)>count;
+    let k = (cfg.start+slot)%count;
     let ijk = vec3<u32>(k%r.x,(k/r.x)%r.y,k/(r.x*r.y));
     let fraction = select(vec3<f32>(ijk)/vec3<f32>(max(r-vec3<u32>(1u),vec3<u32>(1u))),
                           vec3<f32>(0.5),r==vec3<u32>(1u));
@@ -291,10 +345,27 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     var a = vec4<f32>(0.0);
     var b = vec4<f32>(0.0);
     var c = vec4<f32>(0.0);
+    var prev: SH;
+    var phase = 0u;
+    if (filtered && slot<cfg.budget) {
+        prev = probes[k+count];
+        phase = u32(prev.green.w);
+        if (lane<6u) { reach[lane] = support(at,lane); }
+    }
+    // Finish all reads of previous history before lane zero publishes.
+    storageBarrier();
     if (slot < cfg.budget) {
         for (var j = lane; j < cfg.rays; j+=64u) {
-            let d = dirs[j].xyz;
-            let light = path(at,d,j);
+            var d = dirs[j].xyz;
+            var seed = j;
+            if (filtered) {
+                let angle = 2.39996323*f32(phase+(k%257u)*4u);
+                let u = cos(angle);
+                let v = sin(angle);
+                d = vec3<f32>(d.x*u-d.z*v,d.y,d.x*v+d.z*u);
+                seed += 1664525u*(k+phase*count);
+            }
+            let light = path(at,d,seed);
             let basis = vec4<f32>(0.2820947918,d.yzx*0.3257350079);
             a += basis*light.r;
             b += basis*light.g;
@@ -312,8 +383,28 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         workgroupBarrier();
     }
     if (lane==0u && slot<cfg.budget) {
-        probes[k] = SH(base[k].red+project(partial[0].red),
+        var result = SH(base[k].red+project(partial[0].red),
                        base[k].green+project(partial[0].green),
                        base[k].blue+project(partial[0].blue));
+        if (filtered) {
+            let pos = vec3<f32>(reach[0],reach[1],reach[2]);
+            let neg = vec3<f32>(reach[3],reach[4],reach[5]);
+            var samples = 1.0;
+            if (prev.red.w>0.0 && all(abs(pos-prev.red.xyz)<vec3<f32>(0.01)) &&
+                all(abs(neg-prev.green.xyz)<vec3<f32>(0.01))) {
+                let old = probes[k];
+                let a0 = vec3<f32>(old.red.x,old.green.x,old.blue.x);
+                let a1 = vec3<f32>(result.red.x,result.green.x,result.blue.x);
+                // Discard stale lighting after abrupt light changes.
+                if (all(min(a0,a1)>=0.2*max(a0,a1))) {
+                    samples = min(prev.red.w+1.0,4.0);
+                    result.red = mix(old.red,result.red,1.0/samples);
+                    result.green = mix(old.green,result.green,1.0/samples);
+                    result.blue = mix(old.blue,result.blue,1.0/samples);
+                }
+            }
+            probes[k+count] = SH(vec4<f32>(pos,samples),vec4<f32>(neg,f32((phase+1u)%4u)),vec4<f32>(0.0));
+        }
+        probes[k] = result;
     }
 }

@@ -32,8 +32,14 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 	if rays != "off" && rays != "compute" && rays != "hardware" {
 		return fmt.Errorf("invalid -rays value %q", rays)
 	}
-	if gi != "auto" && gi != "proxy" && gi != "cpu" && gi != "gpu" {
+	if gi != "auto" && gi != "proxy" && gi != "cpu" && gi != "gpu" && gi != "automatic" {
 		return fmt.Errorf("invalid -gi value %q", gi)
+	}
+	if gi == "automatic" && (!direct || report != nil) {
+		return fmt.Errorf("-gi automatic renders combined lighting only, use -gi gpu for -report or -direct=false")
+	}
+	if gi == "automatic" && (bounces < 1 || bounces > 8) {
+		return fmt.Errorf("-gi automatic requires 1 to 8 bounces")
 	}
 	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))})
 	if err != nil {
@@ -50,7 +56,15 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 		report.GI = gi
 		report.Bounces = bounces
 	}
-	r, err := render.New(dev, render.Config{HardwareRayQueries: rays == "hardware", AntiAliasing: render.AAFXAA, ShadowSize: 1024, ProbeSize: 16})
+	cfg := render.Config{HardwareRayQueries: rays == "hardware", AntiAliasing: render.AAFXAA, ShadowSize: 1024, ProbeSize: 16}
+	if gi == "automatic" {
+		if dev.Caps().Backend != gfx.BackendVulkan {
+			return fmt.Errorf("-gi automatic requires Vulkan")
+		}
+		// Spread this room's high-density grid over multiple frames per still.
+		cfg.DynamicGI = render.GIConfig{Enabled: true, Quality: "high", Rays: 128, Bounces: bounces, ProbeBudget: 320}
+	}
+	r, err := render.New(dev, cfg)
 	if err != nil {
 		return err
 	}
@@ -69,9 +83,14 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 	}
 	var grid *dynamicgi.Grid
 	var scene *dynamicgi.Scene
-	if gi == "proxy" {
+	switch gi {
+	case "proxy":
 		grid, err = dynamicgi.New(volume, 768)
-	} else {
+	case "automatic":
+		// Supply room bounds and a valid, unlit fallback. Render owns the
+		// probe grid and the scene built from the meshes uploaded above.
+		volume.SH = make([][4][3]float32, volume.Res[0]*volume.Res[1]*volume.Res[2])
+	default:
 		scene, err = dynamicgi.NewScene(volume, 128, bounces)
 		if err == nil {
 			defer func() { err = errors.Join(err, scene.Close()) }()
@@ -168,6 +187,8 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 		p.Lights = lights
 		budget := volume.Res[0] * volume.Res[1] * volume.Res[2]
 		switch gi {
+		case "automatic":
+			p.Environment.Irradiance = &volume
 		case "gpu":
 			_, err = r.UpdateSceneGI(&p, scene, src, budget)
 		case "cpu":
@@ -209,7 +230,15 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 				if err != nil {
 					return err
 				}
-				if !r.Settled(0).Incomplete {
+				pending := 0
+				if gi == "automatic" {
+					var active bool
+					pending, active = r.GIProgress()
+					if !active {
+						return fmt.Errorf("automatic GI inactive on %s", shot.name)
+					}
+				}
+				if pending == 0 && !r.Settled(0).Incomplete {
 					break
 				}
 				if time.Now().After(deadline) {
@@ -246,7 +275,7 @@ func main() {
 	direct := flag.Bool("direct", true, "include direct lighting and cast shadows, use -direct=false to isolate bounce")
 	interactive := flag.Bool("report", false, "render a nine-position sweep with an offline HTML lighting and pass profile viewer")
 	rays := flag.String("rays", "off", "ray traversal: off, compute or hardware")
-	gi := flag.String("gi", "auto", "diffuse lighting: auto (GPU on Vulkan, CPU elsewhere), cpu, gpu, proxy")
+	gi := flag.String("gi", "auto", "diffuse lighting: auto (GPU on Vulkan, CPU elsewhere), cpu, gpu, proxy, automatic (renderer-managed, combined Vulkan stills only)")
 	bounces := flag.Int("bounces", 3, "diffuse surface hits for mesh GI (1 to 8)")
 	flag.Parse()
 	var report *lightingReport

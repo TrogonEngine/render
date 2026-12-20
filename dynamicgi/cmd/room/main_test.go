@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +74,42 @@ func TestVulkanMeshLighting(t *testing.T) {
 	matched, glass := pixels["matched"], pixels["glass"]
 	if matched.B == 0 || glass.B == 0 || matched == glass {
 		t.Fatalf("expected distinct glass transmission, matched %v glass %v", matched, glass)
+	}
+}
+
+func TestAutomaticRoomOptions(t *testing.T) {
+	for _, opt := range []struct {
+		direct  bool
+		report  *lightingReport
+		bounces int
+		message string
+	}{
+		{false, nil, 3, "combined lighting only"},
+		{true, &lightingReport{}, 3, "combined lighting only"},
+		{true, nil, 0, "1 to 8 bounces"},
+		{true, nil, 9, "1 to 8 bounces"},
+	} {
+		err := capture(96, opt.direct, "off", "automatic", opt.bounces, opt.report, nil)
+		if err == nil || !strings.Contains(err.Error(), opt.message) {
+			t.Fatalf("options %+v: %v", opt, err)
+		}
+	}
+}
+
+func TestVulkanAutomaticRoom(t *testing.T) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	pixels := make(map[string]color.NRGBA)
+	err := capture(96, true, "off", "automatic", 3, nil, func(name string, img *image.NRGBA) error {
+		pixels[name] = img.NRGBAAt(48, 36)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, right, blocked := pixels["left"], pixels["right"], pixels["blocked"]
+	if len(pixels) != 3 || left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
+		t.Fatalf("automatic lighting: left %v right %v blocked %v", left, right, blocked)
 	}
 }

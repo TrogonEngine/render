@@ -30,6 +30,8 @@ type compute struct {
 	input                [6]gfx.BufferID
 	sizes                [6]uint64
 	out                  gfx.BufferID
+	outSize              uint64
+	filtered             bool
 	submitted            gfx.SubmissionIndex
 	dirty                bool  // Entire tree, including all triangles.
 	nodes, tris          []int // Refit indices pending a successful submit.
@@ -114,11 +116,17 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 	// An empty scene and a single triangle share minimum buffer sizes,
 	// but only the latter needs build passes and sort storage.
 	replan := c.builder != nil && (c.builder.count != len(s.world.tris) || sizes[1] != c.sizes[1] || sizes[2] != c.sizes[2])
-	if sizes == c.sizes && out == c.out && c.group != 0 && !replan {
+	outSize := sizes[4]
+	if c.filtered {
+		outSize *= 2
+	}
+	if sizes == c.sizes && outSize == c.outSize && out == c.out && c.group != 0 && !replan {
 		return nil
 	}
 	lim := c.dev.Caps().Limits
-	for _, size := range sizes {
+	bindingSizes := sizes
+	bindingSizes[4] = outSize // Output is at least as large as the baseline.
+	for _, size := range bindingSizes {
 		if size > min(lim.MaxStorageBufferBindingSize, lim.MaxBufferSize) {
 			return fmt.Errorf("%w: dynamicgi storage needs %d bytes", gfx.ErrUnsupported, size)
 		}
@@ -170,12 +178,12 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 			return err
 		}
 	}
-	entries[6] = gfx.BindGroupEntry{Binding: 6, Buffer: out, Size: sizes[4]}
+	entries[6] = gfx.BindGroupEntry{Binding: 6, Buffer: out, Size: outSize}
 	group, err := c.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "dynamicgi.scene", Layout: c.layout, Entries: entries[:]})
 	if err != nil {
 		return err
 	}
-	c.group, c.out = group, out
+	c.group, c.out, c.outSize = group, out, outSize
 	return nil
 }
 
@@ -325,12 +333,21 @@ func (c *compute) upload(s *Scene, budget int) error {
 // thread before drawing, setting reset after overwriting the target. The
 // returned fence is zero on unchanged frames. Keep out alive until it passes.
 func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, src Sources, budget int, reset bool) (int, gfx.SubmissionIndex, error) {
+	return s.computeProbes(dev, out, p, src, budget, reset, false)
+}
+
+// ComputeFiltered rotates samples over four sweeps, averages stable lighting
+// and records six blocker distances. The buffer contains 48 bytes of SH per
+// probe followed by 48 bytes of history per probe. Zero the history when
+// initializing or resetting out. The remaining work counts all sweeps.
+func (s *Scene) ComputeFiltered(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, src Sources, budget int, reset bool) (int, gfx.SubmissionIndex, error) {
+	return s.computeProbes(dev, out, p, src, budget, reset, true)
+}
+
+func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, src Sources, budget int, reset, filtered bool) (int, gfx.SubmissionIndex, error) {
 	g := s.grid
 	if dev == nil || out == 0 || p == nil || budget < 1 {
 		return g.pending, 0, fmt.Errorf("dynamicgi: expected device, output buffer, packet and positive probe budget")
-	}
-	if reset {
-		g.pending = len(g.base)
 	}
 	if s.gpu == nil {
 		c, err := newCompute(dev)
@@ -344,12 +361,13 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 	} else if s.gpu.dev != dev {
 		return g.pending, 0, fmt.Errorf("dynamicgi: close scene before changing device")
 	}
+	c := s.gpu
+	if reset || c.out != out || c.filtered != filtered {
+		c.filtered = filtered
+		s.restartProbes()
+	}
 	if err := s.prepare(p, src, budget); err != nil {
 		return g.pending, 0, err
-	}
-	c := s.gpu
-	if c.out != out {
-		g.pending = len(g.base)
 	}
 	if g.pending == 0 {
 		return 0, 0, nil
@@ -357,7 +375,7 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 	if err := c.configure(s, out); err != nil {
 		return g.pending, 0, err
 	}
-	n := min(g.pending, budget)
+	n := min(g.pending, budget, len(g.base))
 	if err := c.upload(s, n); err != nil {
 		return g.pending, 0, err
 	}

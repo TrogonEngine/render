@@ -15,10 +15,11 @@ import (
 type textureSet struct {
 	base, emission, metal          *gfx.TextureData
 	metallic, roughness, coat, ior float32
+	absorption                     mgl32.Vec3
 	specular                       bool
 }
 
-func resolveTextures(src Sources, d *gfx.MaterialDesc) (textureSet, error) {
+func resolveTextures(src Sources, material gfx.MaterialID, d *gfx.MaterialDesc) (textureSet, error) {
 	var set textureSet
 	ids := [...]gfx.TextureID{d.Textures.BaseColor, d.Textures.Emissive, d.Textures.MetallicRoughness}
 	for i, dst := range [...]**gfx.TextureData{&set.base, &set.emission, &set.metal} {
@@ -34,6 +35,10 @@ func resolveTextures(src Sources, d *gfx.MaterialDesc) (textureSet, error) {
 		if !(p.Roughness >= 0 && p.Roughness <= 1 && p.Clearcoat >= 0 && p.Clearcoat <= 1) ||
 			p.GlassIOR != 0 && (d.Alpha != gfx.AlphaBlend || !(p.GlassIOR >= 1 && p.GlassIOR <= 3)) {
 			return set, fmt.Errorf("invalid roughness, clearcoat or glass IOR")
+		}
+		set.absorption = src.Absorption[material]
+		if !nonnegative(set.absorption) || (p.GlassIOR == 0 && set.absorption != (mgl32.Vec3{})) {
+			return set, fmt.Errorf("expected nonnegative, finite absorption on a glass material")
 		}
 		set.specular = true
 		set.roughness, set.coat, set.ior = p.Roughness, p.Clearcoat, p.GlassIOR
@@ -148,7 +153,7 @@ func packTextures(parts []part) (textureTable, error) {
 					images[image] = off
 				}
 			}
-			if len(table) > maxTableWords-7 {
+			if len(table) > maxTableWords-10 {
 				return nil, fmt.Errorf("texture table too large")
 			}
 			sets[p.maps] = uint32(len(table))
@@ -158,6 +163,9 @@ func packTextures(parts []part) (textureTable, error) {
 			}
 			table = append(table, images[p.maps.base], images[p.maps.emission], images[p.maps.metal],
 				math.Float32bits(p.maps.metallic), math.Float32bits(rough), math.Float32bits(p.maps.coat), math.Float32bits(p.maps.ior))
+			for _, coefficient := range p.maps.absorption {
+				table = append(table, math.Float32bits(coefficient))
+			}
 		}
 		p.material = sets[p.maps]
 		if p.maps.base == nil && p.maps.emission == nil && p.maps.metal == nil {

@@ -63,6 +63,9 @@ const (
 
 // Config configures a Renderer.
 type Config struct {
+	DynamicGI GIConfig
+	// RetainGISources keeps mesh, texture and material inputs for live GI switching.
+	RetainGISources    bool
 	Upscaler           Upscaler
 	TemporalAtmosphere bool
 	// AntiAliasing overrides the preset. The zero value preserves the
@@ -193,6 +196,7 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
+	autoGI                    automaticGI
 	virtualTexturesRegistered bool
 	profile                   func(PassSample)
 	captureProfile            *frameProfile
@@ -285,6 +289,11 @@ var _ gfx.Renderer = (*Renderer)(nil)
 // New creates a renderer on dev. The renderer does not own dev: Close
 // frees what the renderer created, and the device plugin closes the device.
 func New(dev gfx.Device, cfg Config) (*Renderer, error) {
+	giConfig, err := cfg.DynamicGI.normalized()
+	if err != nil {
+		return nil, err
+	}
+	cfg.DynamicGI = giConfig
 	if cfg.DeferredBytes == 0 {
 		cfg.DeferredBytes = DefaultDeferredBytes
 	}
@@ -335,6 +344,9 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	r := &Renderer{aa: aa, autoScale: autoScale, dev: dev, limits: caps.Limits, cfg: cfg, log: cfg.Logger, textures: make(map[gfx.TextureID]gfx.TextureFormat)}
 	if err := r.checkSharedLimits(); err != nil {
 		return nil, err
+	}
+	if cfg.DynamicGI.Enabled || cfg.RetainGISources {
+		r.autoGI.init()
 	}
 	r.cfg.RigidShaders = slices.Clone(cfg.RigidShaders)
 	r.builtins = !cfg.NoBuiltinPasses && !cfg.NoOpaquePass
@@ -633,6 +645,7 @@ func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 		}
 	}
 	id := gfx.MeshID(r.meshes.Insert(msh))
+	r.autoGI.mesh(id, m)
 	if staticGeometry && r.builtins {
 		if !r.cfg.DisableRayTracing {
 			r.rt.addMesh(id, m, u.deltas, r.log)
@@ -677,6 +690,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	}
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
 	r.meshes.Remove(meshHandle(id))
+	delete(r.autoGI.src.Meshes, id)
 	r.rt.native.removeMesh(r, id)
 	r.rt.removeMesh(id)
 	r.motion.removeMesh(r, id)
@@ -805,6 +819,21 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		return err
 	}
 	r.applyReloads()
+	r.autoGI.active = false
+	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend == gfx.BackendVulkan {
+		original := p.Environment.Irradiance
+		defer func() { p.Environment.Irradiance = original }()
+		if e := r.updateAutomaticGI(p); e != nil {
+			p.Environment.Irradiance = original
+			if !errors.Is(e, gfx.ErrUnsupported) {
+				return fmt.Errorf("render: dynamic GI: %w", e)
+			}
+			if !r.autoGI.warned {
+				r.log.Warn("render: dynamic GI unavailable, using packet lighting", "err", e)
+				r.autoGI.warned = true
+			}
+		}
+	}
 
 	r.inFrame = true
 	r.cache.inFrame.Store(true)
@@ -1584,7 +1613,8 @@ func (r *Renderer) Close() error {
 	if r.last != 0 {
 		errs = append(errs, r.dev.Wait(r.last))
 	}
-	errs = append(errs, r.cache.close(), r.rt.bvh.close())
+	errs = append(errs, r.autoGI.stop(), r.cache.close(), r.rt.bvh.close())
+	r.autoGI = automaticGI{}
 	var handles []core.Handle[mesh]
 	for h, m := range r.meshes.All() {
 		r.Defer(m.vbuf.Resource())

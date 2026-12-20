@@ -48,7 +48,48 @@ comparison with the CPU and checks the rendered wall colors and partition.
 The [ray tracing guide](../docs/animated-rays.md) covers application setup
 and fallback behavior.
 
-## Mesh lighting in a game
+## Automatic lighting in the renderer
+
+Enable lighting before loading meshes and materials. Include off-camera
+blockers in each frame packet. The renderer uses the meshes, textures,
+lights and animation poses already supplied by the engine.
+
+```go
+cfg.DynamicGI = render.GIConfig{
+    Enabled: true, Quality: "medium", Rays: 64, Bounces: 3, ProbeBudget: 32,
+}
+r, err := render.New(dev, cfg)
+```
+
+Use the normal `r.Render(packet)` loop. `r.GIProgress()` reports remaining
+probe visits and whether automatic updates ran on the last frame. On Vulkan
+with built-in passes, each changed scene schedules four sweeps with rotated
+samples. Stable history is averaged. A large color or blocker change
+discards old samples. Six axial blocker distances reduce interpolation
+through walls. Diagonal and very thin occluders can still leak light.
+A converged scene stops submitting probe work until an input changes.
+
+Room bounds come from `Environment.Irradiance`. Baked light fills unvisited
+cells, then computed light replaces it. Otherwise the grid covers a snapped
+24 × 12 × 24 neighborhood around the first view. Low, medium and high grid
+quality use 6, 10 and 16 cells on the longest axis respectively. The low
+renderer preset and unsupported backends keep packet lighting. Rendering
+restores the caller's irradiance pointer.
+
+Set `cfg.RetainGISources` to allow enabling GI after asset upload with
+`r.SetDynamicGI`. Retaining inputs uses extra CPU memory for mesh data and
+one sampled texture mip per supported texture. Enable `Specular` for
+reflections and refraction. Use `r.SetGIAbsorption` to set the RGB
+attenuation coefficients of a [glass material](glass.md).
+
+```sh
+GOD3_GFX_BACKEND=vulkan go run ./dynamicgi/cmd/room -gi automatic -out /tmp/automatic
+```
+
+Automatic mode captures combined lighting. Use `-gi gpu` for reports or
+isolated direct and indirect lighting.
+
+## Manual mesh lighting in a game
 
 Keep the immutable data used for uploads, keyed by renderer handles. For
 example, given a baked `*assets.Mesh`, a baked `*assets.Material` and your
@@ -196,11 +237,11 @@ deterministic. Increase rays per probe when narrow highlights look noisy.
 
 For a refractive interface use `gfx.AlphaBlend`, a `GlassIOR` in [1, 3]
 and outward winding. Alpha sets the covered fraction. Covered rays either
-reflect or refract according to the air/material interface. Transmission
+reflect or refract according to the incident and destination media. Transmission
 takes the base color tint. An exiting ray beyond the critical angle reflects
 internally. Each interface consumes one hit, so a closed pane and a receiver
 need at least three hits. Shadow rays still use alpha and `NoCastShadows`.
-The model omits nested media, thickness-dependent absorption and wind.
+See [nested glass and absorption](glass.md) for closed volumes. Wind deformation is excluded.
 
 ## Single-bounce proxies
 

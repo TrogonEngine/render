@@ -43,6 +43,7 @@ type treeBuilder struct {
 	count       int
 	moved       bool
 	refits      int
+	commands    []gfx.Command
 }
 
 func (b *treeBuilder) init(dev gfx.Device) error {
@@ -81,7 +82,7 @@ func (b *treeBuilder) freeBuffers(dev gfx.Device) error {
 			err = errors.Join(err, dev.Release(buf.Resource()))
 		}
 	}
-	b.count, b.steps, b.keys, b.passes = 0, 0, 0, nil
+	b.count, b.steps, b.keys, b.passes, b.commands = 0, 0, 0, nil, nil
 	return err
 }
 
@@ -166,6 +167,9 @@ func (b *treeBuilder) configure(dev gfx.Device, n int, nodes, tris gfx.BufferID)
 		}
 	}()
 	b.passes = passes
+	// Reserve the five commands for each build pass plus probe update.
+	// Command lists may reuse their backing storage after Submit returns.
+	b.commands = make([]gfx.Command, 0, 5*(len(passes)+1))
 	b.keys, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "dynamicgi.keys", Size: size, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemMesh})
 	if err != nil {
 		return err
@@ -203,14 +207,23 @@ const maxRefits = 32
 const maxSparseTris = 64
 
 func (b *treeBuilder) encode(cmd *gfx.CommandList, c *compute) (bool, error) {
+	if cmd.Cmds == nil {
+		cmd.Cmds = b.commands
+	}
 	sort := c.dirty || (b.moved && b.refits >= maxRefits)
 	if !sort && b.moved && len(c.tris) <= maxSparseTris {
 		c.scratch = c.scratch[:0]
-		c.word(uint32(len(c.tris)))
-		c.word(0)
-		for _, id := range c.tris {
-			c.word(uint32(id))
-			c.word(0)
+		// Sorted, unique edits of one mesh usually form one range.
+		n := len(c.tris)
+		c.word(uint32(n))
+		if n > 0 && c.tris[n-1]-c.tris[0] == n-1 {
+			c.word(uint32(c.tris[0]))
+		} else {
+			c.word(uint32(b.count)) // sentinel for an explicit list
+			for _, id := range c.tris {
+				c.word(uint32(id))
+				c.word(0)
+			}
 		}
 		if err := c.dev.WriteBuffer(b.keys, 16*uint64(b.count), c.scratch); err != nil {
 			return false, err

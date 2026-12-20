@@ -72,6 +72,24 @@ fn before(a: vec2<u32>, b: vec2<u32>) -> bool {
     return a.x < b.x || (a.x == b.x && a.y < b.y);
 }
 
+fn bitonicSort(lane: u32, width: u32) {
+    for (var size = 2u; size <= width; size <<= 1u) {
+        for (var gap = size>>1u; gap > 0u; gap >>= 1u) {
+            workgroupBarrier();
+            let peer = lane ^ gap;
+            if (lane < peer) {
+                let a = tile[lane];
+                let b = tile[peer];
+                if (before(b,a) == ((lane & size)==0u)) {
+                    tile[lane] = b;
+                    tile[peer] = a;
+                }
+            }
+        }
+    }
+    workgroupBarrier();
+}
+
 @compute @workgroup_size(128)
 fn sortTiles(@builtin(local_invocation_index) lane: u32,
              @builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) dims: vec3<u32>) {
@@ -87,21 +105,7 @@ fn sortTiles(@builtin(local_invocation_index) lane: u32,
         key = vec2<u32>(spread(p.x) | (spread(p.y)<<1u) | (spread(p.z)<<2u),i);
     }
     tile[lane] = key;
-    for (var size = 2u; size <= 128u; size <<= 1u) {
-        for (var gap = size>>1u; gap > 0u; gap >>= 1u) {
-            workgroupBarrier();
-            let peer = lane ^ gap;
-            if (lane < peer) {
-                let a = tile[lane];
-                let b = tile[peer];
-                if (before(b,a) == ((lane & size)==0u)) {
-                    tile[lane] = b;
-                    tile[peer] = a;
-                }
-            }
-        }
-    }
-    workgroupBarrier();
+    bitonicSort(lane,128u);
     if (i < step.count) { keys[i] = tile[lane]; }
 }
 
@@ -167,27 +171,30 @@ fn buildLevel(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgro
     if (i < step.width) { writeNode(i,step.leaves/step.width,true); }
 }
 
-// A single workgroup can synchronize all changed paths at every level.
-// The first lane reaching each common ancestor owns its only write.
-var<workgroup> affected: array<u32,64>;
+// Sort the affected leaves once. At every level the first lane in a
+// subtree owns its bounds. This changes exactly when a span exceeds the
+// XOR with the preceding leaf (the high differing bit is their split).
+var<workgroup> changes: vec2<u32>;
 @compute @workgroup_size(64)
 fn refitBranches(@builtin(local_invocation_index) lane: u32) {
     let end = step.count*2u;
-    let count = keys[end].x;
-    if (lane < count) {
-        let tri = keys[end+1u+lane].x;
-        affected[lane] = keys[step.count-step.source+tri].x;
+    if (lane == 0u) { changes = keys[end]; }
+    let run = workgroupUniformLoad(&changes);
+    var leaf = 0xffffffffu;
+    if (lane < run.x) {
+        var tri = run.y + lane;
+        if (run.y == step.count) { tri = keys[end+1u+lane].x; }
+        leaf = keys[step.count-step.source+tri].x;
     }
-    workgroupBarrier();
+    tile[lane] = vec2<u32>(leaf,0u);
+    // Pad only to the next power of two, skipping all swaps for one edit.
+    let width = 1u << (32u - countLeadingZeros(max(1u,run.x)-1u));
+    bitonicSort(lane,width);
+    leaf = tile[lane].x;
+    var last = step.leaves;
+    if (lane > 0u) { last = leaf ^ tile[lane-1u].x; }
     for (var span=1u; span<=step.leaves; span*=2u) {
-        if (lane < count) {
-            let i = affected[lane]/span;
-            var owner = true;
-            for (var j=0u; j<lane; j++) {
-                if (affected[j]/span == i) { owner=false; break; }
-            }
-            if (owner) { writeNode(i,span,false); }
-        }
+        if (lane < run.x && span <= last) { writeNode(leaf/span,span,false); }
         storageBarrier();
     }
 }
