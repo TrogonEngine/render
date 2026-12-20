@@ -93,7 +93,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		key := r.sceneKey(r.materialShape(msh, mat.lit, b), false)
 		pipe, ok, failed := r.readyFor(key, b.mirrored)
 		if failed {
-			if pipe, ok, _ = r.readyFor(r.sceneKey(errorKey(false), false), b.mirrored); ok {
+			if pipe, ok, _ = r.readyFor(r.sceneKey(msh.layout(errorKey(false)), false), b.mirrored); ok {
 				r.stats.Shaders.ErrorDraws++
 			}
 		}

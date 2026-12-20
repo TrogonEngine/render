@@ -98,6 +98,7 @@ struct Material {
     params: vec4<f32>,         // metallic, roughness, normal scale, occlusion strength
     alpha: vec4<f32>,          // x alpha cutoff, y XY normal (1 in game presets, 2 in all views), z mask 1 / blend -1, w glass IOR
     scatter: vec4<f32>,        // wrapped diffuse strengths RGB, w maximum
+    uv_sets: vec4<u32>,        // x: the textures that sample UV set 1 (gfx.TextureSet bits)
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children

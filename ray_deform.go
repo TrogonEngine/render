@@ -188,7 +188,11 @@ func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) error {
 			deltas, active = m.morphs.deltas, r.morphs.buf
 		}
 		count := uint32(len(task.part.corners))
-		for i, v := range [4]uint32{task.triOff * 3, count, palette, task.state} {
+		words := count
+		if m.extra {
+			words |= 1 << 31 // the shader's vertex stride
+		}
+		for i, v := range [4]uint32{task.triOff * 3, words, palette, task.state} {
 			binary.LittleEndian.PutUint32(d.data[offset+uint64(4*i):], v)
 		}
 		skin := skinBindings{Joints: joints}

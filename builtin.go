@@ -400,7 +400,7 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 		}
 		pipe, ok, failed := r.readyFor(r.sceneKey(r.materialShape(msh, m.lit, b), true), b.mirrored)
 		if failed {
-			if pipe, ok, _ = r.readyFor(r.sceneKey(errorKey(false), true), b.mirrored); ok {
+			if pipe, ok, _ = r.readyFor(r.sceneKey(msh.layout(errorKey(false)), true), b.mirrored); ok {
 				r.stats.Shaders.ErrorDraws++
 			}
 		}

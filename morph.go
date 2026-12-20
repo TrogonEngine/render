@@ -131,7 +131,7 @@ func (r *Renderer) registerMorphs() error {
 				v.Name += ".skin"
 			}
 			v.Name += ".morph"
-			v.VertexLayouts = [][]gfx.VertexBufferLayout{morphVertexLayout(b.name, skin)}
+			v.VertexLayouts = meshLayouts(b.name, morphVertexLayout(b.name, skin), true)
 			v.Features = append(slices.Clone(b.features), features...)
 			v.BindGroupLayouts = append(b.groups(&r.lay), group)
 			if err := r.cache.registerBuiltin(&v); err != nil {
