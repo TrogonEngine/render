@@ -117,6 +117,14 @@ func TestCollectRoomUploads(t *testing.T) {
 	if pending, err := p.ExtractWorld(rooms[2], &preview); err != nil || pending != 0 || len(preview.Instances) != 1 {
 		t.Fatal("preview", pending, err, len(preview.Instances))
 	}
+	// All three rooms use the same shader variants. Finish their pending
+	// builds before measuring live handles across room changes.
+	if err := rp.Renderer().PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rp.Renderer().PrewarmMaterials(); err != nil {
+		t.Fatal(err)
+	}
 	var stable gfx.HandleCounts
 	for i := range 100 {
 		room := (i + 1) % 2
