@@ -29,16 +29,31 @@ leaves up and derives world-space bounds from the refitted root. Rigid meshes
 and unweighted morphs use the original geometry when no skin is present.
 
 Instances sharing the same mesh, submesh, palette and active morph range
-reuse one refit within the frame. A new frame may reuse indices with new
-joint matrices and weights, so the renderer discards these cache entries
-between frames. Consecutive parts of one pose also share vertex processing.
-The renderer uploads posed nodes and triangles after the static region
-of each buffer. Growing a buffer restores the static data first.
+reuse one refit within the frame. Consecutive parts of one pose also share
+vertex processing.
+
+Portable traversal remembers the first 1,024 unique pose slots from the
+last successful upload. A slot can reuse its local bounds, packed nodes
+and triangles when its mesh, submesh, palette, morph range, buffer offsets,
+joint matrices and packed morph weights still match. Moving the instance
+in world space only changes the top-level bounds and shader records.
+Keep packet order stable to maximize reuse. Additional slots still render.
+
+Animated geometry follows the rigid prefix in each buffer. The renderer
+combines nearby changes into at most eight writes per tail. Buffer growth
+restores the rigid prefix and all affected poses. A failed upload, changed
+mesh layout or switch back from hardware traversal forces a fresh update.
+
+Run `go test -run '^$' -bench '^BenchmarkPortableRayPoses$' -benchmem .`
+to measure CPU preparation and BLAS upload bytes for 32 skinned instances
+with zero, one or all palettes moving. This uses the null device and
+excludes rasterization, GPU execution and display time.
 
 ## Limits and fallback
 
-A frame can process up to 262,144 animated vertices and upload up to
-16 MiB of animated nodes and triangle data combined. Each complete buffer
+A frame can contain up to 262,144 animated vertices and 16 MiB of
+animated nodes and triangle data combined. Cached poses still count
+toward these limits. Each complete buffer
 must fit the device's storage limits. If an animated pose exceeds these
 limits or produces non-finite vertices, that frame uses the raster path.
 The renderer logs the first such fallback and retries on the next frame.

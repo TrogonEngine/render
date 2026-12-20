@@ -337,9 +337,10 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 }
 
 // ComputeFiltered rotates samples over four sweeps, averages stable lighting
-// and records six blocker distances. The buffer contains 48 bytes of SH per
-// probe followed by 48 bytes of history per probe. Zero the history when
-// initializing or resetting out. The remaining work counts all sweeps.
+// and records six axis distances and up to four angled blocker planes.
+// The buffer contains 48 bytes of SH per probe followed by 48 bytes of
+// history per probe. Zero the history when initializing or resetting out.
+// The remaining work counts all sweeps.
 func (s *Scene) ComputeFiltered(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, src Sources, budget int, reset bool) (int, gfx.SubmissionIndex, error) {
 	return s.computeProbes(dev, out, p, src, budget, reset, true)
 }

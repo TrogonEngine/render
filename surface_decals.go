@@ -62,6 +62,7 @@ func (r *Renderer) SetSurfaceDecals(selectBox func(gfx.Decal) bool) error {
 		}
 		s.layout = layout
 	}
+	r.invalidateResident()
 	s.selectBox = selectBox
 	return nil
 }
@@ -157,6 +158,8 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 		selected := receives(b.first)
 		run := b
 		if s.restricted != 0 {
+			// The GPU stream covers the entire batch, not individual receiver runs.
+			run.cameraSlot = 0
 			run.count = 1
 			for run.count < b.count && receives(b.first+run.count) == selected {
 				run.count++

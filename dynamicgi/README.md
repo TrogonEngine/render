@@ -66,11 +66,21 @@ probe visits and whether automatic updates ran on the last frame.
 `r.Settled(revision)` includes those visits in `PendingProbes`. Hold a
 scene still while waiting for a converged capture. Automatic GI skips
 meshes and materials destroyed after the packet was extracted. On Vulkan
-with built-in passes, each changed scene schedules four sweeps with rotated
-samples. Stable history is averaged. A large color or blocker change
-discards old samples. Six axial blocker distances reduce interpolation
-through walls. Diagonal and very thin occluders can still leak light.
-A converged scene stops submitting probe work until an input changes.
+with built-in passes, each changed scene schedules four sweeps. Each pair
+rotates the ray set by half a turn to cancel directional bias in uniform
+lighting. The second pair uses a different tilt to sample between the
+first pair's latitudes. A large color or blocker change discards old
+samples. A converged scene stops submitting probe work until an input changes.
+
+For each updated probe, 26 visibility rays point along the six axes,
+twelve edge diagonals and eight corner diagonals. Edge rays help detect
+short partitions missed by the corner rays. The renderer keeps the six
+axis distances and up to four nearest angled planes confirmed by at least
+two rays each within one cell diagonal. A probe contributes less light
+across any of its planes. Each blocker uses a 20-bit octahedral normal
+and a 10-bit distance relative to the cell diagonal, so the history
+remains 48 bytes per probe. Small blockers between rays and additional
+angled walls in the same cell can still leak light.
 
 Room bounds come from `Environment.Irradiance`. Baked light fills unvisited
 cells, then computed light replaces it. Otherwise the grid covers a snapped

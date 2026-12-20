@@ -278,6 +278,7 @@ func (r *Renderer) SetGIAbsorption(id gfx.MaterialID, coefficient mgl32.Vec3) er
 			return fmt.Errorf("render: invalid glass absorption")
 		}
 	}
+	r.invalidateResident()
 	if coefficient == (mgl32.Vec3{}) {
 		delete(src.Absorption, id)
 		return nil

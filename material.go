@@ -251,6 +251,7 @@ func (r *Renderer) DestroyMaterial(id gfx.MaterialID) error {
 		r.decals.surface.release(r)
 	}
 	m.free(r)
+	r.invalidateResident()
 	r.materials.Remove(materialHandle(id))
 	delete(r.autoGI.src.Materials, id)
 	delete(r.autoGI.src.Absorption, id)
@@ -419,6 +420,7 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 	if _, ok := r.textures[id]; !ok {
 		return fmt.Errorf("%w: texture %x", gfx.ErrInvalidHandle, uint64(id))
 	}
+	r.invalidateResident()
 	delete(r.textures, id)
 	delete(r.autoGI.src.Textures, id)
 	delete(r.rt.alpha, id)

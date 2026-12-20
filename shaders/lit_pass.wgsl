@@ -7,8 +7,8 @@
 @group(1) @binding(4) var brdf_lut: texture_2d<f32>;
 @group(1) @binding(5) var ao_map: texture_2d<f32>;
 @group(1) @binding(6) var clamp_sampler: sampler;
-// Clustered lighting: the view's lights, each cluster's offset and count
-// in light_index, and the clusters' light indices.
+// Each cluster holds the offset and presence mask of up to 32 u32 words.
+// A set bit in a word selects one of up to 1,024 lights, brightest first.
 @group(1) @binding(7) var<storage, read> lights: array<Light>;
 @group(1) @binding(8) var<storage, read> clusters: array<vec2<u32>>;
 @group(1) @binding(9) var<storage, read> light_index: array<u32>;
@@ -18,3 +18,5 @@
 // The irradiance volume's probes (frame.gi_*): three vec4s each, for red,
 // green and blue, the L1 spherical harmonics coefficients c0..c3 of E(n)/pi.
 @group(1) @binding(11) var<storage, read> gi_probes: array<vec4<f32>>;
+// Local faces address quadrants of the existing depth atlas.
+@group(1) @binding(12) var<uniform> shadow_table: ShadowTable;
