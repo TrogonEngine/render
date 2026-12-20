@@ -102,9 +102,25 @@ packet.Environment.Irradiance = scene.Volume()
 
 Include off-camera blockers in the packet. The CPU builds a stackless
 BVH from full-resolution indexed submeshes, applying morphs, skinning
-and model transforms. Lighting changes reuse the BVH. Geometry changes
-rebuild it, so measure this cost for large moving scenes. Two-sided
-triangles use instance tint, constant linear base color, metallic and
+and model transforms. Lighting changes reuse the BVH. With stable packet
+order, moving or deforming a mesh updates its triangles and refits only
+the affected branches. Shared palettes and morph weights update every
+instance that uses them. Material edits with unchanged geometry leave
+bounds alone. Changes to the instance count or the number of contributing
+triangles per instance rebuild the tree. Large movements also trigger a
+rebuild when the sum of node surface areas exceeds twice its value at the last build. At equal distances,
+rays prefer the first triangle in packet order.
+
+The GPU keeps its sampling directions and baked coefficients resident.
+Adjacent edits share an upload. Highly fragmented updates coalesce into
+at most 64 writes per geometry buffer. Changed lighting or geometry still
+refreshes the full grid over the configured probe budget.
+
+Run `go test -run '^$' -bench BenchmarkScenePrepare -benchmem ./dynamicgi`
+to measure CPU scene preparation for 1,024 cubes with one moving object,
+one changing pose or no motion. This excludes tracing and GPU uploads.
+
+Two-sided triangles use instance tint, constant linear base color, metallic and
 emission. The tracer skips blended geometry and applies the alpha
 cutoff to constant opacity. Texture sampling, wind and specular
 transport are outside this diffuse model. Each hit checks visibility

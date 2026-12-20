@@ -10,16 +10,11 @@ import (
 )
 
 // Depth-first order and escape indices permit stackless traversal in WGSL.
-func (w *world) build(first, end int) {
+func (w *world) build(first, end, parent int) {
 	k := len(w.nodes)
-	n := node{lo: w.tris[first].a, hi: w.tris[first].a, first: first, count: end - first}
-	for _, t := range w.tris[first:end] {
-		for j := range 3 {
-			a := t.a[j]
-			n.lo[j] = min(n.lo[j], a, a+t.e1[j], a+t.e2[j])
-			n.hi[j] = max(n.hi[j], a, a+t.e1[j], a+t.e2[j])
-		}
-	}
+	n := node{parent: parent, first: first, count: end - first}
+	n.bounds(w.tris[first:end])
+	w.area += n.area()
 	w.nodes = append(w.nodes, n)
 	if end-first > 4 {
 		w.nodes[k].count = 0
@@ -33,8 +28,12 @@ func (w *world) build(first, end int) {
 		center := func(t triangle) float32 { return 3*t.a[axis] + t.e1[axis] + t.e2[axis] }
 		slices.SortFunc(w.tris[first:end], func(a, b triangle) int { return cmp.Compare(center(a), center(b)) })
 		mid := first + (end-first)/2
-		w.build(first, mid)
-		w.build(mid, end)
+		w.build(first, mid, k)
+		w.build(mid, end, k)
+	} else {
+		for i := first; i < end; i++ {
+			w.slots[w.tris[i].source] = slot{tri: i, leaf: k}
+		}
 	}
 	w.nodes[k].escape = len(w.nodes)
 }
@@ -79,7 +78,9 @@ func (w *world) hit(o, d mgl32.Vec3, limit float32, skip int) (int, float32) {
 			q := p.Cross(t.e1)
 			v := d.Dot(q) / det
 			dist := t.e2.Dot(q) / det
-			if u >= 0 && v >= 0 && u+v <= 1 && dist > 1e-5 && dist < limit {
+			// Equal hits follow packet order, independent of the tree's history.
+			if u >= 0 && v >= 0 && u+v <= 1 && dist > 1e-5 &&
+				(dist < limit || (dist == limit && found >= 0 && t.source < w.tris[found].source)) {
 				found, limit = j, dist
 			}
 		}

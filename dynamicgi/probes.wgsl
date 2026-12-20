@@ -6,7 +6,7 @@ struct Node {
     count: u32, pad0: u32, pad1: u32, pad2: u32,
 };
 struct Triangle {
-    a: vec4<f32>, e1: vec4<f32>, e2: vec4<f32>,
+    a: vec3<f32>, source: u32, e1: vec4<f32>, e2: vec4<f32>,
     albedo: vec4<f32>, emission: vec4<f32>,
 };
 struct Lamp {
@@ -50,6 +50,7 @@ fn intersects(n: Node, o: vec3<f32>, d: vec3<f32>, limit: f32) -> bool {
 
 fn closest(o: vec3<f32>, d: vec3<f32>, limit: f32, skip: u32) -> Hit {
     var hit = Hit(MISS,limit);
+    var source = MISS;
     var i = 0u;
     while (i < cfg.nodes) {
         let n = nodes[i];
@@ -69,7 +70,9 @@ fn closest(o: vec3<f32>, d: vec3<f32>, limit: f32, skip: u32) -> Hit {
             let q = cross(p,t.e1.xyz);
             let v = dot(d,q)/det;
             let dist = dot(t.e2.xyz,q)/det;
-            if (u >= 0.0 && v >= 0.0 && u+v <= 1.0 && dist > 1e-5 && dist < hit.distance) {
+            if (u >= 0.0 && v >= 0.0 && u+v <= 1.0 && dist > 1e-5 && dist < limit &&
+                (dist < hit.distance || (dist == hit.distance && t.source < source))) {
+                source = t.source;
                 hit = Hit(j, dist);
             }
         }

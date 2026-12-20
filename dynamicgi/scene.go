@@ -18,16 +18,23 @@ type Sources struct {
 	Materials map[gfx.MaterialID]*gfx.MaterialDesc
 }
 
-type triangle struct{ a, e1, e2, albedo, emission mgl32.Vec3 }
+type triangle struct {
+	a, e1, e2, albedo, emission mgl32.Vec3
+	source                      int
+}
 type node struct {
-	lo, hi               mgl32.Vec3
-	escape, first, count int
+	lo, hi                       mgl32.Vec3
+	escape, first, count, parent int
+	marked                       bool
 }
 type world struct {
-	tris  []triangle
-	nodes []node
-	sun   gfx.DirectionalLight
-	lamps []emitter
+	tris                      []triangle
+	nodes                     []node
+	slots                     []slot
+	changedNodes, changedTris []int
+	area, buildArea           float64
+	sun                       gfx.DirectionalLight
+	lamps                     []emitter
 }
 
 // A changed light only needs a new settings buffer. Compare mesh identities,
@@ -50,6 +57,7 @@ type Scene struct {
 	palettes       []gfx.Palette
 	joints         []mgl32.Mat4
 	scratch        []triangle
+	offsets        []int
 	positions      []mgl32.Vec3
 	gpu            *compute
 }
@@ -171,35 +179,30 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	if !geometryChanged && !lightsChanged {
 		return nil
 	}
-	if geometryChanged {
-		s.scratch = s.scratch[:0]
-		for i := range s.staging {
-			if err := s.appendMesh(p, &s.staging[i]); err != nil {
-				return fmt.Errorf("dynamicgi: instance %d: %w", i, err)
-			}
-		}
-	}
+	var lamps []emitter
 	if lightsChanged {
-		_, lamps, err := prepare(nil, p.Lights)
+		var err error
+		_, lamps, err = prepare(nil, p.Lights)
 		if err != nil {
 			return err
 		}
-		w.sun, w.lamps = sun, lamps
 	}
 	if geometryChanged {
+		changed, err := s.updateGeometry(p)
+		if err != nil {
+			return err
+		}
 		s.parts, s.staging = s.staging, s.parts
 		clear(s.staging)
 		s.morphs = append(s.morphs[:0], p.Morphs...)
 		s.palettes = append(s.palettes[:0], p.Palettes...)
 		s.joints = append(s.joints[:0], p.Joints...)
-		w.tris, s.scratch = s.scratch, w.tris
-		w.nodes = w.nodes[:0]
-		if len(w.tris) > 0 {
-			w.build(0, len(w.tris))
+		if !changed && !lightsChanged {
+			return nil
 		}
-		if s.gpu != nil {
-			s.gpu.dirty = true
-		}
+	}
+	if lightsChanged {
+		w.sun, w.lamps = sun, lamps
 	}
 	s.grid.pending = len(s.grid.base)
 	return nil
@@ -278,7 +281,7 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
 		if area == 0 {
 			continue
 		}
-		s.scratch = append(s.scratch, triangle{a, e1, e2, albedo, params.Emissive})
+		s.scratch = append(s.scratch, triangle{a: a, e1: e1, e2: e2, albedo: albedo, emission: params.Emissive})
 	}
 	return nil
 }

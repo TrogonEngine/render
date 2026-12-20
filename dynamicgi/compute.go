@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
@@ -14,17 +15,25 @@ import (
 //go:embed probes.wgsl
 var probeShader string
 
+// Byte strides of Node and Triangle in probes.wgsl.
+const (
+	nodeStride     = 48
+	triangleStride = 80
+)
+
 type compute struct {
-	dev       gfx.Device
-	layout    gfx.BindGroupLayoutID
-	pipe      gfx.PipelineID
-	group     gfx.BindGroupID
-	input     [5]gfx.BufferID
-	sizes     [5]uint64
-	out       gfx.BufferID
-	submitted gfx.SubmissionIndex
-	dirty     bool
-	scratch   []byte
+	dev                  gfx.Device
+	layout               gfx.BindGroupLayoutID
+	pipe                 gfx.PipelineID
+	group                gfx.BindGroupID
+	input                [5]gfx.BufferID
+	sizes                [5]uint64
+	out                  gfx.BufferID
+	submitted            gfx.SubmissionIndex
+	dirty                bool  // Entire tree, including all triangles.
+	nodes, tris          []int // Refit indices pending a successful submit.
+	dirsDirty, baseDirty bool
+	scratch              []byte
 }
 
 func newCompute(dev gfx.Device) (*compute, error) {
@@ -80,7 +89,7 @@ func (c *compute) close() error {
 }
 
 func (c *compute) configure(s *Scene, out gfx.BufferID) error {
-	sizes := [5]uint64{80 + 64*uint64(max(1, len(s.world.lamps))), 48 * uint64(max(1, len(s.world.nodes))), 80 * uint64(max(1, len(s.world.tris))), 16 * uint64(len(s.grid.dirs)), 48 * uint64(len(s.grid.base))}
+	sizes := [5]uint64{80 + 64*uint64(max(1, len(s.world.lamps))), nodeStride * uint64(max(1, len(s.world.nodes))), triangleStride * uint64(max(1, len(s.world.tris))), 16 * uint64(len(s.grid.dirs)), 48 * uint64(len(s.grid.base))}
 	if sizes == c.sizes && out == c.out && c.group != 0 {
 		return nil
 	}
@@ -99,7 +108,6 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 		}
 		c.group = 0
 	}
-	c.dirty = true
 	var entries [6]gfx.BindGroupEntry
 	for i, size := range sizes {
 		if c.input[i] == 0 || size != c.sizes[i] {
@@ -109,6 +117,14 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 			}
 			old := c.input[i]
 			c.input[i], c.sizes[i] = b, size
+			switch i {
+			case 1, 2:
+				c.dirty = true
+			case 3:
+				c.dirsDirty = true
+			case 4:
+				c.baseDirty = true
+			}
 			if old != 0 {
 				if err := c.dev.Release(old.Resource()); err != nil {
 					return err
@@ -134,13 +150,59 @@ func (c *compute) row(v mgl32.Vec3, w uint32) {
 	c.word(w)
 }
 
-func (c *compute) write(i int) error {
+// The scene reuses its sorted indices on the next prepare. Keep a copy
+// until submission succeeds, merging any earlier unsubmitted refit.
+func (c *compute) refit(nodes, tris []int) {
+	if c.dirty {
+		return
+	}
+	merge := func(pending, changed []int) []int {
+		ordered := len(pending) == 0 || len(changed) == 0 || pending[len(pending)-1] < changed[0]
+		pending = append(pending, changed...)
+		if !ordered {
+			slices.Sort(pending)
+			pending = slices.Compact(pending)
+		}
+		return pending
+	}
+	c.nodes = merge(c.nodes, nodes)
+	c.tris = merge(c.tris, tris)
+}
+
+func (c *compute) write(i int, offset uint64) error {
 	b := c.scratch
 	c.scratch = c.scratch[:0]
 	if len(b) == 0 {
 		return nil
 	}
-	return c.dev.WriteBuffer(c.input[i], 0, b)
+	return c.dev.WriteBuffer(c.input[i], offset, b)
+}
+
+// Batch adjacent records. Bound the number of queue calls for fragmented
+// edits by falling back to one contiguous write over the remaining span.
+func (c *compute) records(binding int, stride uint64, count int, changed []int, pack func(first, end int)) error {
+	if c.dirty {
+		pack(0, count)
+		return c.write(binding, 0)
+	}
+	const maxWrites = 64
+	for writes := 1; len(changed) > 0; writes++ {
+		first := changed[0]
+		n := 1
+		if writes == maxWrites {
+			n = len(changed)
+		} else {
+			for n < len(changed) && changed[n] == first+n {
+				n++
+			}
+		}
+		pack(first, changed[n-1]+1)
+		if err := c.write(binding, uint64(first)*stride); err != nil {
+			return err
+		}
+		changed = changed[n:]
+	}
+	return nil
 }
 
 func (c *compute) upload(s *Scene, budget int) error {
@@ -163,47 +225,51 @@ func (c *compute) upload(s *Scene, budget int) error {
 	if len(w.lamps) == 0 {
 		c.scratch = append(c.scratch, make([]byte, 64)...)
 	}
-	if err := c.write(0); err != nil {
+	if err := c.write(0, 0); err != nil {
 		return err
 	}
-	if !c.dirty {
-		return nil
-	}
-	for _, n := range w.nodes {
-		c.row(n.lo, uint32(n.escape))
-		c.row(n.hi, uint32(n.first))
-		c.word(uint32(n.count))
-		c.word(0)
-		c.word(0)
-		c.word(0)
-	}
-	if err := c.write(1); err != nil {
+	if err := c.records(1, nodeStride, len(w.nodes), c.nodes, func(first, end int) {
+		for _, n := range w.nodes[first:end] {
+			c.row(n.lo, uint32(n.escape))
+			c.row(n.hi, uint32(n.first))
+			c.word(uint32(n.count))
+			c.word(0)
+			c.word(0)
+			c.word(0)
+		}
+	}); err != nil {
 		return err
 	}
-	for _, t := range w.tris {
-		c.row(t.a, 0)
-		c.row(t.e1, 0)
-		c.row(t.e2, 0)
-		c.row(t.albedo, 0)
-		c.row(t.emission, 0)
-	}
-	if err := c.write(2); err != nil {
+	if err := c.records(2, triangleStride, len(w.tris), c.tris, func(first, end int) {
+		for _, t := range w.tris[first:end] {
+			c.row(t.a, uint32(t.source))
+			c.row(t.e1, 0)
+			c.row(t.e2, 0)
+			c.row(t.albedo, 0)
+			c.row(t.emission, 0)
+		}
+	}); err != nil {
 		return err
 	}
-	for _, d := range g.dirs {
-		c.row(d, 0)
-	}
-	if err := c.write(3); err != nil {
-		return err
-	}
-	for _, probe := range g.base {
-		for channel := range 3 {
-			for k := range 4 {
-				c.word(math.Float32bits(probe[k][channel]))
-			}
+	if c.dirsDirty {
+		for _, d := range g.dirs {
+			c.row(d, 0)
+		}
+		if err := c.write(3, 0); err != nil {
+			return err
 		}
 	}
-	return c.write(4)
+	if c.baseDirty {
+		for _, probe := range g.base {
+			for channel := range 3 {
+				for k := range 4 {
+					c.word(math.Float32bits(probe[k][channel]))
+				}
+			}
+		}
+		return c.write(4, 0)
+	}
+	return nil
 }
 
 // Compute enqueues budgeted updates directly into an initialized irradiance
@@ -255,7 +321,8 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 		return g.pending, 0, err
 	}
 	c.submitted = idx
-	c.dirty = false
+	c.dirty, c.dirsDirty, c.baseDirty = false, false, false
+	c.nodes, c.tris = c.nodes[:0], c.tris[:0]
 	g.next = (g.next + n) % len(g.base)
 	g.pending -= n
 	return g.pending, idx, nil
