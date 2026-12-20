@@ -41,7 +41,8 @@ func clusterWords(budget int) int {
 // CPU-side arrays that fill them, reused every frame.
 type lightBuffers struct {
 	shadowTable               gfx.BufferID
-	words                     int // u32 masks per cluster
+	shadowData                []byte // table contents resident in this view
+	words                     int    // u32 masks per cluster
 	gpu                       *viewClusterGPU
 	onGPU                     bool
 	lights, clusters, indices gfx.BufferID
@@ -105,6 +106,7 @@ func (lb *lightBuffers) create(dev gfx.Device, label string, budget int) error {
 			return err
 		}
 	}
+	lb.shadowData = lb.shadowData[:0]
 	lb.shadowTable, err = dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".shadow_table", Size: gpuShadowTableSize, Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform})
 	return err
 }

@@ -40,12 +40,28 @@ fn cs_compact(@builtin(workgroup_id) group_id: vec3<u32>,
     let d = s.xyz - light.xyz;
     let radius = s.w + light.w;
     if (light.w > 0.0 && dot(d, d) > radius * radius) { return; }
+    compact_visible(span, i, s, false);
+}
+
+// Frame and ShadowPass start with the same view-projection matrix.
+// No other fields in the camera uniform are accessed by this entry.
+@compute @workgroup_size(64)
+fn cs_visible(@builtin(workgroup_id) group_id: vec3<u32>,
+              @builtin(local_invocation_index) lane: u32) {
+    let span = caster_blocks[group_id.x].span;
+    if (lane >= span.y) { return; }
+    let i = span.x + lane;
+    compact_visible(span, i, caster_bounds[i], true);
+}
+
+fn compact_visible(span: vec4<u32>, i: u32, s: vec4<f32>, camera: bool) {
     let rows = transpose(caster_view.view_proj);
+    if (camera && caster_outside(rows[3] - rows[2], s)) { return; }
     if (caster_outside(rows[3] + rows[0], s) || caster_outside(rows[3] - rows[0], s) ||
         caster_outside(rows[3] + rows[1], s) || caster_outside(rows[3] - rows[1], s) ||
         caster_outside(rows[2], s)) { return; }
 
-    // The depth-only pass has no order dependence. Copy the complete
+    // Only opaque or depth draws are eligible. Copy the complete
     // packed instance (including palette, morph, fade and probe fields).
     let dst = span.z + atomicAdd(&caster_args[span.w * 5u + 1u], 1u);
     for (var w = 0u; w < 25u; w++) {

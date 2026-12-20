@@ -273,6 +273,24 @@ in the render module.
 go test -run '^$' -bench 'Benchmark(ShadowCache|ParticleVisibility|ClusterBinning|ClusterMovingView)$' -benchmem .
 ```
 
+## Reusing a scene across frames
+
+Enable `render.Config.GPUInstances` to cull large opaque batches in compute. On supported devices, batches of 256 or more instances use a GPU visibility list and indirect draws. Both depth and color passes can use the result. Each additional camera can overwrite that list after the previous camera finishes drawing. A matching view-projection matrix and unchanged input buffers allow reuse across frames. Budget about 117 extra GPU bytes per allocated instance slot, separate from shadow culling storage.
+
+Transparent draws, wind, custom shaders, decals and temporal reconstruction keep their existing paths. Meshlet jobs use their own culler. Unsupported devices and allocation failures fall back to direct camera draws. `Renderer.GPUInstanceStats()` reports the candidates, dispatches, retained instances and reused views without a GPU readback.
+
+For offscreen rendering, enable `render.Config.RedrawOnChange` on the plugin to reuse a published packet. Windows still present every frame. Direct callers can supply their own nonzero scene revision.
+
+```go
+drawn, err := renderer.RenderIfChanged(packet, sceneRevision)
+```
+
+Advance the revision when changing any scene slice other than views, including poses, lights and interpolation. The renderer compares the views, sun, fog, environment and packet revision separately. Call `InvalidateViewCache()` after external edits to textures or custom pass inputs. A zero revision or a call to `Render` forces a draw. Check `err` before using `drawn`. A settled offscreen image stays available through `ReadView` when the draw is skipped.
+
+A camera move can reuse packed scene records if all instances remain available and no dynamic mesh, LOD, meshlet, billboard or temporal history requires fresh staging. A changed scene revision still runs CPU preparation and transfers changed ranges. Probe refresh, pending pipelines, GI updates and temporal sampling can require more frames before a static image settles.
+
+Measure CPU preparation and uploads on the null device with `go test -run '^$' -bench '^Benchmark(PropFrame|ResidentCamera|RenderIfChangedIdle|ResidentJoints)$' -cpu=1 -benchmem .`. Use a hardware backend to evaluate GPU time.
+
 ## GPU shadow culling
 
 Enable `render.Config.GPUShadowCulling` for scenes where many objects share a mesh and only scattered groups cast into each shadow map. The renderer keeps sorted bounding spheres and workgroup descriptions on the GPU. When batch membership stays stable it uploads only the ranges that changed. For each sun cascade and local shadow map, compute shaders compact the survivors and issue one indirect draw per eligible batch. The same instance data drives masked, skinned and morphed shadows.
@@ -281,7 +299,11 @@ Batches below 256 instances, probe captures and devices without the required sto
 
 `Renderer.GPUShadowStats()` reports eligible batches, candidate instances and dispatched shadow layers for the latest frame. `RenderStats.CulledCasters` counts CPU rejections only. Reading survivor counts back from the GPU would stall the rendering loop.
 
+With `VirtualShadows`, `GPUShadowCulling` and `GPUShadowInvalidation` enabled, Vulkan can also decide which stable pages to clear and draw for a single view. Every shadow caster batch must support GPU culling. The renderer falls back to CPU invalidation for projection changes, mixed batches or more than 8,192 moved casters. Sun cascades continue to use CPU invalidation. `GPUShadowStats.ConditionalPages` counts potential updates. These decisions are excluded from the CPU cache hit and redraw totals.
+
 ## Animation uploads
+
+Joint palettes, previous deformation records and per-view virtual shadow tables retain their last successful uploads. An unchanged palette transfers no bytes. Editing a single joint transfers one 64-byte matrix. Fragmented updates merge into at most eight writes per buffer.
 
 Each active morph weight takes 16 bytes in the GPU buffer. Position-only targets use two words per affected vertex. When they move every vertex, the shader reads the deltas directly. Sparse targets use a mask and an offset for each block of 32 vertices. Normals and tangents use the same signed 16-bit precision as positions.
 

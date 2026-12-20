@@ -194,7 +194,7 @@ func (r *Renderer) uploadShadowPages(t *viewTargets) error {
 	for i := range v.table.Faces[:v.faces] {
 		v.table.Faces[i].Encode(v.data[i*gpuShadowFaceSize:])
 	}
-	return r.dev.WriteBuffer(t.lb.shadowTable, 0, v.data[:v.faces*gpuShadowFaceSize])
+	return writeResidentRecords(r.dev, t.lb.shadowTable, &t.lb.shadowData, v.data[:v.faces*gpuShadowFaceSize], gpuShadowFaceSize)
 }
 
 // shadowPageClears selects depth layers where a dirty page shares storage

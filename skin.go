@@ -141,17 +141,18 @@ func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
 			r.morphs.gen++ // skinned meshes bind both buffers
 		}
 		s.joints, s.skinGroup, s.jointCap = b, g, capacity
+		r.jointData = r.jointData[:0]
 	}
 	// A Mat4 is 16 column-major float32s, already in the GPU layout.
-	if binary.NativeEndian.Uint16([]byte{1, 0}) == 1 {
-		return r.dev.WriteBuffer(s.joints, 0, uploadBytes(joints))
+	data := uploadBytes(joints)
+	if binary.NativeEndian.Uint16([]byte{1, 0}) != 1 {
+		r.jointScratch = slices.Grow(r.jointScratch[:0], len(data))[:len(data)]
+		for i := range joints {
+			putFloats(r.jointScratch[i*jointStride:], joints[i][:])
+		}
+		data = r.jointScratch
 	}
-	size := len(joints) * jointStride
-	r.jointData = slices.Grow(r.jointData[:0], size)[:size]
-	for i := range joints {
-		putFloats(r.jointData[i*jointStride:], joints[i][:])
-	}
-	return r.dev.WriteBuffer(s.joints, 0, r.jointData)
+	return writeResidentRecords(r.dev, s.joints, &r.jointData, data, jointStride)
 }
 
 // jointsOf returns the matrices of an instance of a skinned mesh, or none

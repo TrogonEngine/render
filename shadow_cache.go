@@ -10,7 +10,8 @@ import (
 )
 
 // ShadowCacheStats counts camera shadow maps in the latest frame. Probe
-// captures use a temporary projection and are excluded from both counts.
+// captures and GPU-conditional pages are excluded from both counts.
+// See [GPUShadowStats.ConditionalPages] for the latter.
 type ShadowCacheStats struct {
 	Rendered, Reused int
 }
@@ -19,15 +20,17 @@ type ShadowCacheStats struct {
 func (r *Renderer) ShadowCacheStats() ShadowCacheStats { return r.shadowCache.stats }
 
 type shadowLayer struct {
-	vp    mgl32.Mat4
-	reach mgl32.Vec4
-	valid bool
+	vp      mgl32.Mat4
+	reach   mgl32.Vec4
+	uniform gfx.BufferID // last view buffer written for this projection
+	valid   bool
 }
 
 // One record per physical map or page. The last view to write it
 // owns it. Queue ordering lets a later frame read it without waiting.
 type shadowCache struct {
 	layers                [maxCascades + maxShadowPages]shadowLayer
+	deferPages            bool // stage changed bounds until the shadow pass
 	exhausted             bool // all previously cached projections have been invalidated
 	changed               []shadowBox
 	moved                 []uint32    // changed animated slots in GPU order
@@ -48,6 +51,7 @@ func (s *shadowCache) reloaded(name string) {
 	// A replacement vertex program may depend on arbitrary frame data.
 	if name == shadowShader || name == shadowMask || strings.HasPrefix(name, shadowShader+".") || strings.HasPrefix(name, shadowMask+".") {
 		s.customShader = true
+		s.enabled = false
 		s.invalidate()
 	}
 }
@@ -153,7 +157,10 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 	if jointsChanged {
 		s.joints = append(s.joints[:0], current...)
 	}
-	s.invalidateMoved()
+	if !s.deferPages || len(s.changed) == 0 {
+		s.deferPages = false
+		s.invalidateMoved()
+	}
 	s.enabled = true
 }
 

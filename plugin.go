@@ -97,7 +97,8 @@ func (p *Plugin) Build(app *core.App) error {
 		WritesRes: core.Types(core.T[gfx.Renderer]()),
 		Run: func(ctx *core.SystemCtx) {
 			p.recoverDevice(app)
-			front, ok := ctx.MustResource[*gfx.Packets]().Front()
+			packets := ctx.MustResource[*gfx.Packets]()
+			front, ok := packets.Front()
 			if p.gaveUp != nil {
 				if ok && !p.deviceUnavailable {
 					p.drawError(front)
@@ -111,7 +112,13 @@ func (p *Plugin) Build(app *core.App) error {
 			if !ok {
 				return
 			}
-			if err := r.Render(front); err != nil {
+			var err error
+			if renderer, ok := r.(*Renderer); ok && p.Config.RedrawOnChange {
+				_, err = renderer.RenderIfChanged(front, packets.Published())
+			} else {
+				err = r.Render(front)
+			}
+			if err != nil {
 				p.fail(err)
 			}
 		},

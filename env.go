@@ -50,6 +50,7 @@ func (r *Renderer) CaptureProbe(id gfx.ProbeID) error {
 // DestroyProbe implements [gfx.Renderer]. Its cube is reused by the next
 // probe made.
 func (r *Renderer) DestroyProbe(id gfx.ProbeID) error {
+	r.invalidateResident()
 	if !r.probes.Remove(probeHandle(id)) {
 		return fmt.Errorf("%w: probe %x", gfx.ErrInvalidHandle, uint64(id))
 	}

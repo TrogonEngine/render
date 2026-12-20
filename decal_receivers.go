@@ -33,6 +33,7 @@ func (r *Renderer) SetDecalChannels(selectChannels func(gfx.Decal) DecalChannels
 	if r.inFrame {
 		return errors.New("render: SetDecalChannels inside a frame")
 	}
+	r.invalidateResident()
 	r.decals.channels = selectChannels
 	return nil
 }
@@ -62,6 +63,7 @@ func (r *Renderer) SetDecalFilter(filter DecalFilter) error {
 			r.views[i].receivers.release(r)
 		}
 	}
+	r.invalidateResident()
 	r.decals.filter = filter
 	return nil
 }

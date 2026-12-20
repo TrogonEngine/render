@@ -62,6 +62,7 @@ func (r *Renderer) SetSurfaceDecals(selectBox func(gfx.Decal) bool) error {
 		}
 		s.layout = layout
 	}
+	r.invalidateResident()
 	s.selectBox = selectBox
 	return nil
 }

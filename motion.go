@@ -23,6 +23,7 @@ type motionStream struct {
 	last, next      map[uint64]motionPose
 	batches         []batch
 	data            []byte
+	resident        []byte
 	buf             gfx.BufferID
 	capacity        int
 	joints, weights motionStorage
@@ -118,8 +119,9 @@ func (s *motionStream) upload(r *Renderer) error {
 		}
 		r.Defer(s.buf.Resource())
 		s.buf, s.capacity = id, cap(s.data)
+		s.resident = s.resident[:0]
 	}
-	return r.dev.WriteBuffer(s.buf, 0, s.data)
+	return writeResidentRecords(r.dev, s.buf, &s.resident, s.data, motionStride)
 }
 
 func motionKey() gfx.PipelineKey {

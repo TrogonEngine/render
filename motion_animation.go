@@ -12,6 +12,7 @@ import (
 // next packet's palettes, instances or morph weights cannot change history.
 type motionStorage struct {
 	data       []byte
+	resident   []byte
 	begin, end int
 	buf        gfx.BufferID
 	capacity   uint64
@@ -85,7 +86,7 @@ func (s *motionStream) releaseGroups(r *Renderer) {
 	}
 }
 
-func (s *motionStream) uploadStorage(r *Renderer, store *motionStorage, label string) error {
+func (s *motionStream) uploadStorage(r *Renderer, store *motionStorage, label string, stride int) error {
 	if store.end == 0 {
 		return nil
 	}
@@ -101,15 +102,16 @@ func (s *motionStream) uploadStorage(r *Renderer, store *motionStorage, label st
 		s.releaseGroups(r)
 		r.Defer(store.buf.Resource())
 		store.buf, store.capacity = buf, capacity
+		store.resident = store.resident[:0]
 	}
-	return r.dev.WriteBuffer(store.buf, 0, store.data)
+	return writeResidentRecords(r.dev, store.buf, &store.resident, store.data, stride)
 }
 
 func (s *motionStream) uploadAnimation(r *Renderer) error {
-	if err := s.uploadStorage(r, &s.joints, "motion.joints"); err != nil {
+	if err := s.uploadStorage(r, &s.joints, "motion.joints", jointStride); err != nil {
 		return err
 	}
-	if err := s.uploadStorage(r, &s.weights, "motion.weights"); err != nil {
+	if err := s.uploadStorage(r, &s.weights, "motion.weights", gpuMorphActiveSize); err != nil {
 		return err
 	}
 	skin := skinBindings{Joints: s.joints.buf}

@@ -16,11 +16,15 @@ const (
 // are before GPU rejection. RenderStats.CulledCasters remains CPU only.
 type GPUShadowStats struct {
 	Batches, Candidates, Layers uint32
+	// ConditionalPages counts indirect page decisions included in Layers.
+	// No GPU readback is needed to report this upper bound.
+	ConditionalPages uint32
 }
 
 func (r *Renderer) GPUShadowStats() GPUShadowStats { return r.gpuCasters.stats }
 
 type gpuCasterStream struct {
+	pages                     gpuShadowPages
 	layout                    gfx.BindGroupLayoutID
 	reset, compact            gfx.PipelineID
 	bounds, blocks, out, args gfx.BufferID
@@ -39,11 +43,16 @@ func (t *viewTargets) freeCasterGroups(r *Renderer) {
 }
 
 func (s *gpuCasterStream) releaseBuffers(r *Renderer) {
+	s.pages.free(r)
 	if s.bounds == 0 {
 		return
 	}
 	for i := range r.views {
-		r.views[i].freeCasterGroups(r)
+		if s == &r.resident.stream {
+			r.views[i].freeInstanceGroup(r)
+		} else {
+			r.views[i].freeCasterGroups(r)
+		}
 	}
 	for _, id := range []gfx.BufferID{s.bounds, s.blocks, s.out, s.args} {
 		r.Defer(id.Resource())
@@ -64,7 +73,7 @@ func (s *gpuCasterStream) free(r *Renderer) {
 func (s *gpuCasterStream) disable(r *Renderer, err error) {
 	s.free(r)
 	s.failed = true
-	r.log.Warn("render: falling back to CPU shadow culling", "err", err)
+	r.log.Warn("render: falling back to CPU batch culling", "err", err)
 }
 
 func (r *Renderer) gpuCasterSupported(size uint64) bool {
@@ -73,13 +82,17 @@ func (r *Renderer) gpuCasterSupported(size uint64) bool {
 }
 
 func (s *gpuCasterStream) allocate(r *Renderer) error {
+	label, entry := "caster", "cs_compact"
+	if s == &r.resident.stream {
+		label, entry = "camera", "cs_visible"
+	}
 	if s.layout == 0 {
 		desc := layoutCasterCompute()
 		var err error
 		if s.layout, err = r.dev.CreateBindGroupLayout(&desc); err != nil {
 			return err
 		}
-		if err := r.computePipelines("caster_compute.wgsl", "trogon.caster", []gfx.BindGroupLayoutID{s.layout}, map[string]*gfx.PipelineID{"cs_reset": &s.reset, "cs_compact": &s.compact}); err != nil {
+		if err := r.computePipelines("caster_compute.wgsl", "trogon."+label, []gfx.BindGroupLayoutID{s.layout}, map[string]*gfx.PipelineID{"cs_reset": &s.reset, entry: &s.compact}); err != nil {
 			return err
 		}
 	}
@@ -99,7 +112,7 @@ func (s *gpuCasterStream) allocate(r *Renderer) error {
 		{&s.out, "instances", instanceStride * n, gfx.BufferVertex},
 		{&s.args, "args", casterDrawBytes * slots, gfx.BufferIndirect | gfx.BufferCopySrc},
 	} {
-		id, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "caster." + b.name, Size: b.size, Usage: gfx.BufferStorage | b.usage, Tag: gfx.MemInstance})
+		id, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: label + "." + b.name, Size: b.size, Usage: gfx.BufferStorage | b.usage, Tag: gfx.MemInstance})
 		if err != nil {
 			return err
 		}
@@ -111,21 +124,27 @@ func (s *gpuCasterStream) allocate(r *Renderer) error {
 }
 
 func (r *Renderer) prepareGPUCasters(p *gfx.FramePacket) error {
-	s := &r.gpuCasters
+	return r.gpuCasters.prepare(r, p, r.depthBatches, r.hasShadowLights(p))
+}
+
+// Depth and camera passes use separate output buffers. Their batches can
+// have different boundaries when adjacent depth ranges have been joined.
+func (s *gpuCasterStream) prepare(r *Renderer, p *gfx.FramePacket, batches []batch, enabled bool) error {
+	camera := s == &r.resident.stream
 	previous := s.active
 	s.active, s.stats = 0, GPUShadowStats{}
 	if !s.enabled {
 		return nil
 	}
 	var bounds, jobs instanceUploads
-	if len(r.order) >= gpuCasterMinBatch && r.hasShadowLights(p) {
-		for i := range r.depthBatches {
-			b := &r.depthBatches[i]
+	if len(r.order) >= gpuCasterMinBatch && enabled {
+		for i := range batches {
+			b := &batches[i]
 			if b.count < gpuCasterMinBatch {
 				continue
 			}
 			mat, m, ok := r.batchObjects(*b)
-			if !ok || mat.noCast {
+			if !ok || (!camera && mat.noCast) || (camera && !cameraCandidate(b, mat, m)) {
 				continue
 			}
 			blocks := (b.count + casterLanes - 1) / casterLanes
@@ -154,7 +173,11 @@ func (r *Renderer) prepareGPUCasters(p *gfx.FramePacket) error {
 					jobs.add(at, at+gpuCasterBlockSize)
 				}
 				for j := job.Span[0]; j < job.Span[0]+job.Span[1]; j++ {
-					sphere := &r.spheres[r.order[j]]
+					index := r.order[j]
+					sphere := r.spheres[index]
+					if camera {
+						sphere[3] = cameraRadius(sphere[3], &p.Instances[index].Transform, m)
+					}
 					offset := int(j) * 16
 					if updateRecord16(s.boundData[offset:], sphere[0], sphere[1], sphere[2], math.Float32bits(sphere[3])) || changed {
 						bounds.add(offset, offset+16)
@@ -164,7 +187,11 @@ func (r *Renderer) prepareGPUCasters(p *gfx.FramePacket) error {
 			}
 			s.stats.Batches++
 			s.stats.Candidates += b.count
-			b.casterSlot = s.stats.Batches
+			if camera {
+				b.cameraSlot = s.stats.Batches
+			} else {
+				b.casterSlot = s.stats.Batches
+			}
 		}
 	}
 	if s.active == 0 {
@@ -177,6 +204,9 @@ func (r *Renderer) prepareGPUCasters(p *gfx.FramePacket) error {
 		return nil
 	}
 	s.idle = 0
+	if camera && (bounds.count != 0 || jobs.count != 0 || s.active != previous) {
+		r.resident.visible = false
+	}
 	if err := bounds.write(r.dev, s.bounds, s.boundData); err != nil {
 		s.active = 0
 		return err
@@ -188,9 +218,7 @@ func (r *Renderer) prepareGPUCasters(p *gfx.FramePacket) error {
 	return nil
 }
 
-// Reuse scratch only after the previous layer's indirect draws. The
-// pass boundaries also order counter reset before compaction.
-func (r *Renderer) dispatchCasters(ctx *gfx.PassContext, t *viewTargets, layer int) bool {
+func (r *Renderer) ensureCasterGroup(t *viewTargets, layer int) bool {
 	s := &r.gpuCasters
 	if s.active == 0 {
 		return false
@@ -207,12 +235,26 @@ func (r *Renderer) dispatchCasters(ctx *gfx.PassContext, t *viewTargets, layer i
 		}
 		t.casterGroups[layer] = g
 	}
+	return true
+}
+
+// Reset instance counts even when a conditional page is retained. A zero
+// indirect dispatch then leaves every indexed draw with zero instances.
+func (r *Renderer) dispatchCasters(ctx *gfx.PassContext, t *viewTargets, layer, conditional int) bool {
+	if !r.ensureCasterGroup(t, layer) {
+		return false
+	}
+	s := &r.gpuCasters
 	c := ctx.Cmds
 	for _, pipe := range [...]gfx.PipelineID{s.reset, s.compact} {
 		c.BeginCompute()
 		c.SetPipeline(pipe)
 		c.SetBindGroup(0, t.casterGroups[layer])
-		c.Dispatch(s.active, 1, 1)
+		if pipe == s.compact && conditional >= 0 {
+			c.DispatchIndirect(s.pages.args, uint64(conditional)*pageArgumentBytes+16)
+		} else {
+			c.Dispatch(s.active, 1, 1)
+		}
 		c.EndPass()
 	}
 	s.stats.Layers++

@@ -1544,6 +1544,31 @@ func (r *occlusionComputeBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupPageCompute is the bind group page_compute.wgsl declares its bindings in.
+const groupPageCompute = 0
+
+// layoutPageCompute is the layout of the bindings declared in page_compute.wgsl.
+func layoutPageCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "page_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// pageComputeBindings are the resources of the bindings declared in page_compute.wgsl.
+type pageComputeBindings struct {
+	PageInput gfx.BufferID // @binding(0) page_input: array<vec4<f32>, 0>
+	PageArgs  gfx.BufferID // @binding(1) page_args: array<vec4<u32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *pageComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.PageInput, Size: 0},
+		{Binding: 1, Buffer: r.PageArgs, Size: 0},
+	}
+}
+
 // groupPostPass is the bind group post_pass.wgsl declares its bindings in.
 const groupPostPass = 1
 

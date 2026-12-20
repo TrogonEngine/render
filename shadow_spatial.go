@@ -80,8 +80,12 @@ func (b shadowBox) valid() bool {
 }
 
 func (s *shadowCache) addChange(b shadowBox) {
+	if s.deferPages && len(s.changed) == maxPageBoxes {
+		s.deferPages = false
+		s.invalidateMoved()
+	}
 	s.changed = append(s.changed, b)
-	if len(s.changed) == 2*shadowChangeBatch {
+	if !s.deferPages && len(s.changed) == 2*shadowChangeBatch {
 		s.invalidateMoved()
 	}
 }
@@ -130,14 +134,19 @@ func (s *shadowCache) invalidateMoved() {
 	if len(s.changed) == 0 {
 		return
 	}
+	s.testChanged(s.layers[:])
+	s.changed = s.changed[:0]
+}
+
+func (s *shadowCache) testChanged(layers []shadowLayer) {
 	// Reject a distant group in one test per projection.
 	var group shadowBox
 	if len(s.changed) > 8 {
 		group = enclosingShadowBox(s.changed)
 	}
 	s.exhausted = true
-	for i := range s.layers {
-		entry := &s.layers[i]
+	for i := range layers {
+		entry := &layers[i]
 		if !entry.valid {
 			continue
 		}
@@ -156,7 +165,6 @@ func (s *shadowCache) invalidateMoved() {
 			s.exhausted = false
 		}
 	}
-	s.changed = s.changed[:0]
 }
 
 func enclosingShadowBox(boxes []shadowBox) shadowBox {

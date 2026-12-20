@@ -111,6 +111,7 @@ func (r *Renderer) setOptions(o playerOptions) {
 
 // invalidate makes the next frame draw from scratch.
 func (r *Renderer) invalidate() {
+	r.invalidateResident()
 	r.ctx.Packet = nil
 	r.drawn = false
 }
