@@ -7,7 +7,8 @@ import (
 )
 
 func TestStartupPresetAndPlayerOverride(t *testing.T) {
-	r, _ := newRenderer(t, null.Config{}, Config{Preset: "Default", HardwareRayQueries: true})
+	r, dev := newRenderer(t, null.Config{}, Config{Preset: "Default", HardwareRayQueries: true})
+	defer closeAll(t, r, dev)
 	if r.Preset() != "Default" || !r.presetRays() {
 		t.Fatal("hardware preference did not enable tracing")
 	}
