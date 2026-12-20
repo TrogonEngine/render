@@ -304,7 +304,11 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let res = vec3<i32>(frame.gi_res.xyz);
     let ext = frame.gi_max.xyz - frame.gi_min.xyz;
     let top = vec3<f32>(max(res - vec3<i32>(1), vec3<i32>(0)));
-    let g = clamp((p - frame.gi_min.xyz) / max(ext, vec3<f32>(1e-6)) * top, vec3<f32>(0.0), top);
+    let cell = ext/max(top,vec3<f32>(1.0));
+    // Sample on the lit side. Probes behind a curved receiver can sit
+    // inside the object and see none of the surrounding illumination.
+    let samplePos = select(p,p+n*cell*0.45,frame.gi_res.w!=0u);
+    let g = clamp((samplePos - frame.gi_min.xyz) / max(ext, vec3<f32>(1e-6)) * top, vec3<f32>(0.0), top);
     let i0 = min(vec3<i32>(floor(g)), max(res - vec3<i32>(2), vec3<i32>(0)));
     let f = g - vec3<f32>(i0);
     let i1 = min(i0 + vec3<i32>(1), res - vec3<i32>(1));
@@ -325,12 +329,11 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
             let pos = gi_probes[hist];
             let neg = gi_probes[hist+1u];
             if (pos.w>0.0) {
-                let cell = ext/max(top,vec3<f32>(1.0));
-                let delta = p - (frame.gi_min.xyz+vec3<f32>(at)*cell);
+                let delta = samplePos - (frame.gi_min.xyz+vec3<f32>(at)*cell);
                 let reach = select(neg.xyz,pos.xyz,delta>=vec3<f32>(0.0));
                 // Fade the contribution of probes across opaque walls.
                 let beyond = (abs(delta)-reach)/max(cell,vec3<f32>(0.001));
-                weight *= 1.0-smoothstep(0.002,0.025,max(beyond.x,max(beyond.y,beyond.z)));
+                weight *= 1.0-smoothstep(0.01,0.23,max(beyond.x,max(beyond.y,beyond.z)));
             }
             total += weight;
         }

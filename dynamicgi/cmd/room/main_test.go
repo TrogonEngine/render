@@ -101,8 +101,29 @@ func TestVulkanAutomaticRoom(t *testing.T) {
 		t.Skip("set GOD3_GFX_BACKEND=vulkan")
 	}
 	pixels := make(map[string]color.NRGBA)
-	err := capture(96, true, "off", "automatic", 3, nil, func(name string, img *image.NRGBA) error {
-		pixels[name] = img.NRGBAAt(48, 36)
+	err := capture(512, true, "off", "automatic", 3, nil, func(name string, img *image.NRGBA) error {
+		pixels[name] = img.NRGBAAt(256, 192)
+		// A center sample misses hard bands at probe boundaries. Check
+		// adjacent pixels inside the smooth sphere, away from its rim.
+		if name == "left" || name == "right" {
+			for y := 157; y <= 257; y++ {
+				for x := 206; x <= 306; x++ {
+					dx, dy := x-256, y-207
+					if dx*dx+dy*dy >= 50*50 {
+						continue
+					}
+					i := img.PixOffset(x, y)
+					for _, step := range []int{4, img.Stride} {
+						for channel := range 3 {
+							a, b := int(img.Pix[i+channel]), int(img.Pix[i+step+channel])
+							if max(a, b)-min(a, b) > 18 {
+								t.Fatalf("%s: abrupt sphere shading change at (%d,%d): %d to %d", name, x, y, a, b)
+							}
+						}
+					}
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
