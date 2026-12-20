@@ -1,0 +1,109 @@
+# Animated geometry in ray tracing
+
+Enable ray tracing with `gfx.Environment.RayTracing` when using packet settings,
+the High preset, or the Default preset with hardware queries requested.
+Skinned meshes and active morph targets use the same frame palettes and
+packed morph weights as the main draw. The compute shader traces sun
+shadows, ambient occlusion and reflections against the resulting triangles.
+
+## Geometry and lifetime
+
+The background worker builds an object-space bounding volume hierarchy
+(BVH) for each submesh. Both traversal paths apply the material's
+alpha cutoff after interpolating UVs in primitive order. They multiply the
+bilinearly sampled alpha at the finest resident mip by material and instance
+alpha. The engine retains non-opaque alpha planes for RGBA8, BGRA8, BC1,
+BC3 and engine-baked BC7 textures.
+
+Blended surfaces transmit a fraction of sunlight and ambient light. Mirror
+rays composite reflected layers front to back, leaving the uncovered fraction
+for environment lighting. A primary ray skips blends to find the surface
+that wrote depth. Each ray processes up to 24 intersections, counting both
+sides of closed meshes. This models opacity without bending secondary rays.
+Shader-specific
+vertex motion such as wind and custom displacements is outside this path.
+
+The portable path applies morphs before skinning and transforms the
+normals on the CPU. It refits the tree from the
+leaves up and derives world-space bounds from the refitted root. Rigid meshes
+and unweighted morphs use the original geometry when no skin is present.
+
+Instances sharing the same mesh, submesh, palette and active morph range
+reuse one refit within the frame. A new frame may reuse indices with new
+joint matrices and weights, so the renderer discards these cache entries
+between frames. Consecutive parts of one pose also share vertex processing.
+The renderer uploads posed nodes and triangles after the static region
+of each buffer. Growing a buffer restores the static data first.
+
+## Limits and fallback
+
+A frame can process up to 262,144 animated vertices and upload up to
+16 MiB of animated nodes and triangle data combined. Each complete buffer
+must fit the device's storage limits. If an animated pose exceeds these
+limits or produces non-finite vertices, that frame uses the raster path.
+The renderer logs the first such fallback and retries on the next frame.
+Instances beyond the raster joint palette limit are omitted in both paths.
+
+These limits bound per-frame CPU deformation and upload work. The
+renderer also keeps rest vertices, skin influences, quantized deltas,
+triangle indices and the original tree for each animated mesh until
+destruction. Set `Config.DisableRayTracing` when the application only needs
+rasterization to avoid building and retaining these structures.
+
+## Vulkan ray queries
+
+By default the compute shader walks the BVH. To try native traversal,
+build with `-tags trogon_rayquery`, select Vulkan and pass
+`render.Config{HardwareRayQueries: true}` to `render.New`. Both the window
+and headless device request the optional feature in tagged builds.
+Set `packet.Environment.RayTracing = true` when using no preset. When a
+preset is active, select High. After rendering a settled frame, check
+`r.HardwareRayQueriesActive()` to see which path ran.
+
+Both paths share shading, primitive order and geometry exclusions. On
+Vulkan a compute pass reads the raster vertex, palette and morph buffers.
+It runs the same morph decoder and skinning functions as rasterization,
+then writes positions and packed normals in the submesh’s triangle order.
+The ray shader and acceleration structure builder use this buffer directly.
+No CPU vertex readback or portable node upload is required. A device
+without support for this buffer or shader uses CPU deformation.
+The GPU builds one bottom-level structure (BLAS) per unique geometry
+and a top-level structure (TLAS) for its instances.
+
+| Scene change | GPU work |
+| --- | --- |
+| Camera, material or identical pose | Reuse the entire scene when placements and positions match |
+| Instance transforms only | Refit the TLAS and reuse all BLASes |
+| Changed joints or weights in one existing pose | Recompute its corners, refit its BLAS and update the TLAS |
+| Different instance count | Build a new TLAS and share unchanged BLASes |
+| New mesh, submesh, palette or active morph range | Build the newly identified geometry |
+
+The GPU path compares the last joint matrices and packed morph descriptors
+even when their packet indices stay the same. Unchanged poses skip compute
+unless the output was reallocated or their triangle offsets moved. The CPU
+fallback compares positions instead.
+Refits write to separate allocations so frames in flight can continue to
+read their own scene. The build runs on the rendering queue before the ray
+pass. Temporary buffers and source structures retire at the build fence.
+Disabling tracing or destroying a participating mesh retires the cached
+scene. Changing the list of visible instances can still reuse surviving
+geometry as long as its mesh handles stay alive.
+
+Read `r.RayBuildStats()` after rendering. `Built`, `Refit` and `Reused`
+count requested BLAS operations. `SceneReused` also indicates that no
+TLAS work was needed. All fields are zero when native tracing is inactive.
+
+An unsupported adapter or pipeline selects portable traversal. Recoverable
+build errors reconstruct the portable tree for the current frame. If its
+pose exceeds the portable budget the renderer falls back to rasterization.
+Device loss aborts the frame. The [room demo](../dynamicgi/README.md)
+checks for active hardware traversal when explicitly requested.
+
+To time completed updates on a Vulkan device, run the benchmark in the
+render module. It waits for the GPU after each update to measure the
+whole operation. The normal rendering path queues the work without that
+wait. Pass timestamps from `ProfileFrame` exclude the separate build.
+
+```sh
+GOD3_GFX_BACKEND=vulkan go test -tags trogon_rayquery -run '^$' -bench '^BenchmarkRaySceneUpdate$' -benchtime=100x -count=5 -benchmem ./wgpu
+```

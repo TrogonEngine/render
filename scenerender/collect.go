@@ -70,9 +70,7 @@ func (p *Plugin) release(h assets.Handle) {
 func (p *Plugin) sweep(published uint64) {
 	for g, e := range p.meshes {
 		if e.use.expired(published) {
-			if e.id != 0 {
-				_ = p.r.DestroyMesh(e.id)
-			}
+			p.freeMesh(e)
 			p.release(e.h)
 			delete(p.meshes, g)
 		}
@@ -80,21 +78,23 @@ func (p *Plugin) sweep(published uint64) {
 	clear(p.bound)
 	for g, e := range p.materials {
 		if e.use.expired(published) {
-			if e.id != 0 {
-				_ = p.r.DestroyMaterial(e.id)
-			}
+			p.freeMaterial(e)
 			p.release(e.h)
 			delete(p.materials, g)
 			continue
 		}
 		// A failed material reload still draws the old bindings. Protect
 		// both those IDs and the requested textures (including pending ones).
-		for _, guid := range e.wanted {
+		for slot, guid := range e.wanted {
 			if guid.IsZero() {
 				continue
 			}
 			if t := p.textures[guid]; t != nil {
-				t.used = true
+				if slot == int(assets.SlotBaseColor) && e.pages != nil && e.pages.guid == guid {
+					t.paged = true
+				} else {
+					t.used = true
+				}
 			}
 		}
 		for _, id := range [...]gfx.TextureID{e.tex.BaseColor, e.tex.MetallicRoughness, e.tex.Normal, e.tex.Occlusion, e.tex.Emissive} {
@@ -104,8 +104,14 @@ func (p *Plugin) sweep(published uint64) {
 		}
 	}
 	for g, e := range p.textures {
-		if e.used || p.bound[e.id] {
-			e.used = false
+		if e.paged && !e.used && e.id != 0 && !p.bound[e.id] {
+			// A live switch to virtual textures can release the old full
+			// upload only after every material has switched successfully.
+			_ = p.r.DestroyTexture(e.id)
+			e.id, e.rev, e.nextLevels, e.pagesOnly = 0, 0, 0, true
+		}
+		if e.used || e.paged || p.bound[e.id] {
+			e.used, e.paged = false, false
 			continue
 		}
 		if e.id != 0 {

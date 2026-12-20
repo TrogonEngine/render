@@ -1,0 +1,358 @@
+package dynamicgi
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/gfx"
+)
+
+// Sources retains the same immutable CPU assets passed to CreateMesh and
+// CreateMaterial. An instance with material zero uses the white default.
+// Supply all visible handles, including off-camera shadow casters.
+type Sources struct {
+	Meshes    map[gfx.MeshID]*gfx.MeshData
+	Materials map[gfx.MaterialID]*gfx.MaterialDesc
+}
+
+type triangle struct{ a, e1, e2, albedo, emission mgl32.Vec3 }
+type node struct {
+	lo, hi               mgl32.Vec3
+	escape, first, count int
+}
+type world struct {
+	tris  []triangle
+	nodes []node
+	sun   gfx.DirectionalLight
+	lamps []emitter
+}
+
+// A changed light only needs a new settings buffer. Compare mesh identities,
+// instance parameters and animation data before touching vertex buffers.
+type part struct {
+	gfx.Instance
+	mesh   *gfx.MeshData
+	alpha  gfx.AlphaMode
+	params gfx.MaterialParams
+}
+
+// Scene owns a mesh-based probe grid. Use it on the render thread and
+// Close it before releasing its device.
+type Scene struct {
+	grid           *Grid
+	bounces        int
+	world          world
+	parts, staging []part
+	morphs         []gfx.MorphWeight
+	palettes       []gfx.Palette
+	joints         []mgl32.Mat4
+	scratch        []triangle
+	positions      []mgl32.Vec3
+	gpu            *compute
+}
+
+// NewScene sets the diffuse path length in surface hits, including the
+// first visible bounce. The optional baseline is added after projection.
+func NewScene(volume gfx.IrradianceVolume, rays, bounces int) (*Scene, error) {
+	if bounces < 1 || bounces > 8 {
+		return nil, fmt.Errorf("dynamicgi: expected 1 to 8 bounces")
+	}
+	g, err := New(volume, rays)
+	if err != nil {
+		return nil, err
+	}
+	return &Scene{grid: g, bounces: bounces}, nil
+}
+
+// Volume is the last CPU snapshot. When Compute is used, it describes the
+// resident grid and its initial coefficients. Updated SH stays on the GPU.
+func (s *Scene) Volume() *gfx.IrradianceVolume { return s.grid.Volume() }
+
+// Close waits only for the last compute dispatch that reads the scene.
+func (s *Scene) Close() error {
+	if s.gpu == nil {
+		return nil
+	}
+	err := s.gpu.close()
+	s.gpu = nil
+	s.grid.pending = len(s.grid.base)
+	return err
+}
+
+// Update projects the current packet into immutable CPU snapshots. It
+// returns the remaining probe count for an unchanged scene.
+func (s *Scene) Update(p *gfx.FramePacket, src Sources, budget int) (int, error) {
+	g := s.grid
+	if s.gpu != nil {
+		return g.pending, fmt.Errorf("dynamicgi: close GPU scene before switching to CPU")
+	}
+	if err := s.prepare(p, src, budget); err != nil {
+		return g.pending, err
+	}
+	if g.pending == 0 {
+		return 0, nil
+	}
+	v := *g.current
+	v.SH = slices.Clone(v.SH)
+	n := min(g.pending, budget)
+	for i := range n {
+		idx := (i + g.next) % len(g.base)
+		at := probe(&v, idx)
+		c := projectRays(g.base[idx], g.dirs, func(i int, d mgl32.Vec3) mgl32.Vec3 {
+			return s.trace(at, d, uint32(i))
+		})
+		if !validCoefficients(c) {
+			return g.pending, fmt.Errorf("dynamicgi: non-finite lighting at probe %d", idx)
+		}
+		v.SH[idx] = c
+	}
+	v.Version++
+	g.current = &v
+	g.next = (g.next + n) % len(g.base)
+	g.pending -= n
+	return g.pending, nil
+}
+
+func probe(v *gfx.IrradianceVolume, index int) (at mgl32.Vec3) {
+	for axis, count := range v.Res {
+		t := float32(.5)
+		if count > 1 {
+			t = float32(index%count) / float32(count-1)
+		}
+		at[axis] = v.Min[axis] + (v.Max[axis]-v.Min[axis])*t
+		index /= count
+	}
+	return at
+}
+
+func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
+	if budget < 1 || p == nil {
+		return fmt.Errorf("dynamicgi: expected a packet and a positive probe budget")
+	}
+	sun := p.Sun
+	if !nonnegative(sun.Color) || !finite(sun.Direction.Len()) {
+		return fmt.Errorf("dynamicgi: invalid sun")
+	}
+	if sun.Direction.Len() > 0 {
+		sun.Direction = sun.Direction.Normalize()
+	} else {
+		sun.Color = mgl32.Vec3{}
+	}
+	s.staging = s.staging[:0]
+	for i, in := range p.Instances {
+		m := src.Meshes[in.Mesh]
+		if m == nil {
+			return fmt.Errorf("dynamicgi: instance %d: missing mesh %d", i, in.Mesh)
+		}
+		item := part{Instance: in, mesh: m, params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}}}
+		if in.Material != 0 {
+			d := src.Materials[in.Material]
+			if d == nil {
+				return fmt.Errorf("dynamicgi: instance %d: missing material %d", i, in.Material)
+			}
+			item.alpha, item.params = d.Alpha, d.Params
+		}
+		s.staging = append(s.staging, item)
+	}
+	w := &s.world
+	geometryChanged := !slices.Equal(s.parts, s.staging) || !slices.Equal(s.morphs, p.Morphs) || !slices.Equal(s.palettes, p.Palettes) || !slices.Equal(s.joints, p.Joints)
+	lightsChanged := sun != w.sun || len(p.Lights) != len(w.lamps)
+	if !lightsChanged {
+		for j, l := range p.Lights {
+			if l != w.lamps[j].Light {
+				lightsChanged = true
+				break
+			}
+		}
+	}
+	if !geometryChanged && !lightsChanged {
+		return nil
+	}
+	if geometryChanged {
+		s.scratch = s.scratch[:0]
+		for i := range s.staging {
+			if err := s.appendMesh(p, &s.staging[i]); err != nil {
+				return fmt.Errorf("dynamicgi: instance %d: %w", i, err)
+			}
+		}
+	}
+	if lightsChanged {
+		_, lamps, err := prepare(nil, p.Lights)
+		if err != nil {
+			return err
+		}
+		w.sun, w.lamps = sun, lamps
+	}
+	if geometryChanged {
+		s.parts, s.staging = s.staging, s.parts
+		clear(s.staging)
+		s.morphs = append(s.morphs[:0], p.Morphs...)
+		s.palettes = append(s.palettes[:0], p.Palettes...)
+		s.joints = append(s.joints[:0], p.Joints...)
+		w.tris, s.scratch = s.scratch, w.tris
+		w.nodes = w.nodes[:0]
+		if len(w.tris) > 0 {
+			w.build(0, len(w.tris))
+		}
+		if s.gpu != nil {
+			s.gpu.dirty = true
+		}
+	}
+	s.grid.pending = len(s.grid.base)
+	return nil
+}
+
+func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
+	m, params, in := item.mesh, item.params, &item.Instance
+	if item.alpha == gfx.AlphaBlend || item.alpha == gfx.AlphaMask && params.BaseColor[3]*in.Color[3] < cutoff(params.AlphaCutoff) {
+		return nil
+	}
+	var albedo mgl32.Vec3
+	for c := range albedo {
+		albedo[c] = min(float32(1), in.Color[c]*params.BaseColor[c]*(1-params.Metallic))
+	}
+	if !nonnegative(albedo) || !nonnegative(params.Emissive) {
+		return fmt.Errorf("invalid reflectance or emission")
+	}
+	indices := m.Indices
+	if len(m.Submeshes) > 0 {
+		if uint64(in.Submesh) >= uint64(len(m.Submeshes)) {
+			return fmt.Errorf("invalid submesh")
+		}
+		r := m.Submeshes[in.Submesh]
+		if uint64(r.First)+uint64(r.Count) > uint64(len(indices)) {
+			return fmt.Errorf("invalid index range")
+		}
+		indices = indices[r.First:][:r.Count]
+	} else if in.Submesh != 0 {
+		return fmt.Errorf("invalid submesh")
+	}
+	stride := m.Format.Floats()
+	n := len(m.Vertices) / stride
+	if (m.Format != gfx.MeshPosNormal && m.Format != gfx.MeshPosNormalUVTangent) || len(m.Vertices)%stride != 0 || len(indices)%3 != 0 {
+		return fmt.Errorf("invalid triangle data")
+	}
+	var joints []mgl32.Mat4
+	if len(m.Skin) != 0 {
+		if len(m.Skin) != n || in.Palette == 0 || uint64(in.Palette) > uint64(len(p.Palettes)) {
+			return fmt.Errorf("invalid skin")
+		}
+		pal := p.Palettes[in.Palette-1]
+		end := uint64(pal.First) + uint64(pal.Count)
+		if pal.Count == 0 || pal.Count > gfx.MaxPaletteJoints || end > uint64(len(p.Joints)) {
+			return fmt.Errorf("invalid palette")
+		}
+		if end > gfx.MaxFrameJoints {
+			return nil // The raster and ray passes omit the entire instance.
+		}
+		joints = p.Joints[pal.First:end]
+	}
+	pos := slices.Grow(s.positions[:0], n)[:n]
+	s.positions = pos
+	for j := range n {
+		pos[j] = mgl32.Vec3(m.Vertices[j*stride:][:3])
+	}
+	if err := deform(p, in, m, pos, joints); err != nil {
+		return err
+	}
+	for j, v := range pos {
+		pos[j] = in.Transform.Mul4x1(v.Vec4(1)).Vec3()
+		if !valid(pos[j]) {
+			return fmt.Errorf("invalid world vertex")
+		}
+	}
+	for j := 0; j < len(indices); j += 3 {
+		i0, i1, i2 := indices[j], indices[j+1], indices[j+2]
+		if uint64(max(i0, i1, i2)) >= uint64(n) {
+			return fmt.Errorf("invalid index")
+		}
+		a := pos[i0]
+		e1, e2 := pos[i1].Sub(a), pos[i2].Sub(a)
+		area := e1.Cross(e2).LenSqr()
+		if !finite(area) {
+			return fmt.Errorf("invalid face")
+		}
+		if area == 0 {
+			continue
+		}
+		s.scratch = append(s.scratch, triangle{a, e1, e2, albedo, params.Emissive})
+	}
+	return nil
+}
+
+func cutoff(x float32) float32 {
+	if x == 0 {
+		return .5
+	}
+	return x
+}
+
+// Match the renderer's active-target budget. Normal-only and tangent-only
+// targets use slots too, while targets with all-zero deltas are discarded.
+func hasDeltas(target *gfx.MorphTarget) bool {
+	for _, deltas := range [...][][3]float32{target.Position, target.Normal, target.Tangent} {
+		for _, d := range deltas {
+			if d != ([3]float32{}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func deform(p *gfx.FramePacket, in *gfx.Instance, m *gfx.MeshData, pos []mgl32.Vec3, joints []mgl32.Mat4) error {
+	if r := in.Morphs; r.Count > 0 {
+		if uint64(r.First)+uint64(r.Count) > uint64(len(p.Morphs)) {
+			return fmt.Errorf("invalid morph weights")
+		}
+		var active []gfx.MorphWeight
+		for _, w := range p.Morphs[r.First:][:r.Count] {
+			if w.Weight != 0 && finite(w.Weight) && uint64(w.Target) < uint64(len(m.Morphs)) && hasDeltas(&m.Morphs[w.Target]) {
+				active = append(active, w)
+			}
+		}
+		slices.SortFunc(active, func(a, b gfx.MorphWeight) int {
+			if k := cmp.Compare(math.Abs(float64(b.Weight)), math.Abs(float64(a.Weight))); k != 0 {
+				return k
+			}
+			return cmp.Compare(a.Target, b.Target)
+		})
+		for _, w := range active[:min(len(active), gfx.MaxActiveMorphs)] {
+			target := m.Morphs[w.Target]
+			if len(target.Position) == 0 {
+				continue
+			}
+			if len(target.Position) != len(target.Vertices) {
+				return fmt.Errorf("invalid morph deltas")
+			}
+			for i, j := range target.Vertices {
+				if uint64(j) >= uint64(len(pos)) {
+					return fmt.Errorf("invalid morph vertex")
+				}
+				pos[j] = pos[j].Add(mgl32.Vec3(target.Position[i]).Mul(w.Weight))
+			}
+		}
+	}
+	for i, inf := range m.Skin {
+		var total float32
+		var v mgl32.Vec3
+		for k, w := range inf.Weights {
+			if w == 0 {
+				continue
+			}
+			if w < 0 || !finite(w) || int(inf.Joints[k]) >= len(joints) {
+				return fmt.Errorf("invalid influence")
+			}
+			v = v.Add(joints[inf.Joints[k]].Mul4x1(pos[i].Vec4(1)).Vec3().Mul(w))
+			total += w
+		}
+		if total == 0 {
+			return fmt.Errorf("empty influence")
+		}
+		pos[i] = v.Mul(1 / total)
+	}
+	return nil
+}

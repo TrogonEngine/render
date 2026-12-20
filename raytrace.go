@@ -2,6 +2,7 @@ package render
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -18,10 +19,10 @@ import (
 )
 
 // Real-time ray tracing (decision 0017, [gfx.Environment.RayTracing]). The
-// scene is a two-level BVH: one per mesh in object space (built once, on
-// the background builder after the mesh is created: a large mesh takes
-// long enough to hitch a frame, §15.18) and one over the frame's instances
-// (rebuilt every frame, which is cheap: it has one leaf per instance). A
+// background builder constructs object-space BVHs for each submesh (§15.18).
+// Portable traversal refits those trees for animated poses and builds a
+// top-level BVH with one leaf per instance. Native traversal shares the
+// primitive order and queues incremental updates on the device. A
 // mesh whose BVH is not built yet casts no rays' shadows and makes the
 // frame incomplete, so captures wait for it. A compute pass
 // traces each pixel's sun shadow, ambient occlusion and mirror reflection
@@ -239,16 +240,52 @@ func appendNodes(dst []byte, nodes []bvhNode, stop *atomic.Bool) []byte {
 // rtMesh is a mesh's BVH: nodes and their triangles (three corners each,
 // with the corner's normal octahedron-encoded in w), encoded for the GPU.
 type rtMesh struct {
-	nodes, tris   []byte
-	nNodes, nTris uint32
-	lo, hi        mgl32.Vec3
-	// Offsets of the nodes and triangles in the scene's buffers.
+	nodes, tris     []byte
+	nNodes, nTris   uint32
+	nodeOff, triOff uint32
+	parts           []rtPart
+	deform          *rtDeform
+}
+
+// A separate root per submesh keeps adjacent materials out of each
+// other's rays. Animated parts keep their topology in leaf order.
+type rtPart struct {
+	uv []byte
+	rtGeometry
+	tree    []bvhNode
+	corners []uint32
+}
+
+// rtGeometry locates one rigid mesh or one pose in the scene's buffers.
+type rtGeometry struct {
+	lo, hi          mgl32.Vec3
 	nodeOff, triOff uint32
 }
 
-// newRTMesh builds the BVH of a mesh's triangles. It gives up early,
-// returning nil, once stop is set.
-func newRTMesh(m *gfx.MeshData, stop *atomic.Bool) *rtMesh {
+// build constructs the submesh BVHs and returns nil on cancellation.
+func (j bvhJob) build(stop *atomic.Bool) *rtMesh {
+	m := j.m
+	rm := &rtMesh{}
+	if len(m.Skin) != 0 || len(j.deltas) != 0 {
+		rm.deform = newRTDeform(m, j.deltas, stop)
+		if rm.deform == nil {
+			return nil
+		}
+	}
+	ranges := m.Submeshes
+	if len(ranges) == 0 {
+		ranges = []gfx.IndexRange{{Count: uint32(len(m.Indices))}}
+	}
+	rm.parts = make([]rtPart, len(ranges))
+	for i, sub := range ranges {
+		if !rm.buildPart(&rm.parts[i], m, m.Indices[sub.First:][:sub.Count], stop) {
+			return nil
+		}
+	}
+	return rm
+}
+
+func (rm *rtMesh) buildPart(part *rtPart, m *gfx.MeshData, indices []uint32, stop *atomic.Bool) bool {
 	stride := m.Format.Floats()
 	pos := func(i uint32) mgl32.Vec3 {
 		v := m.Vertices[int(i)*stride:]
@@ -259,64 +296,102 @@ func newRTMesh(m *gfx.MeshData, stop *atomic.Bool) *rtMesh {
 		return mgl32.Vec4{v[0], v[1], v[2], math.Float32frombits(octNormal(mgl32.Vec3{v[3], v[4], v[5]}))}
 	}
 	b := bvhBuilder{stop: stop}
-	nt := len(m.Indices) / 3
+	nt := len(indices) / 3
 	for t := range nt {
 		if stopped(stop, t) {
-			return nil
+			return false
 		}
-		a, c, d := pos(m.Indices[3*t]), pos(m.Indices[3*t+1]), pos(m.Indices[3*t+2])
+		a, c, d := pos(indices[3*t]), pos(indices[3*t+1]), pos(indices[3*t+2])
 		lo := mgl32.Vec3{min(a[0], c[0], d[0]), min(a[1], c[1], d[1]), min(a[2], c[2], d[2])}
 		hi := mgl32.Vec3{max(a[0], c[0], d[0]), max(a[1], c[1], d[1]), max(a[2], c[2], d[2])}
 		b.lo, b.hi = append(b.lo, lo), append(b.hi, hi)
 	}
 	b.build(4)
 	if stop != nil && stop.Load() {
-		return nil
+		return false
 	}
-	rm := &rtMesh{nodes: appendNodes(nil, b.nodes, stop), nNodes: uint32(len(b.nodes)), nTris: uint32(len(b.order)),
-		lo: b.nodes[0].lo, hi: b.nodes[0].hi}
-	if stop != nil && stop.Load() {
-		return nil
+	part.lo, part.hi = b.nodes[0].lo, b.nodes[0].hi
+	part.nodeOff, part.triOff = rm.nNodes, rm.nTris
+	rm.nNodes += uint32(len(b.nodes))
+	rm.nTris += uint32(len(b.order))
+	if rm.deform != nil {
+		part.tree = b.nodes
+		part.corners = make([]uint32, 0, len(indices))
 	}
-	rm.tris = make([]byte, 0, len(b.order)*3*16)
+	// Skinning always needs a pose. Only rigid and morph-only meshes
+	// can also use a static copy of their rest geometry on the GPU.
+	if len(m.Skin) == 0 {
+		rm.nodes = appendNodes(rm.nodes, b.nodes, stop)
+		if stop != nil && stop.Load() {
+			return false
+		}
+		rm.tris = slices.Grow(rm.tris, len(b.order)*rayTriangleSize)
+	}
+	if stride >= 8 {
+		part.uv = make([]byte, 0, len(indices)*8)
+	}
 	for j, t := range b.order {
 		if stopped(stop, j) {
-			return nil
+			return false
 		}
 		for k := range uint32(3) {
-			v := corner(m.Indices[3*t+k])
+			idx := indices[3*t+k]
+			if stride >= 8 {
+				v := m.Vertices[int(idx)*stride:]
+				part.uv = append(part.uv, make([]byte, 8)...)
+				putFloats(part.uv[len(part.uv)-8:], v[6:8])
+			}
+			if rm.deform != nil {
+				part.corners = append(part.corners, idx)
+			}
+			if len(m.Skin) != 0 {
+				continue
+			}
+			v := corner(idx)
 			rm.tris = append(rm.tris, make([]byte, 16)...)
 			putFloats(rm.tris[len(rm.tris)-16:], v[:])
 		}
 	}
-	return rm
+	return true
 }
 
 // rtScene is the ray-traced scene: the meshes' BVHs, this frame's
 // instances, and the GPU buffers they live in.
 type rtScene struct {
-	meshes map[gfx.MeshID]*rtMesh
-	dirty  bool // meshes changed: rebuild the mesh buffers
-	bvh    bvhQueue
+	coverage   rayCoverage
+	alpha      map[gfx.TextureID]rayAlpha
+	native     hardwareRays
+	meshes     map[gfx.MeshID]*rtMesh
+	dirty      bool // meshes changed: rebuild the mesh buffers
+	nodesStale bool // native traversal skipped the portable static node upload
+	bvh        bvhQueue
 
 	blasNodes, blasTris, tlasNodes, instances gfx.BufferID
-	caps                                      [4]uint64 // the buffers' sizes
+	caps                                      [5]uint64 // the buffers' sizes
 	gen                                       uint64    // bumped when a buffer is replaced
 
-	pipe   gfx.PipelineID
-	failed bool
-	on     bool // this frame traces rays
+	pipe       gfx.PipelineID
+	failed     bool
+	on         bool // this frame traces rays
+	warnedPose bool
 
-	tlas      bvhBuilder
-	inst      []gpuRtInstance
-	instOrder []int32
-	scratch   []byte
+	tlas                    bvhBuilder
+	inst                    []gpuRtInstance
+	instOrder               []int32
+	geometry                []rtGeometry
+	poses                   rtPoses
+	gpu                     rayDeformer
+	staticNodes, staticTris uint64 // byte lengths of the rigid prefixes
+	scratch                 []byte
 }
 
 // addMesh queues a mesh's BVH to be built on the background builder,
 // from a copy of its vertices and indices.
-func (s *rtScene) addMesh(id gfx.MeshID, m *gfx.MeshData, log *slog.Logger) {
-	s.bvh.add(id, &gfx.MeshData{Format: m.Format, Vertices: slices.Clone(m.Vertices), Indices: slices.Clone(m.Indices)}, log)
+func (s *rtScene) addMesh(id gfx.MeshID, m *gfx.MeshData, deltas []uint32, log *slog.Logger) {
+	// The mesh upload already owns its packed morph deltas.
+	data := &gfx.MeshData{Format: m.Format, Vertices: slices.Clone(m.Vertices), Indices: slices.Clone(m.Indices),
+		Submeshes: slices.Clone(m.Submeshes), Skin: slices.Clone(m.Skin)}
+	s.bvh.add(bvhJob{id: id, m: data, deltas: deltas}, log)
 }
 
 func (s *rtScene) removeMesh(id gfx.MeshID) {
@@ -327,11 +402,12 @@ func (s *rtScene) removeMesh(id gfx.MeshID) {
 	}
 }
 
-// collect takes the BVHs the background builder finished, for meshes that
-// still exist. It allocates only when one arrives.
-func (r *Renderer) collectBVHs() {
+// collectBVHs takes the completed BVHs of meshes that still exist and
+// reports whether more builds are pending.
+func (r *Renderer) collectBVHs() bool {
 	s := &r.rt
-	for _, d := range s.bvh.take() {
+	done, pending := s.bvh.take()
+	for _, d := range done {
 		if _, ok := r.meshes.Get(meshHandle(d.id)); !ok || d.m == nil {
 			continue // destroyed meanwhile
 		}
@@ -341,6 +417,7 @@ func (r *Renderer) collectBVHs() {
 		s.meshes[d.id] = d.m
 		s.dirty = true
 	}
+	return pending
 }
 
 // bvhQueue builds mesh BVHs on a background task (§5.6: a TaskGroup the
@@ -360,8 +437,9 @@ type bvhQueue struct {
 }
 
 type bvhJob struct {
-	id gfx.MeshID
-	m  *gfx.MeshData
+	id     gfx.MeshID
+	m      *gfx.MeshData
+	deltas []uint32
 }
 
 type bvhDone struct {
@@ -369,13 +447,13 @@ type bvhDone struct {
 	m  *rtMesh
 }
 
-func (q *bvhQueue) add(id gfx.MeshID, m *gfx.MeshData, log *slog.Logger) {
+func (q *bvhQueue) add(job bvhJob, log *slog.Logger) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return
 	}
-	q.queue = append(q.queue, bvhJob{id, m})
+	q.queue = append(q.queue, job)
 	// The browser renderer grants work only on frames requesting rays.
 	if runtime.GOOS != "js" {
 		q.wakeLocked(log)
@@ -436,17 +514,15 @@ func (q *bvhQueue) stats() (pending int, built uint64) {
 	return pending, q.built
 }
 
-// take returns the finished BVHs and forgets them; nil when there are
-// none.
-func (q *bvhQueue) take() []bvhDone {
+// take returns the finished BVHs and reports whether more are pending.
+func (q *bvhQueue) take() ([]bvhDone, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.done) == 0 {
-		return nil
-	}
 	d := q.done
 	q.done = nil
-	return d
+	// Capture pending work under the same lock: a build finishing
+	// after take cannot participate until the next frame.
+	return d, len(q.queue) > 0 || q.building != 0
 }
 
 func (q *bvhQueue) worker(ctx context.Context) error {
@@ -467,7 +543,7 @@ func (q *bvhQueue) worker(ctx context.Context) error {
 		q.queue = q.queue[1:]
 		q.building = j.id
 		q.mu.Unlock()
-		m := newRTMesh(j.m, &q.stop)
+		m := j.build(&q.stop)
 		q.mu.Lock()
 		if q.building == j.id && m != nil { // not removed meanwhile
 			q.done = append(q.done, bvhDone{j.id, m})
@@ -496,7 +572,8 @@ func (q *bvhQueue) close() error {
 func (r *Renderer) rtEnsure(k int, dst *gfx.BufferID, label string, size uint64) error {
 	s := &r.rt
 	size = max(size, 256)
-	if *dst != 0 && s.caps[k] >= size {
+	vertexOutput := k == 1 && s.gpu.bytes != 0
+	if *dst != 0 && s.caps[k] >= size && (!vertexOutput || *dst == s.gpu.output) {
 		return nil
 	}
 	limit := r.cullLimit()
@@ -507,8 +584,14 @@ func (r *Renderer) rtEnsure(k int, dst *gfx.BufferID, label string, size uint64)
 	for capacity < size {
 		capacity = min(capacity*2, limit)
 	}
-	b, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: label, Size: capacity,
-		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemMesh})
+	create := r.dev.CreateBuffer
+	usage := gfx.BufferStorage | gfx.BufferCopyDst
+	if vertexOutput {
+		create = r.dev.(rayVertexDevice).CreateRayVertexBuffer
+		usage |= gfx.BufferCopySrc
+	}
+	b, err := create(&gfx.BufferDesc{Label: label, Size: capacity,
+		Usage: usage, Tag: gfx.MemMesh})
 	if err != nil {
 		return err
 	}
@@ -516,44 +599,42 @@ func (r *Renderer) rtEnsure(k int, dst *gfx.BufferID, label string, size uint64)
 		r.Defer(dst.Resource())
 	}
 	*dst, s.caps[k] = b, capacity
+	if k == 1 {
+		s.gpu.output = 0
+		if vertexOutput {
+			s.gpu.output = b
+		}
+	}
 	s.gen++
 	return nil
 }
 
-// prepareRayTracing uploads the scene for this frame's rays: the meshes'
-// BVHs when they changed, and the instances' BVH.
+// prepareRayTracing selects traversal, updates the acceleration structures
+// and uploads the current frame's shading data.
 func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 	s := &r.rt
-	r.collectBVHs()
+	s.native.active = false
+	if s.native.group != 0 {
+		defer func() {
+			if !s.native.active {
+				s.native.releaseScene(r)
+			}
+		}()
+	}
+	pending := r.collectBVHs()
 	enabled := p.Environment.RayTracing
 	if r.stats.Preset != "" {
-		enabled = r.stats.Preset == "High"
+		enabled = r.presetRays()
 	}
 	s.on = r.builtins && !r.cfg.DisableRayTracing && enabled && !r.opts.noShadows && !r.opts.noAO && !s.failed
-	var pending bool
 	if runtime.GOOS == "js" {
 		pending = s.bvh.browserFrame(s.on, r.log)
-	} else if s.on {
-		pending = s.bvh.pending() > 0
 	}
 	if !s.on {
 		return nil
 	}
 	if pending {
 		r.incomplete = true // a mesh's BVH is still being built
-		traced := false
-		for i := range p.Instances {
-			if _, ok := s.meshes[p.Instances[i].Mesh]; ok && r.morphs.state(int32(i)) == 0 {
-				traced = true
-				break
-			}
-		}
-		if !traced {
-			// Nothing to trace yet: draw this frame without ray tracing
-			// rather than trace an empty scene.
-			s.on = false
-			return nil
-		}
 	}
 	if s.pipe == 0 {
 		if err := r.buildRTPipeline(); err != nil {
@@ -562,59 +643,128 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 			return nil
 		}
 	}
-	if s.dirty || s.blasNodes == 0 {
-		ids := make([]gfx.MeshID, 0, len(s.meshes))
-		for id := range s.meshes {
-			ids = append(ids, id)
-		}
-		slices.Sort(ids)
-		var nodes, tris []byte
-		var nodeOff, triOff uint32
-		for _, id := range ids {
-			m := s.meshes[id]
-			m.nodeOff, m.triOff = nodeOff, triOff
-			nodes = append(nodes, m.nodes...)
-			tris = append(tris, m.tris...)
-			nodeOff += m.nNodes
-			triOff += m.nTris
-		}
-		if err := r.rtEnsure(0, &s.blasNodes, "rt.blas_nodes", uint64(len(nodes))); err != nil {
+	if s.dirty {
+		s.layoutStatic()
+	}
+	// Native traversal indexes the shader records directly in packet order.
+	// Only prepare portable tree data when it will actually be consumed.
+	var native gfx.RayQueryDevice
+	if r.cfg.HardwareRayQueries && len(p.Instances) != 0 {
+		var err error
+		native, err = s.native.device(r)
+		if err != nil {
 			return err
 		}
-		if err := r.rtEnsure(1, &s.blasTris, "rt.blas_tris", uint64(len(tris))); err != nil {
-			return err
-		}
-		for _, w := range []struct {
-			b gfx.BufferID
-			d []byte
-		}{{s.blasNodes, nodes}, {s.blasTris, tris}} {
-			if len(w.d) > 0 {
-				if err := r.dev.WriteBuffer(w.b, 0, w.d); err != nil {
-					return err
-				}
+	}
+	defer func() { clear(s.gpu.tasks) }() // joint slices belong to the frame packet
+	if err := r.collectRayGeometry(p, native != nil); err != nil || !s.on {
+		return err
+	}
+	if len(s.instOrder) == 0 && (pending || len(p.Instances) != 0) {
+		s.on = false // nothing traceable, e.g. a fully transparent scene
+		return nil
+	}
+	if native != nil {
+		if err := s.gpu.dispatch(r, p); err != nil {
+			if errors.Is(err, gfx.ErrDeviceLost) {
+				return err
+			}
+			s.gpu.failed = true
+			r.log.Warn("render: using CPU ray deformation", "err", err)
+			if err := r.collectRayGeometry(p, true); err != nil || !s.on {
+				return err
 			}
 		}
-		s.dirty = false
+		if err := s.native.prepare(r, p, native); err != nil {
+			return err
+		}
+		if !s.native.active {
+			// Recreate all node data for this frame on a failed build.
+			if err := r.collectRayGeometry(p, false); err != nil || !s.on {
+				return err
+			}
+		}
 	}
+	if err := r.uploadBLAS(); err != nil {
+		return err
+	}
+	return r.uploadRayInstances(p)
+}
+
+func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
+	s := &r.rt
+	s.poses.reset()
+	s.gpu.reset(r, native)
+	s.geometry = s.geometry[:0]
 	// The instances' BVH, over their world-space boxes.
 	t := &s.tlas
 	t.lo, t.hi = t.lo[:0], t.hi[:0]
+	t.order, t.nodes = t.order[:0], t.nodes[:0]
 	s.instOrder = s.instOrder[:0]
 	for i := range p.Instances {
 		in := &p.Instances[i]
 		m, ok := s.meshes[in.Mesh]
-		if !ok || r.morphs.state(int32(i)) != 0 {
-			continue // the rays know no morphed shape
+		if !ok || uint64(in.Submesh) >= uint64(len(m.parts)) {
+			continue
 		}
-		lo, hi := transformBox(in.Transform, m.lo, m.hi)
-		t.lo, t.hi = append(t.lo, lo), append(t.hi, hi)
+		if mat, valid := r.material(in.Material); valid && mat.blend && mat.base[3]*in.Color[3] <= 0 {
+			continue
+		}
+		part := &m.parts[in.Submesh]
+		g := part.rtGeometry
+		g.nodeOff += m.nodeOff
+		g.triOff += m.triOff
+		state := r.morphs.state(int32(i))
+		if m.deform != nil && (len(m.deform.skin) != 0 || state != 0) {
+			var joints []mgl32.Mat4
+			if len(m.deform.skin) != 0 {
+				mesh, valid := r.meshes.Get(meshHandle(in.Mesh))
+				if !valid {
+					continue
+				}
+				var err error
+				joints, err = jointsOf(p, in, mesh)
+				if err != nil {
+					return err
+				}
+				if joints == nil {
+					continue // over the raster palette limit
+				}
+			}
+			g, ok = s.pose(m.deform, part, in, joints, state, r.morphs.data, r.cullLimit(), native)
+			if !ok {
+				// Keep raster shadows and AO for the whole frame if a
+				// pose would exceed the budget or has invalid bounds.
+				if !s.warnedPose {
+					r.log.Warn("render: using raster shadows and AO because animated ray geometry exceeded the frame budget or produced invalid bounds", "mesh", in.Mesh)
+					s.warnedPose = true
+				}
+				s.on = false
+				return nil
+			}
+		}
+		s.geometry = append(s.geometry, g)
+		if native {
+			t.order = append(t.order, uint32(len(s.instOrder)))
+		} else {
+			lo, hi := transformBox(in.Transform, g.lo, g.hi)
+			t.lo, t.hi = append(t.lo, lo), append(t.hi, hi)
+		}
 		s.instOrder = append(s.instOrder, int32(i))
 	}
-	t.build(1) // the trace expects one instance a leaf
+	return nil
+}
+
+func (r *Renderer) uploadRayInstances(p *gfx.FramePacket) error {
+	s := &r.rt
+	t := &s.tlas
+	if !s.native.active {
+		t.build(1) // portable traversal expects one instance per leaf
+	}
 	s.inst = s.inst[:0]
 	for _, k := range t.order {
 		in := &p.Instances[s.instOrder[k]]
-		m := s.meshes[in.Mesh]
+		m := s.geometry[k]
 		inv := in.Transform.Inv()
 		// The colour reflections show, and in w the roughness (the trace
 		// reflects only glossy surfaces).
@@ -625,6 +775,9 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 		s.inst = append(s.inst, gpuRtInstance{Inv0: inv.Row(0), Inv1: inv.Row(1), Inv2: inv.Row(2),
 			Offsets: [4]uint32{m.nodeOff, m.triOff}, Albedo: albedo})
 	}
+	if err := r.uploadCoverage(p); err != nil {
+		return err
+	}
 	if len(s.inst) == 0 {
 		s.inst = append(s.inst, gpuRtInstance{})
 	}
@@ -632,8 +785,10 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 	if err := r.rtEnsure(2, &s.tlasNodes, "rt.tlas_nodes", uint64(len(s.scratch))); err != nil {
 		return err
 	}
-	if err := r.dev.WriteBuffer(s.tlasNodes, 0, s.scratch); err != nil {
-		return err
+	if len(s.scratch) != 0 {
+		if err := r.dev.WriteBuffer(s.tlasNodes, 0, s.scratch); err != nil {
+			return err
+		}
 	}
 	s.scratch = s.scratch[:0]
 	for i := range s.inst {
@@ -644,7 +799,10 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 	if err := r.rtEnsure(3, &s.instances, "rt.instances", uint64(len(s.scratch))); err != nil {
 		return err
 	}
-	return r.dev.WriteBuffer(s.instances, 0, s.scratch)
+	if err := r.dev.WriteBuffer(s.instances, 0, s.scratch); err != nil {
+		return err
+	}
+	return nil
 }
 
 // transformBox returns the world box of an object box under m.
@@ -710,12 +868,16 @@ func (r *Renderer) buildRTPipeline() error {
 }
 
 func (s *rtScene) free(r *Renderer) {
-	for _, b := range []*gfx.BufferID{&s.blasNodes, &s.blasTris, &s.tlasNodes, &s.instances} {
+	s.native.free(r)
+	s.gpu.free(r)
+	s.meshes, s.geometry, s.poses = nil, nil, rtPoses{}
+	for _, b := range []*gfx.BufferID{&s.blasNodes, &s.blasTris, &s.tlasNodes, &s.instances, &s.coverage.buffer} {
 		if *b != 0 {
 			r.Defer(b.Resource())
 			*b = 0
 		}
 	}
+	s.alpha, s.coverage = nil, rayCoverage{}
 	if s.pipe != 0 {
 		r.Defer(s.pipe.Resource())
 		s.pipe = 0
@@ -748,7 +910,7 @@ func (r *Renderer) rtGroup(t *viewTargets) (gfx.BindGroupID, error) {
 	if t.rtTrace != 0 && t.rtGen == s.gen {
 		return t.rtTrace, nil
 	}
-	b := rtComputeBindings{RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
+	b := rtComputeBindings{RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
 		RtInstances: s.instances, RtOut: t.rtOut, RtIrradiance: r.shared.envIrr, RtSampler: r.shared.clampSampler}
 	g, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "rt.trace", Layout: r.lay.rtCompute, Entries: b.entries()})
 	if err != nil {
@@ -782,9 +944,16 @@ func (p rtPass) Encode(ctx *gfx.PassContext) error {
 	}
 	c := ctx.Cmds
 	c.BeginCompute()
-	c.SetPipeline(r.rt.pipe)
+	pipe := r.rt.pipe
+	if r.rt.native.active {
+		pipe = r.rt.native.pipe
+	}
+	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, g)
+	if r.rt.native.active {
+		c.SetBindGroup(2, r.rt.native.group)
+	}
 	c.Dispatch(((t.w+1)/2+7)/8, ((t.h+1)/2+7)/8, 1)
 	c.EndPass()
 	// Until a resolve pipeline is built: no occlusion, no shadow, no hits.

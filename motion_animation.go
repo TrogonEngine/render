@@ -1,0 +1,149 @@
+package render
+
+import (
+	"fmt"
+
+	"github.com/trogonengine/core/contracts/gfx"
+)
+
+// Each binding contains the previous packet followed by this packet. Joint
+// matrices are followed by the old model transforms of tracked skinned parts.
+// Keep offsets in motionPose relative to a single packet so reordering the
+// next packet's palettes, instances or morph weights cannot change history.
+type motionStorage struct {
+	data       []byte
+	begin, end int
+	buf        gfx.BufferID
+	capacity   uint64
+}
+
+func (s *motionStorage) finish(ok bool) {
+	if ok && s.end != 0 {
+		s.data = s.data[:copy(s.data, s.data[s.begin:s.end])]
+	} else {
+		s.data = s.data[:0]
+	}
+	s.begin, s.end = 0, 0
+}
+
+func (s *motionStorage) skin(p *gfx.FramePacket, dst []byte, palette uint32, prev motionPose, valid bool) error {
+	if s.end == 0 {
+		s.begin = len(s.data)
+		joints := p.Joints[:min(len(p.Joints), gfx.MaxFrameJoints)]
+		for i := range joints {
+			at := len(s.data)
+			s.data = append(s.data, make([]byte, jointStride)...)
+			putFloats(s.data[at:], joints[i][:])
+		}
+		s.end = len(s.data)
+	}
+	palette += uint32(s.begin / jointStride)
+	putU32(dst[84:], palette)
+	if !valid {
+		// Keep joint reads in range. The zero old model marks invalid history.
+		prev.palette = palette
+	}
+	at := len(s.data)
+	if at/jointStride >= 1<<24 { // exact integer range of the vec2 vertex input
+		return fmt.Errorf("render: too many motion matrices")
+	}
+	putF32(dst[instanceStride:], float32(prev.palette))
+	putF32(dst[instanceStride+4:], float32(at/jointStride))
+	s.data = append(s.data, make([]byte, jointStride)...)
+	putFloats(s.data[at:], prev.model[:])
+	return nil
+}
+
+func (s *motionStorage) morph(weights, dst []byte, shape, previous uint32) error {
+	if s.end == 0 {
+		s.begin = len(s.data)
+		s.data = append(s.data, weights...)
+		s.end = len(s.data)
+		if s.end/gpuMorphActiveSize > 1<<(32-morphCountBits) {
+			return fmt.Errorf("render: too many motion weights")
+		}
+	}
+	putU32(dst[80:], previous)
+	if shape != 0 {
+		putU32(dst[96:], shape+uint32(s.begin/gpuMorphActiveSize)<<morphCountBits)
+	}
+	return nil
+}
+
+func (s *motionStream) removeMesh(r *Renderer, id gfx.MeshID) {
+	if g := s.shapes[id]; g != 0 {
+		r.Defer(g.Resource())
+		delete(s.shapes, id)
+	}
+}
+
+func (s *motionStream) releaseGroups(r *Renderer) {
+	r.Defer(s.skin.Resource())
+	s.skin = 0
+	for id := range s.shapes {
+		s.removeMesh(r, id)
+	}
+}
+
+func (s *motionStream) uploadStorage(r *Renderer, store *motionStorage, label string) error {
+	if store.end == 0 {
+		return nil
+	}
+	if n := uint64(len(store.data)); n > store.capacity {
+		capacity := min(uint64(cap(store.data)), r.cullLimit())
+		if n > capacity {
+			return fmt.Errorf("render: %s exceeds storage buffer limit", label)
+		}
+		buf, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: label, Size: capacity, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemInstance})
+		if err != nil {
+			return err
+		}
+		s.releaseGroups(r)
+		r.Defer(store.buf.Resource())
+		store.buf, store.capacity = buf, capacity
+	}
+	return r.dev.WriteBuffer(store.buf, 0, store.data)
+}
+
+func (s *motionStream) uploadAnimation(r *Renderer) error {
+	if err := s.uploadStorage(r, &s.joints, "motion.joints"); err != nil {
+		return err
+	}
+	if err := s.uploadStorage(r, &s.weights, "motion.weights"); err != nil {
+		return err
+	}
+	skin := skinBindings{Joints: s.joints.buf}
+	if s.joints.end != 0 && s.skin == 0 {
+		g, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "motion.skin", Layout: r.lay.skin, Entries: skin.entries()})
+		if err != nil {
+			return err
+		}
+		s.skin = g
+	}
+	if s.weights.end == 0 {
+		return nil
+	}
+	if s.shapes == nil {
+		s.shapes = make(map[gfx.MeshID]gfx.BindGroupID)
+	}
+	for _, b := range s.batches {
+		if !b.morphed || s.shapes[b.mesh] != 0 {
+			continue
+		}
+		m, ok := r.meshes.Get(meshHandle(b.mesh))
+		if !ok {
+			continue
+		}
+		mb := morphBindings{MorphDeltas: m.morphs.deltas, MorphActive: s.weights.buf}
+		desc := gfx.BindGroupDesc{Label: "motion.morph", Layout: r.lay.morph, Entries: mb.entries()}
+		if m.joints != 0 {
+			desc.Layout, desc.Entries = r.lay.skinMorph, append(skin.entries(), desc.Entries...)
+		}
+		g, err := r.dev.CreateBindGroup(&desc)
+		if err != nil {
+			return err
+		}
+		s.shapes[b.mesh] = g
+	}
+	return nil
+}

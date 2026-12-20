@@ -386,8 +386,10 @@ func TestGrantedCapabilities(t *testing.T) {
 	if caps.Features != fromFeatures(d.dev.Features()) || caps.Limits != gpulimits.FromLimits(d.dev.Limits()) {
 		t.Fatal("caps differ from the logical device")
 	}
-	if want := d.ad.Features() & gpupolicy.OptionalFeatures; d.devDesc.RequiredFeatures != want {
-		t.Fatalf("requested %#x, want supported features %#x", d.devDesc.RequiredFeatures, want)
+	want := gw.DeviceDescriptor{RequiredFeatures: d.ad.Features() & gpupolicy.OptionalFeatures}
+	requestRayQueries(&want, caps.Backend, d.ad)
+	if d.devDesc.RequiredFeatures != want.RequiredFeatures {
+		t.Fatalf("requested %#x, want supported features %#x", d.devDesc.RequiredFeatures, want.RequiredFeatures)
 	}
 	if caps.Backend == gfx.BackendVulkan && caps.Limits != gpulimits.FromLimits(d.ad.Limits()) {
 		t.Fatal("Vulkan device did not receive adapter limits")

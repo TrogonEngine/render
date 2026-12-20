@@ -59,7 +59,7 @@ func (r *Renderer) ReadIDsExcept(p *gfx.FramePacket, exclude map[uuid.UUID]bool)
 		}
 		k := m.depthKey(false)
 		k.Shader = pickShader
-		if m.mask {
+		if m.mask || m.blend {
 			k.Shader = pickMaskShader
 		}
 		k.ColorFormat = gfx.FormatRGBA8Unorm

@@ -238,7 +238,7 @@ func New(cfg Config) *Plugin {
 		WithSize(cfg.Width, cfg.Height).
 		WithResizable(!cfg.Fixed).
 		WithVSync(!cfg.NoVSync).
-		WithOptionalFeatures(gpupolicy.OptionalFeatures).
+		WithOptionalFeatures(gpupolicy.OptionalFeatures | optionalRayQueries).
 		WithContinuousRender(cfg.NeedsDraw == nil)
 	gc.PreferCanvasFormat = cfg.PreferCanvasFormat
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))

@@ -11,11 +11,36 @@ struct MotionOut {
     @location(3) @interpolate(flat) fade: f32,
 };
 
-@vertex fn vs_main(in:VSIn, @location(10) a:vec4<f32>, @location(11) b:vec4<f32>,
-                   @location(12) c:vec4<f32>, @location(13) d:vec4<f32>) -> MotionOut {
+@vertex fn vs_main(raw:VSIn,
+#ifdef SKINNED
+                   @location(13) prior:vec2<f32>,
+#else
+                   @location(10) a:vec4<f32>, @location(11) b:vec4<f32>,
+                   @location(12) c:vec4<f32>, @location(13) d:vec4<f32>,
+#endif
+                   ) -> MotionOut {
+#ifdef MORPHED
+    let in = morph(raw);
+    var last = raw;
+    last.morphs = raw.probe; // Motion has no reflection probe.
+    var before = morph(last);
+#else
+    let in = raw;
+    var before = raw;
+#endif
+#ifdef SKINNED
+    let model = joints[u32(prior.y)];
+    before.palette = u32(prior.x);
+#else
+    let model = mat4x4<f32>(a,b,c,d);
+#endif
+    before.m0 = model[0];
+    before.m1 = model[1];
+    before.m2 = model[2];
+    before.m3 = model[3];
     var v:MotionOut;
     v.clip=clip_position(in);
-    v.previous=frame.motion_previous*(mat4x4<f32>(a,b,c,d)*vec4<f32>(in.pos,1.0));
+    v.previous=frame.motion_previous*(model_of(before)*vec4<f32>(before.pos,1.0));
     v.uv=in.uv;
     v.alpha=in.color.a;
     v.fade=in.fade;

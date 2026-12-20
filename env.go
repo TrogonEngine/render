@@ -14,10 +14,11 @@ import (
 // point in a room, prefiltered like the sky into its own cube of the
 // environment arrays, and box-projected when shading (§6 indoor lighting).
 type probe struct {
-	slot     uint32 // cube index in the environment arrays, 1..MaxProbes
-	pending  bool   // to be captured at the next frame that places it
-	captured bool
-	label    string
+	slot        uint32 // cube index in the environment arrays, 1..MaxProbes
+	pending     bool   // to be captured at the next frame that places it
+	captured    bool
+	lastCapture uint64 // successful submission number
+	label       string
 }
 
 func probeHandle(id gfx.ProbeID) core.Handle[probe] { return core.Handle[probe](id) }
@@ -97,6 +98,9 @@ func (c environmentCaptures) finish(r *Renderer, err error) {
 	}
 	if c.room != 0 {
 		if err == nil {
+			if pr, ok := r.probes.Get(probeHandle(c.room)); ok {
+				pr.lastCapture = r.stats.Frames
+			}
 			r.stats.ProbeCaptures++
 		} else if pr, ok := r.probes.Get(probeHandle(c.room)); ok {
 			pr.pending, pr.captured = true, false
@@ -153,23 +157,39 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 		}
 		s.envReady, s.envSky, s.envIBL = true, sky, asset
 	}
+	// Explicit requests have priority. Otherwise refresh the most overdue
+	// room so that a fast probe cannot starve later placements.
+	selected := -1
+	var overdue uint64
 	for i := range min(len(p.Probes), MaxProbes) {
 		pl := &p.Probes[i]
 		pr, ok := r.probes.Get(probeHandle(pl.Probe))
-		if !ok || !pr.pending {
+		if !ok {
 			continue
 		}
+		if pr.pending {
+			selected = i
+			break
+		}
+		elapsed := r.stats.Frames + 1 - pr.lastCapture
+		period := uint64(pl.RefreshFrames)
+		if period != 0 && elapsed >= period && (selected < 0 || elapsed-period > overdue) {
+			selected, overdue = i, elapsed-period
+		}
+	}
+	if selected >= 0 {
+		pl := &p.Probes[selected]
+		pr, _ := r.probes.Get(probeHandle(pl.Probe))
 		ok, err := r.captureProbe(p, pl, pr.slot)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			r.incomplete = true
-			continue
+			return nil
 		}
 		pr.pending, pr.captured = false, true
 		captures.room = pl.Probe
-		break // one probe a frame
 	}
 	return nil
 }
@@ -356,7 +376,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 	// Every pipeline the capture draws with must be ready first.
 	for _, b := range r.batches {
 		m, msh, okm := r.batchObjects(b)
-		if !okm {
+		if !okm || m.blend {
 			continue
 		}
 		if _, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored); !ok && !failed {
@@ -451,7 +471,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		c.Draw(3, 1, 0, 0)
 		for _, b := range r.batches {
 			m, msh, ok := r.batchObjects(b)
-			if !ok {
+			if !ok || m.blend {
 				continue
 			}
 			pipe, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored)

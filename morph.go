@@ -63,11 +63,11 @@ const morphCountBits = 5 // of a state; the rest is the first weight
 
 // morphPrograms are the programs that can morph, with the number of features
 // each has of its own.
-func morphPrograms() [7]struct {
+func morphPrograms() [8]struct {
 	name, morph, skinMorph string
 	features               int
 } {
-	return [7]struct {
+	return [8]struct {
 		name, morph, skinMorph string
 		features               int
 	}{
@@ -78,6 +78,7 @@ func morphPrograms() [7]struct {
 		{shadowMask, shadowMask + ".morph", shadowMask + ".skin.morph", 0},
 		{pickShader, pickShader + ".morph", pickShader + ".skin.morph", 0},
 		{pickMaskShader, pickMaskShader + ".morph", pickMaskShader + ".skin.morph", 0},
+		{motionShader, motionShader + ".morph", motionShader + ".skin.morph", 0},
 	}
 }
 
@@ -174,6 +175,9 @@ func (r *Renderer) morphKeys(keys ...gfx.PipelineKey) []gfx.PipelineKey {
 // morphSceneKeys are the keys that draw morphed meshes in any material.
 func (r *Renderer) morphSceneKeys() []gfx.PipelineKey {
 	keys := []gfx.PipelineKey{depthKey(false), depthKey(true), shadowKey(false), shadowKey(true), r.defMat.lit, r.defMat.capture}
+	if r.temporal() {
+		keys = append(keys, motionKey())
+	}
 	if r.msaa() || r.anyMSAA() {
 		keys = append(keys, multisampled(r.defMat.lit, true))
 	}

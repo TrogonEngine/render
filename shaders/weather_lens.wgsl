@@ -32,7 +32,16 @@ fn lens_filter(uv: vec2<f32>, center: vec3<f32>) -> vec4<f32> {
     let z = lens_distance(clip);
     var travel = vec2<f32>(0.0);
     if (frame.shutter.x > 0.0 && z > frame.shutter.z) {
-        let prev = frame.previous_clip * clip;
+        var prev = frame.previous_clip * clip;
+#ifdef EDGE_INPUT
+        if (frame.motion_active != 0u) {
+            // The HUD is composed after AA. This pass binds motion at prompt.
+            let p = min(vec2<i32>(uv*frame.viewport.xy),vec2<i32>(frame.viewport.xy)-vec2<i32>(1));
+            let v = textureLoad(prompt,p,0);
+            if (v.w < 0.0) { prev = clip; }
+            if (v.w > 0.0) { prev = vec4<f32>(clip.xy + v.xy, v.z, 1.0); }
+        }
+#endif
         if (prev.w > 0.0001) {
             let delta = (prev.xy/prev.w-clip.xy)*vec2<f32>(0.5,-0.5)*frame.output_size.xy;
             let fade = smoothstep(frame.shutter.z,max(0.0001,1.5*frame.shutter.z),z);

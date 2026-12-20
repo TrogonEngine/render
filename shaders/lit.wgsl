@@ -1,4 +1,4 @@
-// The built-in opaque shader (god3.pbr): metallic-roughness PBR with one
+// The built-in surface shader (god3.pbr): metallic-roughness PBR with one
 // sun (cascaded soft shadows and contact shadows), up to 256 clustered
 // point and spot lights (soft shadows from 12 slots: a spot takes one, a
 // point light six cube faces), image-based lighting from the sky or a box-projected room
@@ -9,6 +9,14 @@
 #include "lit_vertex.wgsl"
 #include "coverage.wgsl"
 #include "pbr.wgsl"
+#include "fog.wgsl"
+
+fn surface_fog(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    if (material.alpha.z >= 0.0 || frame.fog.x <= 0.0) { return rgb; }
+    let ray = world - frame.camera_pos.xyz;
+    let dir = normalize(ray);
+    return mix(rgb, fog_light(dir), fog_cover(dir, length(ray)));
+}
 #ifdef SURFACE_DECALS
 #include "surface_decals.wgsl"
 #endif
@@ -21,8 +29,13 @@ fn fs_main(in: LitOut) ->
     @location(0) vec4<f32> {
 #endif
     // Every implicit-LOD sample comes first, in uniform control flow.
+#ifdef VIRTUAL_BASE_COLOR
+    let base_tex = virtual_base_color(in.uv);
+    let mr_tex = vec4<f32>(1.0);
+#else
     let base_tex = textureSample(base_color_tex, material_sampler, in.uv);
     let mr_tex = textureSample(metal_rough_tex, material_sampler, in.uv);
+#endif
     let normal_texel = textureSample(normal_tex, material_sampler, in.uv);
     let occ_tex = textureSample(occlusion_tex, material_sampler, in.uv);
     let emissive_tex_c = textureSample(emissive_tex, material_sampler, in.uv);
@@ -38,13 +51,14 @@ fn fs_main(in: LitOut) ->
     let ny = dpdy(geometric);
     var variance = (dot(nx, nx) + dot(ny, ny)) / 12.0;
     let base = material.base_color * in.color * base_tex;
+    let opacity = select(1.0, clamp(base.a, 0.0, 1.0), material.alpha.z < 0.0);
     var mask = cell_coverage(in.clip.xy, in.fade);
 #ifdef ALPHA_MASK
     mask &= cutout_coverage(base.a, material.alpha.x);
 #endif
     if mask == 0u { discard; }
 #ifdef UNLIT
-    return covered_color(base.rgb, mask);
+    return material_color(surface_fog(base.rgb, in.world), opacity, mask);
 #else
     var n = geometric;
 #ifdef NORMAL_MAP
@@ -146,7 +160,7 @@ fn fs_main(in: LitOut) ->
     }
     let diffuse = albedo * (1.0 - metallic);
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
-    let screen = screen_shadows(in.clip.xy);
+    let screen = select(screen_shadows(in.clip.xy), vec2<f32>(1.0), material.alpha.z < 0.0);
     let occ = occlusion * screen.x;
 
     // From here on each step adds its light before the next one starts, and
@@ -182,7 +196,7 @@ fn fs_main(in: LitOut) ->
     // Image-based reflections: split-sum specular, from the instance's room
     // probe (box-projected) or the sky (layer 0).
     var reflected = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, rough * frame.env.z).rgb * intensity * occ;
-    if (frame.soft.w > 0.5) {
+    if (frame.soft.w > 0.5 && material.alpha.z >= 0.0) {
         // A traced mirror reflection (radiance, already lit and occluded;
         // alpha is how much of the pixel's rays hit), faded out as the
         // surface roughens.
@@ -199,14 +213,37 @@ fn fs_main(in: LitOut) ->
     let view_dist = -(frame.view * vec4<f32>(in.world, 1.0)).z;
     let spin = shadow_spin(in.clip.xy);
     let sun_l = -frame.sun_dir.xyz;
-    if (dot(n, sun_l) > 0.0) {
+    if (dot(n, sun_l) > select(0.0, -0.5, material.scatter.w > 0.0)) {
         let sun_vis = sun_shadow(in.world, n, view_dist, spin) * screen.y;
-        color = color + shade(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough);
+        color = color + shade_scatter(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough, material.scatter);
     }
     let cl = clusters[cluster_of(in.clip.xy, view_dist)];
     for (var i = 0u; i < cl.y; i = i + 1u) {
-        color = color + point_light(light_index[cl.x + i], in.world, n, v, diffuse, f0, rough, spin);
+        color = color + point_light(light_index[cl.x + i], in.world, n, v, diffuse, f0, rough, spin, material.scatter);
     }
-    return covered_color(color, mask);
+    // Thin dielectric. Sample the same environment as the specular lobe,
+    // using Snell's law and a Schlick split at the front interface.
+    let ior = material.alpha.w;
+    if (ior >= 1.0) {
+        let face = select(-n, n, dot(n,v) >= 0.0);
+        let cosine = abs(dot(face, v));
+        let eta = 1.0 / ior;
+        var through = -eta*v + (eta*cosine - sqrt(max(0.0, 1.0 - eta*eta*(1.0 - cosine*cosine)))) * face;
+        if (layer > 0) {
+            through = box_project(in.world, through, frame.probes[in.probe - 1u]);
+        }
+        let transmitted = textureSampleLevel(env_specular, clamp_sampler, through, layer, rough * frame.env.z).rgb;
+        let f = (ior - 1.0) / (ior + 1.0);
+        let fresnel = f*f + (1.0 - f*f)*pow(1.0-clamp(cosine,0.0,1.0),5.0);
+        color = emission + mix(transmitted * intensity * albedo, reflected, fresnel);
+    }
+    // The smooth dielectric coating attenuates the base as it reflects.
+    if (material.emissive.w > 0.0) {
+        let coat = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, 0.0).rgb * intensity;
+        let coat_nv = select(nv, min(1.0, abs(dot(n, v))), ior >= 1.0);
+        let weight = material.emissive.w * (0.04 + 0.96 * pow(1.0-coat_nv,5.0));
+        color = mix(color, coat, weight);
+    }
+    return material_color(surface_fog(color, in.world), opacity, mask);
 #endif
 }

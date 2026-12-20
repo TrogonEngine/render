@@ -548,7 +548,7 @@ func TestMorphedPartsJoin(t *testing.T) {
 }
 
 // A material with a shader of its own draws the base shape in every pass, and
-// the ray-traced scene leaves morphed instances out.
+// the ray-traced scene includes both the base and morphed shapes.
 func TestMorphsThatCannotShow(t *testing.T) {
 	r, dev := newRenderer(t, null.Config{}, Config{})
 	defer closeAll(t, r, dev)
@@ -583,8 +583,8 @@ func TestMorphsThatCannotShow(t *testing.T) {
 	}
 	p.Environment.RayTracing = true
 	settle(t, r, p)
-	if got := r.rt.instOrder; !slices.Equal(got, []int32{0, 2}) {
-		t.Errorf("rays see instances %v, want 0 and 2", got)
+	if got := r.rt.instOrder; !slices.Equal(got, []int32{0, 1, 2}) {
+		t.Errorf("rays see instances %v, want 0, 1 and 2", got)
 	}
 }
 

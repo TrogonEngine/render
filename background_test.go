@@ -139,7 +139,7 @@ func TestBVHBuildsInBackground(t *testing.T) {
 		t.Errorf("settled at the first frame: the BVH did not wait")
 	}
 	t0 = time.Now()
-	newRTMesh(big, nil)
+	bvhJob{m: big}.build(nil)
 	build := time.Since(t0)
 	t.Logf("CreateMesh took %v; the BVH takes %v to build; settled after %d frames", took, build, frames)
 	if took > build/2 {

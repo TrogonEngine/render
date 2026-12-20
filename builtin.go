@@ -379,7 +379,7 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 	var bound gfx.PipelineID
 	for _, b := range r.batches {
 		m, msh, ok := r.batchObjects(b)
-		if !ok || !r.batchInView(b, t) {
+		if !ok || m.blend || !r.batchInView(b, t) {
 			continue
 		}
 		if r.decals.surface.count > 0 && m.lit.Shader == LitShader && m.lit.Features&LitUnlit == 0 && !b.morphed && msh.joints == 0 {
@@ -554,6 +554,18 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		}
 		if lens {
 			input = lensPipe
+		}
+		// Object velocities feed both the HDR lens gather and temporal resolve.
+		if r.frame.MotionActive != 0 {
+			if ok, err := r.drawMotion(ctx, t); err != nil || !ok {
+				return err
+			}
+			if r.frame.Shutter[0] > 0 {
+				group, err = r.motionLensGroup(t, lens)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		if r.fsr() {
 			easu, ok, failed := r.ready(easuKey())

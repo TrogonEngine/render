@@ -22,6 +22,7 @@ type temporalTargets struct {
 	generated      gfx.TextureID
 	generatedFrame uint64
 	velocity       gfx.TextureID
+	blur           [2]motionLens
 	frames         [2]temporalFrame
 	last, next     temporalCamera
 	write          int
@@ -31,6 +32,9 @@ type temporalTargets struct {
 func temporalKey() gfx.PipelineKey { return fullscreenKey(temporalShader, 0, hdrFormat) }
 
 func (h *temporalTargets) release(r *Renderer) {
+	for _, b := range h.blur {
+		r.Defer(b.group.Resource())
+	}
 	for _, s := range h.frames {
 		r.Defer(s.input.Resource())
 		r.Defer(s.pair.Resource())
@@ -115,11 +119,6 @@ func (r *Renderer) resolveTemporal(ctx *gfx.PassContext, t *viewTargets, group *
 			return false, err
 		}
 		s.color = id
-	}
-	if r.frame.MotionActive != 0 {
-		if ok, err := r.drawMotion(ctx, t); err != nil || !ok {
-			return false, err
-		}
 	}
 	dst := &h.frames[h.write]
 	if dst.input == 0 {

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trogon · Material graph</title>
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<header>
+  <strong><i></i>Trogon</strong><span>Material graph</span>
+  <input id="name" aria-label="Material name" maxlength="80">
+  <button id="reset">Reset</button>
+  <button id="open">Open</button>
+  <input type="file" id="file" hidden accept=".json">
+  <button id="save">Save graph</button>
+  <button id="export"></button>
+</header>
+<main>
+<section>
+<nav aria-label="Add node">
+  <b>ADD</b>
+  <button data-add="color">Colour</button>
+  <button data-add="value">Value</button>
+  <button data-add="mix">Mix</button>
+  <button data-add="scale">Multiply</button>
+  <button data-add="checker">UV checker</button>
+  <button id="undo" disabled>Undo</button>
+</nav>
+<div id="viewport"><div id="board">
+  <svg width="4300" height="3500"></svg>
+  <div id="nodes"></div>
+</div></div>
+<footer role="status"></footer>
+</section>
+<aside>
+  <h2>Material preview</h2>
+  <canvas width="384" height="336"></canvas>
+  <label>Light angle<input id="light" type="range" min="-180" max="180" value="-38"></label>
+  <h2>Output</h2>
+  <label>Shader<select id="mode"><option value="pbr">PBR material</option><option value="unlit">Unlit WGSL</option></select></label>
+  <div id="settings">
+    <label>Double sided<input type="checkbox" id="double"></label>
+    <label>Glass<input type="checkbox" id="glass"></label>
+    <label>Refraction <output id="index"></output><input type="range" id="ior" min="1" max="3" step=".01"></label>
+  </div>
+  <details><summary>Compiled output</summary><pre></pre></details>
+</aside>
+</main>
+<script src="graph.js"></script>
+<script src="studio.js"></script>
+</body>
+</html>
