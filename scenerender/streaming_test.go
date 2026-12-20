@@ -79,6 +79,33 @@ func TestVisibleUV(t *testing.T) {
 	}
 }
 
+// TestVisibleUVExtendedLayout: meshes with a second UV set and vertex
+// colours page their textures from the same UV set 0 as standard ones.
+func TestVisibleUVExtendedLayout(t *testing.T) {
+	for _, l := range []assets.VertexLayout{assets.StandardLayout, assets.StandardLayout | assets.AttrUV1, assets.StandardLayout | assets.AttrColor, assets.StandardLayout | assets.AttrUV1 | assets.AttrColor} {
+		if !pagedLayout(l) {
+			t.Errorf("layout %b not paged", l)
+		}
+	}
+	if pagedLayout(assets.AttrPosition | assets.AttrNormal) {
+		t.Error("layout without UVs paged")
+	}
+	std := gridAsset(64)
+	ext := &assets.Mesh{Name: std.Name, Layout: assets.StandardLayout | assets.AttrUV1 | assets.AttrColor, VertexCount: std.VertexCount, IndexFormat: std.IndexFormat, Indices: std.Indices}
+	for v := range int(std.VertexCount) {
+		ext.Vertices = append(ext.Vertices, std.Vertices[v*48:(v+1)*48]...)
+		for _, f := range [...]float32{0.5, 0.25, 1, 0, 0, 1} { // UV1, colour
+			ext.Vertices = binary.LittleEndian.AppendUint32(ext.Vertices, math.Float32bits(f))
+		}
+	}
+	sb, eb := uvBlocks(std, 0), uvBlocks(ext, 0)
+	for _, model := range []mgl32.Mat4{mgl32.Ident4(), mgl32.Scale3D(4, 4, 1), mgl32.Translate3D(-1, 0, 0)} {
+		if got, want := visibleUV(ext, eb, model, 2048), visibleUV(std, sb, model, 2048); got != want {
+			t.Errorf("extended layout %v, standard %v", got, want)
+		}
+	}
+}
+
 func TestSceneStreamingSwitchAndResidency(t *testing.T) {
 	dev := null.New(null.Config{Lag: 2})
 	defer dev.Close()
