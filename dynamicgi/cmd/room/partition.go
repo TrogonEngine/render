@@ -27,6 +27,15 @@ func partitions(r *render.Renderer, src *dynamicgi.Sources) (map[string]gfx.Inst
 	src.Textures = make(map[gfx.TextureID]*gfx.TextureData)
 	src.Materials = make(map[gfx.MaterialID]*gfx.MaterialDesc)
 	result := make(map[string]gfx.Instance)
+	add := func(name string, desc *gfx.MaterialDesc) error {
+		mat, err := r.CreateMaterial(desc)
+		if err != nil {
+			return err
+		}
+		src.Materials[mat] = desc
+		result[name] = gfx.Instance{Mesh: id, Material: mat, Transform: mgl32.Ident4(), Color: mgl32.Vec4{1, 1, 1, 1}}
+		return nil
+	}
 	for _, name := range []string{"cutout", "blend"} {
 		const size = 32
 		pixels := make([]byte, 0, 4*size*size)
@@ -61,12 +70,23 @@ func partitions(r *render.Renderer, src *dynamicgi.Sources) (map[string]gfx.Inst
 			return nil, err
 		}
 		desc := &gfx.MaterialDesc{Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, Roughness: .7}, Alpha: mode, DoubleSided: true, Textures: gfx.MaterialTextures{BaseColor: tex}}
-		mat, err := r.CreateMaterial(desc)
-		if err != nil {
+		if err := add(name, desc); err != nil {
 			return nil, err
 		}
-		src.Materials[mat] = desc
-		result[name] = gfx.Instance{Mesh: id, Material: mat, Transform: mgl32.Ident4(), Color: mgl32.Vec4{1, 1, 1, 1}}
+	}
+	// Hold coverage, tint and shadow policy constant. A matched interface
+	// transmits the ray without bending it, while the second uses glass.
+	for _, sample := range []struct {
+		name string
+		ior  float32
+	}{{"matched", 1}, {"glass", 1.5}} {
+		desc := &gfx.MaterialDesc{
+			Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{.91, .97, 1, .88}, GlassIOR: sample.ior},
+			Alpha:  gfx.AlphaBlend, NoCastShadows: true, DoubleSided: true,
+		}
+		if err := add(sample.name, desc); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }

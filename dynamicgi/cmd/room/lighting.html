@@ -25,7 +25,7 @@ output{color:#a3e6d2;font-family:ui-monospace,monospace} @media(max-width:450px)
 <datalist id="marks"><option value="0"><option value="4"><option value="8"></datalist>
 <div class="line"><button id="left">Red wall</button><button id="right">Blue wall</button></div>
 <div class="line"><label for="partition">Blue wall partition</label>
-<select id="partition"><option value="8">Open</option><option value="9">Solid</option>{{if ne .GI "proxy"}}<option value="10">Perforated</option><option value="11">Translucent</option>{{end}}</select></div>
+<select id="partition"><option value="8">Open</option><option value="9">Solid</option>{{if ne .GI "proxy"}}<option value="10">Perforated</option><option value="11">Translucent</option>{{if ge .Bounces 2}}<option value="12">Glass · IOR 1.0</option><option value="13">Glass · IOR 1.5</option>{{end}}{{end}}</select></div>
 <p>Choosing a partition moves the lamp to the blue wall. Switch to indirect light to compare how much reaches the sphere.</p>
 </article>
 <aside><div class="line"><h2>Render passes</h2><output id="total"></output></div>

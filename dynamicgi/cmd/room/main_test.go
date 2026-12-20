@@ -70,4 +70,8 @@ func TestVulkanMeshLighting(t *testing.T) {
 			t.Fatalf("%s: expected partial blue light, got %v (blocked %v, open %v)", name, c, blocked, right)
 		}
 	}
+	matched, glass := pixels["matched"], pixels["glass"]
+	if matched.B == 0 || glass.B == 0 || matched == glass {
+		t.Fatalf("expected distinct glass transmission, matched %v glass %v", matched, glass)
+	}
 }

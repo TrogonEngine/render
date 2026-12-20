@@ -15,7 +15,11 @@ struct Settings {
     lamps: array<Lamp>,
 };
 struct SH { red: vec4<f32>, green: vec4<f32>, blue: vec4<f32>, };
-struct Hit { index: u32, distance: f32, alpha: f32, albedo: vec3<f32>, emission: vec3<f32>, };
+struct Hit {
+    index: u32, distance: f32, alpha: f32,
+    albedo: vec3<f32>, emission: vec3<f32>,
+    metal: f32, rough: f32, coat: f32, ior: f32,
+};
 
 @group(0) @binding(0) var<storage,read> cfg: Settings;
 @group(0) @binding(1) var<storage,read> nodes: array<Node>;
@@ -67,7 +71,7 @@ fn coord(i: u32) -> vec2<f32> {
 }
 
 fn shade(t: Triangle, u: f32, v: f32, shadow: bool) -> Hit {
-    var h = Hit(MISS,0.0,t.opacity,t.albedo,t.emission);
+    var h = Hit(MISS,0.0,t.opacity,t.albedo,t.emission,0.0,-1.0,0.0,0.0);
     let m = t.material & ~NO_SHADOW;
     if (m != 0u && (!shadow || t.cutoff != 0.0)) {
         var uv = vec2<f32>(0.0);
@@ -77,8 +81,17 @@ fn shade(t: Triangle, u: f32, v: f32, shadow: bool) -> Hit {
         let color = sampleMap(maps[m],uv);
         if (t.cutoff != 0.0) { h.alpha *= color.a; }
         if (!shadow) {
-            let metal = bitcast<f32>(maps[m+3u])*sampleMap(maps[m+2u],uv).b;
-            h.albedo *= color.rgb*(1.0-metal);
+            let mr = sampleMap(maps[m+2u],uv);
+            h.metal = bitcast<f32>(maps[m+3u])*mr.b;
+            h.rough = bitcast<f32>(maps[m+4u]);
+            if (h.rough >= 0.0) {
+                h.albedo *= color.rgb;
+                h.rough *= mr.g;
+                h.coat = bitcast<f32>(maps[m+5u]);
+                h.ior = bitcast<f32>(maps[m+6u]);
+            } else {
+                h.albedo *= color.rgb*(1.0-h.metal);
+            }
             h.emission *= sampleMap(maps[m+1u],uv).rgb;
         }
     }
@@ -88,7 +101,7 @@ fn shade(t: Triangle, u: f32, v: f32, shadow: bool) -> Hit {
 }
 
 fn closest(o: vec3<f32>, d: vec3<f32>, near: f32, limit: f32, skip: u32, shadow: bool) -> Hit {
-    var hit = Hit(MISS,limit,0.0,vec3<f32>(0.0),vec3<f32>(0.0));
+    var hit = Hit(MISS,limit,0.0,vec3<f32>(0.0),vec3<f32>(0.0),0.0,-1.0,0.0,0.0);
     var source = MISS;
     var i = 0u;
     while (i < cfg.nodes) {
@@ -165,6 +178,43 @@ fn direct(accumulated: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, throughput: vec3
     return sum;
 }
 
+struct Continuation {
+    diffuse: f32, tint: vec3<f32>, axis: vec3<f32>, rough: f32,
+};
+
+fn fresnel(cosine: f32, f0: f32) -> f32 {
+    let x = 1.0-cosine;
+    return f0+(1.0-f0)*x*x*x*x*x;
+}
+
+// Match surfaceHit.scatter, including the lobe draw and interface winding.
+fn scatter(h: Hit, d: vec3<f32>, n: vec3<f32>, exiting: bool, seed: u32) -> Continuation {
+    let cosine = min(1.0,-dot(n,d));
+    let mirror = d+n*(2.0*cosine);
+    let white = vec3<f32>(1.0);
+    var x = seed*2246822519u+3266489917u;
+    x = (x^(x>>16u))*2246822519u;
+    let draw = f32(x>>8u)*(1.0/16777216.0);
+    let f = fresnel(cosine,0.04);
+    let coat = h.coat*f;
+    if (h.ior != 0.0) {
+        let eta = select(1.0/h.ior,h.ior,exiting);
+        let k = 1.0-eta*eta*(1.0-cosine*cosine);
+        let r = (h.ior-1.0)/(h.ior+1.0);
+        let glass = select(fresnel(cosine,r*r),0.0,h.ior==1.0);
+        if (k<0.0 || draw<coat+(1.0-coat)*glass) {
+            return Continuation(0.0,white,mirror,h.rough);
+        }
+        let refracted = d*eta+n*(eta*cosine-sqrt(k));
+        return Continuation(0.0,h.albedo,refracted,h.rough);
+    }
+    let diffuse = (1.0-coat)*(1.0-h.metal)*(1.0-f);
+    if (draw < coat) { return Continuation(diffuse,white,mirror,0.0); }
+    if (draw < coat+(1.0-coat)*h.metal) { return Continuation(diffuse,h.albedo,mirror,h.rough); }
+    if (draw < 1.0-diffuse) { return Continuation(diffuse,white,mirror,h.rough); }
+    return Continuation(diffuse,h.albedo,vec3<f32>(0.0),0.0);
+}
+
 fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
     var o = origin;
     var d = dir;
@@ -180,21 +230,26 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
         var pos = vec3<f32>(0.0);
         var n = vec3<f32>(0.0);
         var selected = MISS;
+        var continuation: Continuation;
         for (var layer=0u; layer<MAX_LAYERS; layer++) {
             let h = closest(o,d,near,FAR,skip,false);
             if (h.index == MISS) { break; }
             let t = triangles[h.index];
             let at = o+d*h.distance;
             var normal = normalize(cross(t.e1,t.e2));
-            if (dot(normal,d)>0.0) { normal = -normal; }
-            let reflected = throughput*h.albedo;
+            let exiting = dot(normal,d)>0.0;
+            if (exiting) { normal = -normal; }
+            var sampled = Continuation(1.0,h.albedo,vec3<f32>(0.0),0.0);
+            if (h.rough>=0.0) { sampled = scatter(h,d,normal,exiting,seed); }
+            let reflected = throughput*h.albedo*sampled.diffuse;
             let weight = remaining*h.alpha;
             sum += throughput*h.emission*weight;
             if (any(reflected!=vec3<f32>(0.0))) {sum = direct(sum,at,normal,reflected*weight,h.index);}
             remaining *= 1.0-h.alpha;
             if (selected==MISS && choice>=remaining) {
                 selected = h.index;
-                next = reflected;
+                continuation = sampled;
+                next = throughput*sampled.tint;
                 pos = at;
                 n = normal;
             }
@@ -204,7 +259,12 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
         if (selected==MISS || all(next==vec3<f32>(0.0)) || depth+1u == cfg.bounces) { break; }
         throughput = next;
         seed = seed*1664525u+1013904223u;
-        let bounce = n + dirs[(seed>>8u)%cfg.rays].xyz;
+        if (dot(continuation.axis,n)<0.0) { n = -n; }
+        var bounce = n + dirs[(seed>>8u)%cfg.rays].xyz;
+        if (any(continuation.axis!=vec3<f32>(0.0))) {
+            let r = continuation.rough*continuation.rough;
+            bounce = continuation.axis*(1.0-r)+bounce*r;
+        }
         if (dot(bounce,bounce)<1e-10) {break;}
         o = pos;
         d = normalize(bounce);

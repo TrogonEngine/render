@@ -11,10 +11,11 @@ import (
 )
 
 // Immutable source identities let animation reuse the packed texture and UV
-// buffer. A material using only constant factors needs no table entry.
+// buffer. Constant diffuse materials need no table entry.
 type textureSet struct {
-	base, emission, metal *gfx.TextureData
-	metallic              float32
+	base, emission, metal          *gfx.TextureData
+	metallic, roughness, coat, ior float32
+	specular                       bool
 }
 
 func resolveTextures(src Sources, d *gfx.MaterialDesc) (textureSet, error) {
@@ -28,7 +29,16 @@ func resolveTextures(src Sources, d *gfx.MaterialDesc) (textureSet, error) {
 			}
 		}
 	}
-	if set.metal != nil {
+	if src.Specular {
+		p := d.Params
+		if !(p.Roughness >= 0 && p.Roughness <= 1 && p.Clearcoat >= 0 && p.Clearcoat <= 1) ||
+			p.GlassIOR != 0 && (d.Alpha != gfx.AlphaBlend || !(p.GlassIOR >= 1 && p.GlassIOR <= 3)) {
+			return set, fmt.Errorf("invalid roughness, clearcoat or glass IOR")
+		}
+		set.specular = true
+		set.roughness, set.coat, set.ior = p.Roughness, p.Clearcoat, p.GlassIOR
+	}
+	if set.metal != nil || set.specular {
 		set.metallic = d.Params.Metallic
 		if !finite(set.metallic) || set.metallic < 0 || set.metallic > 1 {
 			return set, fmt.Errorf("invalid metallic factor")
@@ -138,11 +148,21 @@ func packTextures(parts []part) (textureTable, error) {
 					images[image] = off
 				}
 			}
-			if len(table) > maxTableWords-4 {
+			if len(table) > maxTableWords-7 {
 				return nil, fmt.Errorf("texture table too large")
 			}
 			sets[p.maps] = uint32(len(table))
-			table = append(table, images[p.maps.base], images[p.maps.emission], images[p.maps.metal], math.Float32bits(p.maps.metallic))
+			rough := float32(-1) // diffuse-only material
+			if p.maps.specular {
+				rough = p.maps.roughness
+			}
+			table = append(table, images[p.maps.base], images[p.maps.emission], images[p.maps.metal],
+				math.Float32bits(p.maps.metallic), math.Float32bits(rough), math.Float32bits(p.maps.coat), math.Float32bits(p.maps.ior))
+		}
+		p.material = sets[p.maps]
+		if p.maps.base == nil && p.maps.emission == nil && p.maps.metal == nil {
+			p.uv = 0
+			continue
 		}
 		key := meshPart{p.mesh, p.Submesh}
 		if _, ok := coords[key]; !ok {
@@ -152,7 +172,7 @@ func packTextures(parts []part) (textureTable, error) {
 			}
 			coords[key] = off
 		}
-		p.material, p.uv = sets[p.maps], coords[key]
+		p.uv = coords[key]
 	}
 	return table, nil
 }

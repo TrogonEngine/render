@@ -65,15 +65,16 @@ const (
 )
 
 type surfaceHit struct {
-	index            int
-	distance, alpha  float32
-	albedo, emission mgl32.Vec3
+	index                   int
+	distance, alpha         float32
+	albedo, emission        mgl32.Vec3
+	metal, rough, coat, ior float32
 }
 
 // The high bit of material is reserved for shadow exclusion. The low bits
-// point to three texture headers and the metallic factor in the shared table.
+// point to texture headers and material factors in the shared table.
 func (w *world) shade(t *triangle, u, v float32, shadow bool) surfaceHit {
-	h := surfaceHit{alpha: t.opacity, albedo: t.albedo, emission: t.emission}
+	h := surfaceHit{rough: -1, alpha: t.opacity, albedo: t.albedo, emission: t.emission}
 	if m := t.material &^ noShadow; m != 0 && (!shadow || t.cutoff != 0) {
 		table := w.textures
 		x, y := table.coords(t.uv, u, v)
@@ -82,8 +83,17 @@ func (w *world) shade(t *triangle, u, v float32, shadow bool) surfaceHit {
 			h.alpha *= base[3]
 		}
 		if !shadow {
-			metal := math.Float32frombits(table[m+3]) * table.sample(table[m+2], x, y)[2]
-			h.albedo = product(h.albedo, base.Vec3()).Mul(1 - metal)
+			mr := table.sample(table[m+2], x, y)
+			h.metal = math.Float32frombits(table[m+3]) * mr[2]
+			h.rough = math.Float32frombits(table[m+4])
+			h.albedo = product(h.albedo, base.Vec3())
+			if h.rough >= 0 {
+				h.rough *= mr[1]
+				h.coat = math.Float32frombits(table[m+5])
+				h.ior = math.Float32frombits(table[m+6])
+			} else {
+				h.albedo = h.albedo.Mul(1 - h.metal)
+			}
 			h.emission = product(t.emission, table.sample(table[m+1], x, y).Vec3())
 		}
 	}
@@ -192,9 +202,64 @@ func (w *world) direct(sum, pos, n, throughput mgl32.Vec3, i int) mgl32.Vec3 {
 	return sum
 }
 
-// Resolve direct and emitted light front to back. Select one diffuse
+// A continuation follows one lobe. Sampling in proportion to its weight
+// keeps the cost bounded even when an interface both reflects and transmits.
+type continuation struct {
+	tint, axis mgl32.Vec3
+	rough      float32
+}
+
+func fresnel(cosine, f0 float32) float32 {
+	x := 1 - cosine
+	return f0 + (1-f0)*x*x*x*x*x
+}
+
+// scatter returns the diffuse share for direct lighting and one secondary
+// direction. A zero axis selects the existing cosine-weighted diffuse path.
+// Glass interfaces separate air and the authored medium, with outward winding.
+func (h surfaceHit) scatter(d, n mgl32.Vec3, exiting bool, seed uint32) (float32, continuation) {
+	cosine := min(float32(1), -n.Dot(d))
+	mirror := d.Add(n.Mul(2 * cosine))
+	white := mgl32.Vec3{1, 1, 1}
+	// Draw independently of the alpha coverage and diffuse direction.
+	x := seed*2246822519 + 3266489917
+	x = (x ^ (x >> 16)) * 2246822519
+	draw := float32(x>>8) * (1.0 / 16777216)
+	f := fresnel(cosine, .04)
+	coat := h.coat * f
+	if h.ior != 0 {
+		eta := 1 / h.ior
+		if exiting {
+			eta = h.ior
+		}
+		k := 1 - eta*eta*(1-cosine*cosine)
+		r := (h.ior - 1) / (h.ior + 1)
+		glass := fresnel(cosine, r*r)
+		if h.ior == 1 {
+			glass = 0
+		}
+		if k < 0 || draw < coat+(1-coat)*glass {
+			return 0, continuation{white, mirror, h.rough}
+		}
+		refracted := d.Mul(eta).Add(n.Mul(eta*cosine - float32(math.Sqrt(float64(k)))))
+		return 0, continuation{h.albedo, refracted, h.rough}
+	}
+	diffuse := (1 - coat) * (1 - h.metal) * (1 - f)
+	if draw < coat {
+		return diffuse, continuation{white, mirror, 0}
+	}
+	if draw < coat+(1-coat)*h.metal {
+		return diffuse, continuation{h.albedo, mirror, h.rough}
+	}
+	if draw < 1-diffuse {
+		return diffuse, continuation{white, mirror, h.rough}
+	}
+	return diffuse, continuation{tint: h.albedo}
+}
+
+// Resolve direct and emitted light front to back. Select one
 // continuation in proportion to coverage to avoid an exponential ray tree.
-// Passing through a layer never consumes a diffuse bounce.
+// Passing through uncovered alpha never consumes a bounce.
 func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 	w := &s.world
 	var sum mgl32.Vec3
@@ -204,6 +269,7 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 		near, remaining := float32(1e-5), float32(1)
 		choice := float32((ray*2654435769+1013904223)>>8) * (1.0 / 16777216)
 		var next, pos, n mgl32.Vec3
+		var selected continuation
 		i := -1
 		for range maxLayers {
 			h := w.closest(o, d, near, math.MaxFloat32, skip, false)
@@ -213,10 +279,15 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 			t := &w.tris[h.index]
 			at := o.Add(d.Mul(h.distance))
 			normal := t.e1.Cross(t.e2).Normalize()
-			if normal.Dot(d) > 0 {
+			exiting := normal.Dot(d) > 0
+			if exiting {
 				normal = normal.Mul(-1)
 			}
-			reflected := product(throughput, h.albedo)
+			diffuse, bounce := float32(1), continuation{tint: h.albedo}
+			if h.rough >= 0 {
+				diffuse, bounce = h.scatter(d, normal, exiting, ray)
+			}
+			reflected := product(throughput, h.albedo).Mul(diffuse)
 			weight := remaining * h.alpha
 			sum = sum.Add(product(throughput, h.emission).Mul(weight))
 			if reflected != (mgl32.Vec3{}) {
@@ -224,7 +295,8 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 			}
 			remaining *= 1 - h.alpha
 			if i < 0 && choice >= remaining {
-				next, pos, n, i = reflected, at, normal, h.index
+				selected = bounce
+				next, pos, n, i = product(throughput, bounce.tint), at, normal, h.index
 			}
 			if remaining == 0 {
 				break
@@ -236,7 +308,16 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 		}
 		throughput = next
 		ray = ray*1664525 + 1013904223
+		// Roughness broadens the ideal ray toward a cosine sample on
+		// the same side of the interface. Smooth mirrors remain exact.
+		if selected.axis.Dot(n) < 0 {
+			n = n.Mul(-1)
+		}
 		bounce := n.Add(s.grid.dirs[(ray>>8)%uint32(len(s.grid.dirs))])
+		if selected.axis != (mgl32.Vec3{}) {
+			r := selected.rough * selected.rough
+			bounce = selected.axis.Mul(1 - r).Add(bounce.Mul(r))
+		}
 		if bounce.LenSqr() < 1e-10 {
 			break
 		}

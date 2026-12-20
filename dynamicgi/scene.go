@@ -14,6 +14,9 @@ import (
 // CreateMaterial. An instance with material zero uses the white default.
 // Supply all visible handles, including off-camera shadow casters.
 type Sources struct {
+	// Specular includes reflected and refracted secondary light from
+	// explicit materials. The output remains diffuse irradiance.
+	Specular  bool
 	Meshes    map[gfx.MeshID]*gfx.MeshData
 	Materials map[gfx.MaterialID]*gfx.MaterialDesc
 	// Textures supplies mip zero of the base color, emission and metallic maps.
@@ -286,7 +289,7 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
 		material |= noShadow
 	}
 	metallic := params.Metallic
-	if item.maps.metal != nil {
+	if item.maps.metal != nil || item.maps.specular {
 		metallic = 0
 	}
 	var albedo mgl32.Vec3

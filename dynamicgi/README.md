@@ -19,7 +19,10 @@ Use `-direct=false` to isolate bounced light.
 Open `lighting.html` from the report directory to compare direct, indirect
 and combined captures at nine positions. Use the partition selector to
 compare the open room with a solid barrier at the blue wall. Mesh GI also
-offers perforated and translucent sheets. Select indirect lighting to see
+offers perforated and translucent sheets. At two or more hits, the two
+glass captures enable specular transport and keep coverage and tint fixed.
+Compare an index of refraction of 1 (air) with 1.5 (glass).
+Select indirect lighting to see
 their effect on bounce alone. Direct shadows depend on the selected
 shadow path and may treat blended surfaces differently. The same
 white lamp stays above and in front of the ball with a fixed range and
@@ -174,7 +177,30 @@ processes up to 16 layers and blocks any remaining light at the limit.
 Sun, point and spot shadow rays respect coverage and `NoCastShadows`.
 For each diffuse bounce the tracer selects one surface in proportion to
 its coverage and continues along a deterministic cosine-weighted direction.
-The model omits refraction, colored absorption, wind and specular transport.
+
+## Reflected and refracted indirect light
+
+Set `src.Specular = true` before updating a mesh scene to include specular
+paths from materials supplied in `src.Materials`. Use at least two surface
+hits so a reflected or transmitted ray can reach another surface. The
+default keeps diffuse transport. The output of both modes is low-order
+irradiance for diffuse receivers. Enable separate camera reflection rays
+for view-dependent highlights.
+
+The CPU and GPU sample one outgoing direction per hit. Smooth metals tint
+the reflection with the base color. Dielectrics and clearcoat reflect a
+Fresnel-weighted share of the light. Roughness, multiplied by the green
+channel of the metallic-roughness map, broadens the ideal direction toward
+a cosine sample on the same side of the surface. The sampling sequence is
+deterministic. Increase rays per probe when narrow highlights look noisy.
+
+For a refractive interface use `gfx.AlphaBlend`, a `GlassIOR` in [1, 3]
+and outward winding. Alpha sets the covered fraction. Covered rays either
+reflect or refract according to the air/material interface. Transmission
+takes the base color tint. An exiting ray beyond the critical angle reflects
+internally. Each interface consumes one hit, so a closed pane and a receiver
+need at least three hits. Shadow rays still use alpha and `NoCastShadows`.
+The model omits nested media, thickness-dependent absorption and wind.
 
 ## Single-bounce proxies
 

@@ -140,6 +140,9 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 		shots = append(shots, shot{"right", 1.9}, shot{"blocked", 1.9})
 		if scene != nil {
 			shots = append(shots, shot{"cutout", 1.9}, shot{"blend", 1.9})
+			if bounces >= 2 {
+				shots = append(shots, shot{"matched", 1.9}, shot{"glass", 1.9})
+			}
 		}
 	}
 	openCount := len(p.Instances)
@@ -152,6 +155,7 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 				return err
 			}
 		}
+		src.Specular = shot.name == "matched" || shot.name == "glass"
 		if panel, ok := panels[shot.name]; ok {
 			p.Instances = append(p.Instances, panel)
 		}
