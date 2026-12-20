@@ -27,6 +27,11 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	r := p.r
 	draws := r.transparent[:0]
 	for group, b := range r.blended {
+		if r.resident.indirect(b) {
+			// A single sorted indirect draw consumes the ordered GPU stream.
+			draws = append(draws, transparentDraw{group: group, first: b.first})
+			continue
+		}
 		for j := range b.count {
 			packet := r.order[b.first+j]
 			center := r.spheres[packet]
@@ -106,9 +111,40 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			bound = pipe
 		}
 		c.SetBindGroup(2, mat.group)
-		r.drawBatch(b, msh, drawDirect)
+		if r.resident.indirect(b) {
+			r.drawBatch(b, msh, drawCulled)
+		} else {
+			r.drawBatch(b, msh, drawDirect)
+		}
 	}
 	c.EndPass()
 	ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
 	return nil
+}
+
+// Keep all layers in one ordering domain. A second material, a second
+// draw or interleaved billboards require the global CPU merge above.
+func (s *residentInstances) singleBlend(r *Renderer) bool {
+	found := false
+	for _, b := range r.batches {
+		if mat, ok := r.material(b.material); ok && mat.blend && !b.shadowOnly {
+			if found || b.count < gpuCasterMinBatch || b.count > 1024 {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func (s *residentInstances) ensureSort(r *Renderer) bool {
+	if s.sortPipe == 0 {
+		if err := r.computePipelines("camera_sort_compute.wgsl", "trogon.camera.sort", []gfx.BindGroupLayoutID{s.stream.layout}, map[string]*gfx.PipelineID{"cs_sorted": &s.sortPipe}); err != nil {
+			s.sortFailed = true
+			r.log.Warn("render: using CPU transparency order", "err", err)
+			return false
+		}
+	}
+	s.sortActive = true
+	return true
 }

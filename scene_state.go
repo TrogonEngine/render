@@ -1,0 +1,314 @@
+package render
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/gfx"
+)
+
+// Scene owns the packet arrays for a persistent scene. Use on the render
+// thread. Materials, meshes, textures and irradiance remain externally owned.
+// Each changed instance is queued once, even after multiple edits in a tick.
+type Scene struct {
+	packet        gfx.FramePacket
+	version, base uint64
+	full          bool
+	dirty         []int
+	marked        []bool
+}
+
+// NewScene takes a snapshot. Unchanged arrays need not be submitted again.
+func NewScene(p *gfx.FramePacket) *Scene {
+	s := new(Scene)
+	s.Replace(p)
+	return s
+}
+
+// Replace reconciles a complete packet. For edits to a few objects, prefer
+// SetInstance, which visits only the supplied object.
+func (s *Scene) Replace(p *gfx.FramePacket) {
+	q := &s.packet
+	if len(p.Instances) != len(q.Instances) {
+		q.Instances = append(q.Instances[:0], p.Instances...)
+		s.rebuild()
+	} else if !slices.Equal(q.Instances, p.Instances) {
+		for i := range p.Instances {
+			s.SetInstance(i, p.Instances[i])
+		}
+	}
+	if syncArray(&q.Lights, p.Lights) {
+		s.version++
+	}
+	if syncArray(&q.Palettes, p.Palettes) {
+		s.rebuild()
+	}
+	if syncArray(&q.Joints, p.Joints) {
+		s.rebuild()
+	}
+	if syncArray(&q.Morphs, p.Morphs) {
+		s.rebuild()
+	}
+	if syncArray(&q.Probes, p.Probes) {
+		s.rebuild()
+	}
+	if syncArray(&q.Billboards, p.Billboards) {
+		s.rebuild()
+	}
+	if syncArray(&q.Looks, p.Looks) {
+		s.rebuild()
+	}
+	if syncArray(&q.Decals, p.Decals) {
+		s.rebuild()
+	}
+	s.UpdateFrame(p)
+}
+
+func syncArray[T comparable](dst *[]T, src []T) bool {
+	if slices.Equal(*dst, src) {
+		return false
+	}
+	*dst = append((*dst)[:0], src...)
+	return true
+}
+
+// UpdateFrame replaces only the views, time, sun, environment and fog.
+// Packet Revision tracks the world for Settled, independently of scene edits.
+func (s *Scene) UpdateFrame(p *gfx.FramePacket) {
+	q := &s.packet
+	q.Frame, q.Tick, q.Alpha, q.Elapsed, q.Revision = p.Frame, p.Tick, p.Alpha, p.Elapsed, p.Revision
+	q.Sun, q.Environment, q.Fog = p.Sun, p.Environment, p.Fog
+	syncArray(&q.Views, p.Views)
+}
+
+// Instance returns a copy of a scene record.
+func (s *Scene) Instance(i int) gfx.Instance { return s.packet.Instances[i] }
+
+// Len returns the number of scene records.
+func (s *Scene) Len() int { return len(s.packet.Instances) }
+
+func (s *Scene) rebuild() { s.version++; s.full = true }
+
+// Add appends a new object and returns its packet index.
+func (s *Scene) Add(in gfx.Instance) int {
+	s.packet.Instances = append(s.packet.Instances, in)
+	s.rebuild()
+	return s.Len() - 1
+}
+
+// Remove deletes the record at i. Later indices shift down by one.
+func (s *Scene) Remove(i int) {
+	s.packet.Instances = slices.Delete(s.packet.Instances, i, i+1)
+	s.rebuild()
+}
+
+// SetInstance records a transform or color edit. Changing draw groups,
+// winding, or deformation inputs requires rebuilding the batch order.
+func (s *Scene) SetInstance(i int, in gfx.Instance) {
+	old := s.packet.Instances[i]
+	if old == in {
+		return
+	}
+	s.packet.Instances[i] = in
+	s.version++
+	if s.full {
+		return
+	}
+	old.Transform, old.Color = in.Transform, in.Color
+	if old != in || [12]float32(in.Transform[:12]) == ([12]float32{}) {
+		s.full = true
+		return
+	}
+	// Dense changes are cheaper to pack in order than to sort by dirty slot.
+	if len(s.dirty) >= max(128, s.Len()/4) {
+		s.full = true
+		return
+	}
+	if !s.marked[i] {
+		s.marked[i] = true
+		s.dirty = append(s.dirty, i)
+	}
+}
+
+func (s *Scene) commit() {
+	if s.full {
+		s.marked = slices.Grow(s.marked[:0], s.Len())[:s.Len()]
+		clear(s.marked)
+	} else {
+		for _, i := range s.dirty {
+			s.marked[i] = false
+		}
+	}
+	s.base, s.full, s.dirty = s.version, false, s.dirty[:0]
+}
+
+// SceneStats accounts for CPU instance work on the last submitted scene.
+type SceneStats struct {
+	Prepared, Patched int
+}
+
+// SceneStats returns staging counts from the last scene call.
+func (r *Renderer) SceneStats() SceneStats { return r.scenes.stats }
+
+type sceneState struct {
+	automatic Scene
+	packets   *gfx.Packets
+	published uint64
+	source    *Scene
+	applied   uint64
+	slots     []uint32
+	patchable bool
+	stats     SceneStats
+}
+
+func (r *Renderer) useScene(s *Scene) {
+	state := &r.scenes
+	if state.source != s {
+		r.invalidateResident()
+		state.source = s
+		state.patchable = false
+	}
+}
+
+// RenderScene reuses unchanged records. A different renderer, structural
+// change or missed generation causes a complete refresh before drawing.
+func (r *Renderer) RenderScene(s *Scene) (bool, error) {
+	return r.drawScene(s, &s.packet)
+}
+
+func (r *Renderer) drawScene(s *Scene, p *gfx.FramePacket) (bool, error) {
+	r.useScene(s)
+	state := &r.scenes
+	state.stats = SceneStats{}
+	if s.full || state.applied != s.base || (len(s.dirty) > 0 && !state.patchable) {
+		r.invalidateResident()
+	} else if state.applied != s.version {
+		r.viewCache.valid = false
+	}
+	r.resident.world = p.Revision
+	drew, err := r.renderIfChanged(p, 1)
+	if err != nil {
+		r.invalidateResident()
+		return false, err
+	}
+	state.applied = s.version
+	s.commit()
+	return drew, nil
+}
+
+// The packet plugin owns two rotating buffers. A new publication can be
+// identical even after a tick. Compare it once, before scheduling a draw.
+func (r *Renderer) publishedScene(pk *gfx.Packets, p *gfx.FramePacket) *Scene {
+	a := &r.scenes
+	if a.packets != pk || a.published != pk.Published() {
+		a.automatic.Replace(p)
+		a.packets, a.published = pk, pk.Published()
+	}
+	return &a.automatic
+}
+
+// Store a reverse map from stable input index to packed slot. Joined
+// depth draws share transforms and must be split on independent edits.
+func (a *sceneState) index(r *Renderer) {
+	a.patchable = false
+	if a.source == nil {
+		return
+	}
+	a.stats.Prepared = len(r.order)
+	if r.resident.revision == 0 || len(r.order) == 0 || r.cull.active {
+		return
+	}
+	for _, b := range r.depthBatches {
+		if b.extraParts != 0 {
+			return
+		}
+	}
+	a.slots = slices.Grow(a.slots[:0], len(r.order))[:len(r.order)]
+	for slot, i := range r.order {
+		a.slots[i] = uint32(slot)
+	}
+	a.patchable = true
+}
+
+// Try the sparse path only when the draw stream can keep its ordering.
+// Check every edit before touching mirrors so fallback remains atomic.
+func (a *sceneState) patch(r *Renderer, p *gfx.FramePacket) (bool, error) {
+	if a.source == nil || len(a.source.dirty) == 0 {
+		return true, nil
+	}
+	if !a.patchable {
+		return false, nil
+	}
+	edits := a.source.dirty
+	for _, i := range edits {
+		in := &p.Instances[i]
+		m, ok := r.meshes.Get(meshHandle(in.Mesh))
+		if !ok || m.joints != 0 || m.morphs != nil || m.dynamic || len(m.levels) > 0 || mirroredTransform(&in.Transform) != r.mirror[i] {
+			return false, nil
+		}
+	}
+	slices.SortFunc(edits, func(i, j int) int { return cmp.Compare(a.slots[i], a.slots[j]) })
+	var instances, camera, casters instanceUploads
+	for _, i := range edits {
+		in := &p.Instances[i]
+		slot := a.slots[i]
+		off := int(slot) * instanceStride
+		dst := (*[instanceStride]byte)(r.instData[off:])
+		data := *dst
+		putInstanceBase(&data, in)
+		if data == *dst {
+			continue
+		}
+		if [64]byte(data[:64]) != [64]byte(dst[:64]) {
+			r.rememberCaster(slot, in, dst, true)
+			if len(p.Probes) > 0 {
+				putU32(data[80:], probeFor(p, in.Transform.Col(3).Vec3()))
+			}
+			m, _ := r.meshes.Get(meshHandle(in.Mesh))
+			mat, _ := r.material(in.Material)
+			x, y, z, scale := instanceBounds(&in.Transform, m.center)
+			sphere := mgl32.Vec4{x, y, z, m.radius*scale + mat.margin}
+			r.spheres[i] = sphere
+			if g := &r.gpuCasters; g.active > 0 {
+				patchSphere(g, &casters, slot, sphere)
+			}
+			if g := &r.resident.stream; g.active > 0 {
+				sphere[3] = cameraRadius(sphere[3], &in.Transform, m)
+				patchSphere(g, &camera, slot, sphere)
+			}
+		}
+		*dst = data
+		instances.add(off, off+instanceStride)
+	}
+	if !r.shadowCache.deferPages {
+		r.shadowCache.invalidateMoved()
+	}
+	if instances.count > 0 {
+		r.resident.visible = false
+	}
+	if err := instances.write(r.dev, r.instBuf, r.instData); err != nil {
+		r.instValid = 0
+		return false, fmt.Errorf("render: patch instances: %w", err)
+	}
+	if err := camera.write(r.dev, r.resident.stream.bounds, r.resident.stream.boundData); err != nil {
+		r.resident.stream.active = 0
+		return false, fmt.Errorf("render: patch camera bounds: %w", err)
+	}
+	if err := casters.write(r.dev, r.gpuCasters.bounds, r.gpuCasters.boundData); err != nil {
+		r.gpuCasters.active = 0
+		return false, fmt.Errorf("render: patch caster bounds: %w", err)
+	}
+	a.stats.Patched = len(edits)
+	r.resident.stats.Reused -= uint32(len(edits))
+	return true, nil
+}
+
+func patchSphere(g *gpuCasterStream, u *instanceUploads, slot uint32, sphere mgl32.Vec4) {
+	off := int(slot) * 16
+	if updateRecord16(g.boundData[off:], sphere[0], sphere[1], sphere[2], math.Float32bits(sphere[3])) {
+		u.add(off, off+16)
+	}
+}

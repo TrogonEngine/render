@@ -48,6 +48,7 @@ fn cs_compact(@builtin(workgroup_id) group_id: vec3<u32>,
 @compute @workgroup_size(64)
 fn cs_visible(@builtin(workgroup_id) group_id: vec3<u32>,
               @builtin(local_invocation_index) lane: u32) {
+    if (caster_blocks[group_id.x].draw.z != 0u) { return; }
     let span = caster_blocks[group_id.x].span;
     if (lane >= span.y) { return; }
     let i = span.x + lane;

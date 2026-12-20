@@ -46,6 +46,10 @@ func (r *Renderer) drawBatch(b batch, m *mesh, mode drawMode) {
 	}
 	r.bindShape(b, m)
 	c.SetVertexBuffer(0, m.vbuf, 0)
+	if mode == drawCulled && b.cameraSlot&cameraLODFlag != 0 {
+		r.resident.levels.draw(r, b, m)
+		return
+	}
 	if mode == drawCulled && r.resident.indirect(b) {
 		s := &r.resident.stream
 		c.SetVertexBuffer(1, s.out, uint64(b.first)*instanceStride)
@@ -288,7 +292,11 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		preserve, clearPage = r.shadowPageClears(t)
 	}
 	var cleared uint32
-	write := func(layer, conditional int) error {
+	write := func(layer int) error {
+		conditional := -1
+		if conditionalClear != 0 {
+			conditional = r.gpuCasters.pages.commands[layer]
+		}
 		cache := &r.shadowCache
 		entry := &cache.layers[layer]
 		if conditional < 0 && entry.valid && entry.vp == t.shadowVP[layer] && entry.reach == t.shadowReach[layer] {
@@ -306,13 +314,16 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 			page, size := uint32(layer-base), r.localPageSize()
 			depth.Layer = uint32(base) + page/4
 			bit := uint32(1) << depth.Layer
-			if conditional >= 0 || (cleared|preserve)&bit != 0 {
+			if (cleared|preserve)&bit != 0 {
 				depth.Load = gfx.LoadKeep
 			}
 			cleared |= bit
 			sp.Tile = mgl32.Vec4{float32((page & 1) * size), float32((page >> 1 & 1) * size), float32(size), float32(r.cfg.ShadowSize)}
 		}
-		// Conditional pages already have matching projections. Resize or a
+		if conditional >= 0 {
+			depth.Load = gfx.LoadKeep
+		}
+		// Conditional maps already have matching projections. Resize or a
 		// change of owning view can still replace the uniform buffer.
 		if conditional < 0 || entry.uniform != t.shadowU[layer] {
 			sp.Encode(r.smallData[:gpuShadowPassSize])
@@ -339,20 +350,12 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		return nil
 	}
 	for k := range t.cascades {
-		if err := write(k, -1); err != nil {
+		if err := write(k); err != nil {
 			return err
 		}
 	}
 	for k := range t.slots {
-		layer := r.cascades() + k
-		if r.cfg.VirtualShadows {
-			layer = t.pages[k]
-		}
-		conditional := -1
-		if conditionalClear != 0 {
-			conditional = k
-		}
-		if err := write(layer, conditional); err != nil {
+		if err := write(r.localShadowLayer(t, k)); err != nil {
 			return err
 		}
 	}

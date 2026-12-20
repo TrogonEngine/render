@@ -275,31 +275,67 @@ go test -run '^$' -bench 'Benchmark(ShadowCache|ParticleVisibility|ClusterBinnin
 
 ## Reusing a scene across frames
 
-Enable `render.Config.GPUInstances` to cull large opaque batches in compute. On supported devices, batches of 256 or more instances use a GPU visibility list and indirect draws. Both depth and color passes can use the result. Each additional camera can overwrite that list after the previous camera finishes drawing. A matching view-projection matrix and unchanged input buffers allow reuse across frames. Budget about 117 extra GPU bytes per allocated instance slot, separate from shadow culling storage.
-
-Transparent draws, wind, custom shaders, decals and temporal reconstruction keep their existing paths. Meshlet jobs use their own culler. Unsupported devices and allocation failures fall back to direct camera draws. `Renderer.GPUInstanceStats()` reports the candidates, dispatches, retained instances and reused views without a GPU readback.
-
-For offscreen rendering, enable `render.Config.RedrawOnChange` on the plugin to reuse a published packet. Windows still present every frame. Direct callers can supply their own nonzero scene revision.
+Use a persistent scene when the game knows which objects changed. The renderer builds a reverse map from object indices to sorted GPU slots. A sparse transform or color change updates only the affected records and visibility bounds.
 
 ```go
-drawn, err := renderer.RenderIfChanged(packet, sceneRevision)
+scene := render.NewScene(packet)
+if _, err := renderer.RenderScene(scene); err != nil {
+    return err
+}
+part := scene.Instance(17)
+part.Transform[12] += 1
+scene.SetInstance(17, part)
+scene.UpdateFrame(packet) // cameras, sun, fog, environment and clock
+drawn, err := renderer.RenderScene(scene)
 ```
 
-Advance the revision when changing any scene slice other than views, including poses, lights and interpolation. The renderer compares the views, sun, fog, environment and packet revision separately. Call `InvalidateViewCache()` after external edits to textures or custom pass inputs. A zero revision or a call to `Render` forces a draw. Check `err` before using `drawn`. A settled offscreen image stays available through `ReadView` when the draw is skipped.
+`Scene.Add` and `Scene.Remove` change object membership. Removing a record shifts later indices. Use `Scene.Replace` to reconcile all packet arrays, including lights and poses. The scene owns the arrays. The caller still owns meshes, materials, textures and irradiance. Use the scene on the render thread. `Renderer.SceneStats()` separates fresh preparation from sparse edits.
 
-A camera move can reuse packed scene records if all instances remain available and no dynamic mesh, LOD, meshlet, billboard or temporal history requires fresh staging. A changed scene revision still runs CPU preparation and transfers changed ranges. Probe refresh, pending pipelines, GI updates and temporal sampling can require more frames before a static image settles.
+Changing batch membership, flipping winding, editing deformed geometry and dense changes use full preparation. Joined depth ranges, view-dependent meshes, billboards and temporal history can also require fresh packing. Unchanged GPU records survive these updates. A failed partial write invalidates the affected mirrors before retry.
 
-Measure CPU preparation and uploads on the null device with `go test -run '^$' -bench '^Benchmark(PropFrame|ResidentCamera|RenderIfChangedIdle|ResidentJoints)$' -cpu=1 -benchmem .`. Use a hardware backend to evaluate GPU time.
+### Automatic updates and presentation
+
+Enable `render.Config.RedrawOnChange` on the renderer plugin and `window.Config.RedrawOnChange` on the window. The plugin reconciles each new publication with its previous scene and ignores identical simulation ticks. Full packet reconciliation must compare the supplied arrays. A stable scenerender world can reuse its extracted ranges without traversing entities. Access `scenerender.Plugin.ReusedExtractions()` to count those hits. Interpolation, streaming and pending uploads wake extraction.
+
+A settled window keeps pumping updates without acquiring another image. OS redraws, camera changes, animation and pending work request new frames. A host may also set `window.Config.NeedsDraw` to wake the window for UI updates. Each requested surface draw paints a fresh image. Call `InvalidateViewCache` for external texture edits and custom pass inputs that the packet does not describe. Offscreen images remain available through `ReadView` while idle.
+
+Direct packet callers can use `Renderer.RenderIfChanged(packet, sceneRevision)`. Increment the nonzero revision for any changed array other than views, including interpolated poses. The renderer checks views, sun, fog, environment and packet revision separately. Zero or `Render` always draws. Surface requests always draw too. Probe refresh, pipelines, GI, exposure and temporal sampling can keep the renderer busy until the image settles.
+
+### Camera visibility and detail
+
+Enable `Config.AdaptiveInstances` for automatic Vulkan culling on large scenes. With at least 1,024 candidates, 29 or more visible samples out of 32 favor a direct draw. `Config.GPUInstances` forces supported GPU paths, including compaction for batches of 256 or more. The renderer can reuse visibility for matching view-projection matrices and unchanged inputs. Allow about 117 additional GPU bytes per allocated instance slot for camera compaction, separate from shadow storage.
+
+GPU culling supports opaque and masked materials, wind bounds, temporal AA, dynamic geometry, decals and custom shaders declared rigid. Motion history and split decal receivers still use the original order. A single compatible translucent batch of 256–1,024 instances without billboards can sort on the GPU. Mixed transparent layers use CPU ordering. `GPUInstanceStats()` counts candidates, dispatches and reuse without reading back survivor counts.
+
+Vulkan devices supporting multi-draw and indirect first instance can select the level of detail for rigid opaque geometry across up to eight views. Meshlets retain their own culler. Deformed meshes, shadow casters, probes, temporal AA, decals and unsupported configurations keep CPU level selection. Allocation failure falls back to the ordinary draw path.
+
+Measure CPU work and transfers with `go test -run '^$' -bench '^Benchmark(PropFrame|ResidentCamera|RenderIfChangedIdle|ResidentJoints|SceneOneEdit)$' -cpu=1 -benchmem .`.
 
 ## GPU shadow culling
 
 Enable `render.Config.GPUShadowCulling` for scenes where many objects share a mesh and only scattered groups cast into each shadow map. The renderer keeps sorted bounding spheres and workgroup descriptions on the GPU. When batch membership stays stable it uploads only the ranges that changed. For each sun cascade and local shadow map, compute shaders compact the survivors and issue one indirect draw per eligible batch. The same instance data drives masked, skinned and morphed shadows.
 
-Batches below 256 instances, probe captures and devices without the required storage or compute support keep CPU culling. The option defaults to off. The extra GPU buffers cost about 117 bytes per slot of instance buffer capacity. Contiguous batches with few gaps can be faster on the CPU. Compare frame times as well as draw counts.
+Without GPU shadow invalidation, batches below 256 instances use CPU culling. Probe captures and unsupported devices keep the CPU path. The option defaults to off. The extra GPU buffers cost about 117 bytes per slot of instance buffer capacity. Contiguous batches with few gaps can be faster on the CPU. Compare frame times as well as draw counts.
 
 `Renderer.GPUShadowStats()` reports eligible batches, candidate instances and dispatched shadow layers for the latest frame. `RenderStats.CulledCasters` counts CPU rejections only. Reading survivor counts back from the GPU would stall the rendering loop.
 
-With `VirtualShadows`, `GPUShadowCulling` and `GPUShadowInvalidation` enabled, Vulkan can also decide which stable pages to clear and draw for a single view. Every shadow caster batch must support GPU culling. The renderer falls back to CPU invalidation for projection changes, mixed batches or more than 8,192 moved casters. Sun cascades continue to use CPU invalidation. `GPUShadowStats.ConditionalPages` counts potential updates. These decisions are excluded from the CPU cache hit and redraw totals.
+Enable `GPUShadowCulling` and `GPUShadowInvalidation` together to select stable sun cascades, fixed local maps and virtual pages on the GPU. Vulkan can include small caster batches alongside large ones. This requires a single view, cached projections and sufficient compute capacity. New projections redraw in full. Unsupported cases and overflow beyond 8,192 moved casters use conservative CPU invalidation. `GPUShadowStats.ConditionalPages` includes all conditional projections. These are excluded from the CPU redraw and reuse totals.
+
+## Baked animation playback
+
+`NewPoseClip` copies uniformly sampled skinning matrices in frame-major order, including inverse bind transforms. Each track selects its start frame and signed speed. The shader interpolates matrices, so bake enough samples to preserve nonlinear motion.
+
+```go
+clip, err := render.NewPoseClip(64, samples)
+if err != nil {
+    return err
+}
+palette, _ := packet.AddPalette(64)
+packet.Instances[0].Palette = palette
+err = renderer.SetPosePlayback(clip, []render.PoseTrack{{FramesPerTick: 0.5}})
+```
+
+Use one track per contiguous, matching palette. The renderer samples the shared clip at packet tick plus alpha. Vulkan writes directly into the joint buffer for raster and shadow passes. The control header is 16 bytes per update, with per-track data refreshed every 256 ticks. Temporal AA, automatic GI, active ray tracing and unsupported devices use CPU sampling. `GPUAnimationStats()` reports the selected path and transfer sizes. Pass `nil, nil` to `SetPosePlayback` to restore packet joints.
 
 ## Animation uploads
 

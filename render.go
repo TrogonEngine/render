@@ -130,17 +130,21 @@ type Config struct {
 	// keep their usual resolution. The default uses fixed full-size maps.
 	VirtualShadows bool
 	// GPUShadowCulling compacts large caster batches on the GPU before each
-	// shadow layer. Unsupported devices and small draws use CPU culling.
+	// shadow layer. GPUShadowInvalidation also includes small draws.
 	GPUShadowCulling bool
-	// GPUShadowInvalidation lets compute decide which virtual pages to
+	// GPUShadowInvalidation lets compute decide which maps and pages to
 	// refresh for eligible single-view GPU shadow batches on Vulkan.
 	GPUShadowInvalidation bool
-	// GPUInstances keeps opaque batches in draw order on the GPU and
+	// GPUInstances keeps eligible batches on the GPU and
 	// compacts visible instances into indirect camera draws on supported
 	// devices. Unsupported scenes use the regular draw path.
 	GPUInstances bool
-	// RedrawOnChange lets the plugin reuse settled offscreen frames
-	// while the same front packet remains published.
+	// AdaptiveInstances enables automatic selection of GPU camera culling.
+	// GPUInstances forces GPU culling for all eligible batches.
+	AdaptiveInstances bool
+	// RedrawOnChange compares scene publications, patches sparse changes
+	// and reuses settled output. Pair it with window.Config.RedrawOnChange
+	// to request a swapchain image only when a frame is needed.
 	RedrawOnChange bool
 	// LocalLights limits point and spot lights per view and reflection
 	// capture. Zero uses DefaultLocalLights. Values 1 to MaxLights select
@@ -242,6 +246,8 @@ type Renderer struct {
 	aa                        AntiAliasing
 	jointData                 []byte
 	jointScratch              []byte
+	animation                 posePlayback
+	scenes                    sceneState
 	viewCache                 residentViewCache
 	resident                  residentInstances
 	morphs                    morphs
@@ -536,7 +542,7 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
 		volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
 	}
-	if r.cfg.VirtualShadows {
+	if r.cfg.VirtualShadows || r.cfg.GPUShadowInvalidation {
 		keys = append(keys, shadowClearKey())
 	}
 	if !r.cfg.DisableRayTracing {
@@ -856,6 +862,7 @@ func (r *Renderer) applyReloads() {
 
 // Render implements [gfx.Renderer].
 func (r *Renderer) Render(p *gfx.FramePacket) error {
+	r.useScene(nil)
 	return r.renderPacket(p, 0)
 }
 
@@ -873,6 +880,10 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		return err
 	}
 	r.applyReloads()
+	if err := r.animation.prepare(r, p); err != nil {
+		return err
+	}
+	defer r.animation.restore(p)
 	r.autoGI.active = false
 	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend == gfx.BackendVulkan {
 		original := p.Environment.Irradiance
@@ -898,6 +909,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	defer func() {
 		// Encoded layers may never have reached the device.
 		if err != nil {
+			r.animation.valid = false
 			r.resident.invalidate()
 			r.shadowCache.invalidate()
 			r.shadowCache.enabled = false // Packing may have advanced past the saved poses.
@@ -937,6 +949,19 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	r.shadowCache.exhausted = false
 	r.shadowCache.beginPageChanges(r, p)
 	reuse := r.resident.begin(r, p, revision)
+	if reuse {
+		if reuse, err = r.scenes.patch(r, p); err != nil {
+			// Partial writes can leave more than one mirror ahead of the device.
+			r.instValid = 0
+			r.resident.stream.active = 0
+			r.gpuCasters.active = 0
+			return err
+		}
+		if !reuse {
+			r.resident.invalidate()
+			r.resident.stats = GPUInstanceStats{}
+		}
+	}
 	if !reuse {
 		if err := r.prepareInstances(p); err != nil {
 			return err
@@ -962,11 +987,15 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		}
 		if !reuse {
 			r.prepareDepthBatches(p)
+			r.scenes.index(r)
 			r.shadowCache.prepare(r, p)
 			if err := r.prepareGPUCasters(p); err != nil {
 				return fmt.Errorf("render: shadow culling: %w", err)
 			}
 		} else {
+			if r.animation.gpu && r.animation.changed {
+				r.shadowCache.prepare(r, p)
+			}
 			r.gpuCasters.stats.Layers = 0
 			r.gpuCasters.stats.ConditionalPages = 0
 		}
@@ -978,6 +1007,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		return fmt.Errorf("render: ray tracing: %w", err)
 	}
 	r.cmds.Reset()
+	r.animation.dispatch(r)
 	r.casters.data = r.casters.data[:0]
 	r.frameSurf.acquired = false
 	if r.builtins {
@@ -1176,13 +1206,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				// A convex blend stays inside a sphere enclosing every
 				// transformed bind sphere. Include moving extremities when
 				// deciding which cascades can skip this caster.
-				for j := range joints {
-					cx, cy, cz, scale := instanceBounds(&joints[j], m.center)
-					dx, dy, dz := cx-m.center[0], cy-m.center[1], cz-m.center[2]
-					distance := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
-					stretch = max(stretch, scale)
-					radius = max(radius, distance+bind*scale)
-				}
+				radius, stretch = r.animation.bounds(m, joints, bind, radius, stretch)
 				shape.grow = radius - m.radius
 			}
 			t := &in.Transform
@@ -1200,7 +1224,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				sphere[3] += mat.margin
 			}
 			var level uint8
-			if len(m.levels) > 1 {
+			if len(m.levels) > 1 && !r.resident.gpuLOD(r, p, m, mat, found, in) {
 				level = r.lod.level(m, mgl32.Vec3{cx, cy, cz}, scale, shape, stretch)
 			}
 			r.instLOD[i] = level
@@ -1574,7 +1598,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	r.fillViewFrame(p, v, t)
-	r.resident.dispatch(r, t)
+	if err := r.resident.dispatch(r, t); err != nil {
+		return err
+	}
 	if err := r.dev.WriteBuffer(t.uniform, 0, r.frameData[:]); err != nil {
 		return err
 	}
@@ -1756,6 +1782,7 @@ func (r *Renderer) Close() error {
 	r.rt.free(r)
 	r.gi.free(r)
 	r.cull.free(r)
+	r.animation.free(r)
 	r.resident.free(r)
 	r.gpuCasters.free(r)
 	r.clusterCompute.free(r)

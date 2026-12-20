@@ -180,18 +180,24 @@ func TestGPUShadowPageFallback(t *testing.T) {
 			}
 			draw()
 			p.Joints[1][12] = .125
-			want := 4
 			if name == "projection" {
 				p.Lights[1].Position[0] += .25
-				want += 4
 			}
 			draw()
-			if name == "eligible" {
-				if got := r.GPUShadowStats().ConditionalPages; got != 12 {
-					t.Fatalf("conditional pages = %d", got)
+			gpu, cache := r.GPUShadowStats(), r.ShadowCacheStats()
+			switch name {
+			case "unsupported", "allocation":
+				if cache.Rendered != 4 || cache.Reused != 8 || gpu.ConditionalPages != 0 {
+					t.Fatalf("expected 4 CPU redraws, got %+v, GPU %+v", cache, gpu)
 				}
-			} else if got := r.ShadowCacheStats(); got.Rendered != want || got.Reused != 12-want || r.GPUShadowStats().ConditionalPages != 0 {
-				t.Fatalf("expected %d CPU redraws, got %+v, GPU %+v", want, got, r.GPUShadowStats())
+			case "projection":
+				if gpu.ConditionalPages != 8 || cache.Rendered != 4 {
+					t.Fatalf("moving one light should preserve eight GPU tests, got %+v, GPU %+v", cache, gpu)
+				}
+			default:
+				if gpu.ConditionalPages != 12 || int(gpu.Candidates) != len(p.Instances) {
+					t.Fatalf("expected every caster covered, got %+v", gpu)
+				}
 			}
 			if (name == "allocation") != r.gpuCasters.pages.failed {
 				t.Fatalf("unexpected page allocation state")
@@ -223,5 +229,125 @@ func TestGPUShadowPageOverflow(t *testing.T) {
 	s.invalidateMoved()
 	if s.layers[1].valid || !s.exhausted {
 		t.Fatal("overflow change ignored")
+	}
+}
+
+// The moving caster is outside the camera, so changes in the floor
+// image can only come from the shadows. A single-instance floor batch
+// must not accidentally write into retained depth layers.
+func TestVulkanGPUShadowCascades(t *testing.T) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	for _, mode := range []string{"sun", "fixed", "virtual"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newStage(t, 128, 128, Config{Cascades: 2, VirtualShadows: mode == "virtual", GPUShadowCulling: true, GPUShadowInvalidation: true, AntiAliasing: AAOff, NoBackgroundPrewarm: true, DisableRayTracing: true})
+			p := s.p
+			p.Views[0].View = mgl32.LookAtV(mgl32.Vec3{0, 5, 0}, mgl32.Vec3{}, mgl32.Vec3{0, 0, -1})
+			white := mgl32.Vec4{1, 1, 1, 1}
+			p.Sun = gfx.DirectionalLight{Direction: mgl32.Vec3{0, -1, 0}, Color: white.Vec3(), Shadows: true, ShadowDistance: 10}
+			floor := s.mesh(testscene.CubeMesh())
+			mesh := s.mesh(testscene.CubeMesh())
+			p.Instances = append(p.Instances, gfx.Instance{Mesh: floor, Color: white, Transform: mgl32.Translate3D(0, -.1, 0).Mul4(mgl32.Scale3D(3, .1, 3))})
+			for i := range gpuCasterMinBatch {
+				x := float32(100 + i)
+				if i == 0 {
+					x = 0
+				}
+				p.Instances = append(p.Instances, gfx.Instance{Mesh: mesh, Color: white, Transform: mgl32.Translate3D(x, 6, 0).Mul4(mgl32.Scale3D(.2, .2, .2))})
+			}
+			if mode != "sun" {
+				p.Lights = []gfx.Light{{Type: gfx.LightSpot, Position: mgl32.Vec3{0, 8, 0}, Direction: mgl32.Vec3{0, -1, 0}, Outer: .25, Color: white.Vec3(), Intensity: 80, Range: 16, Shadows: true, Radius: -1}}
+			}
+			draw := func(x float32) []byte { p.Frame++; p.Instances[1].Transform[12] = x; return s.draw().Pix }
+			first := draw(0)
+			n := 2 + s.r.views[0].slots
+			if s.r.GPUShadowStats().Batches != 2 || s.r.GPUShadowStats().Candidates != 257 {
+				t.Fatal(s.r.GPUShadowStats())
+			}
+			gone := draw(80)
+			checkPageCommands(t, s.r, n, n)
+			if bytes.Equal(gone, first) {
+				t.Fatal("moving caster did not change shadow")
+			}
+			if !bytes.Equal(gone, draw(81)) {
+				t.Fatal("retained surface changed")
+			}
+			checkPageCommands(t, s.r, n, 0)
+			if !bytes.Equal(first, draw(0)) {
+				t.Fatal("returning caster did not restore shadow")
+			}
+			checkPageCommands(t, s.r, n, n)
+			// Replace the sun projections. Local maps must continue to
+			// issue indirect commands even while the cascades redraw.
+			p.Sun.Direction[0] = .04
+			changed := draw(.2)
+			if got := s.r.ShadowCacheStats().Rendered; got != 2 {
+				t.Fatal("new sun projections", got)
+			}
+			if n > 2 {
+				checkPageCommands(t, s.r, n-2, n-2)
+			}
+			s.r.cfg.NoShadowCache = true
+			if !bytes.Equal(changed, draw(.2)) {
+				t.Fatal("mixed projection update differs from full redraw")
+			}
+			p.Sun.Direction[0] = 0
+			if !bytes.Equal(first, draw(0)) || !bytes.Equal(gone, draw(80)) {
+				t.Fatal("cached sun differs from full redraw")
+			}
+		})
+	}
+}
+
+// The instance buffer stays the same size while a growing number of
+// distinct draw ranges needs more indirect slots. Losing an old group
+// must not leave a stale binding or stale draw in the next submission.
+func TestGPUShadowSmallBatches(t *testing.T) {
+	r, d := newRenderer(t, null.Config{Lag: 2}, Config{Cascades: 2, ShadowSize: 128, GPUShadowCulling: true, GPUShadowInvalidation: true})
+	defer closeAll(t, r, d)
+	r.dev = pageTestDevice{Device: d}
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	p := packet(nil, 0)
+	p.Sun.Shadows = true
+	draw := func() {
+		t.Helper()
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var instance gfx.BufferID
+	var oldCapacity uint64
+	for i := range 9 {
+		mesh, err := r.CreateMesh(cube())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Instances = append(p.Instances, gfx.Instance{Mesh: mesh, Transform: mgl32.Translate3D(float32(i), 0, -3)})
+		draw()
+		if instance != 0 && instance != r.instBuf {
+			t.Fatal("expected only draw capacity to change")
+		}
+		instance = r.instBuf
+		if got := r.gpuCasters.slots; got < uint64(i+1) || got < oldCapacity {
+			t.Fatal("slot capacity", got)
+		} else {
+			oldCapacity = got
+		}
+		p.Instances[i].Transform[12] += .5
+		draw()
+		if got := r.GPUShadowStats(); got.ConditionalPages != 2 || got.Batches != uint32(i+1) || got.Candidates != uint32(i+1) {
+			t.Fatal(i, got)
+		}
+	}
+	// Force one CPU-only caster by lowering the workgroup budget. Every
+	// layer must be resolved on the CPU before any direct draw is issued.
+	r.limits.MaxComputeWorkgroupsPerDimension = 8
+	p.Instances[0].Transform[12] += .5
+	draw()
+	if got := r.GPUShadowStats(); got.ConditionalPages != 0 || got.Batches != 8 || r.ShadowCacheStats().Rendered == 0 {
+		t.Fatal(got, r.ShadowCacheStats())
 	}
 }

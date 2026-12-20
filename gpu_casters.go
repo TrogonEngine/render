@@ -16,7 +16,8 @@ const (
 // are before GPU rejection. RenderStats.CulledCasters remains CPU only.
 type GPUShadowStats struct {
 	Batches, Candidates, Layers uint32
-	// ConditionalPages counts indirect page decisions included in Layers.
+	// ConditionalPages counts indirect decisions for sun cascades, fixed
+	// local maps and virtual pages included in Layers.
 	// No GPU readback is needed to report this upper bound.
 	ConditionalPages uint32
 }
@@ -30,6 +31,7 @@ type gpuCasterStream struct {
 	bounds, blocks, out, args gfx.BufferID
 	boundData, blockData      []byte
 	active                    uint32
+	slots                     uint64
 	idle                      int
 	enabled, failed           bool
 	stats                     GPUShadowStats
@@ -59,7 +61,7 @@ func (s *gpuCasterStream) releaseBuffers(r *Renderer) {
 	}
 	s.bounds, s.blocks, s.out, s.args = 0, 0, 0, 0
 	s.boundData, s.blockData = nil, nil
-	s.active, s.idle = 0, 0
+	s.active, s.idle, s.slots = 0, 0, 0
 }
 
 func (s *gpuCasterStream) free(r *Renderer) {
@@ -81,13 +83,16 @@ func (r *Renderer) gpuCasterSupported(size uint64) bool {
 		r.limits.MaxStorageBuffersPerShaderStage >= 5 && size <= r.cullLimit() && r.checkWorkgroup("shadow culling", casterLanes, 1) == nil
 }
 
-func (s *gpuCasterStream) allocate(r *Renderer) error {
+func (s *gpuCasterStream) allocate(r *Renderer, slots uint64) error {
 	label, entry := "caster", "cs_compact"
 	if s == &r.resident.stream {
 		label, entry = "camera", "cs_visible"
 	}
 	if s.layout == 0 {
 		desc := layoutCasterCompute()
+		if s == &r.resident.stream {
+			desc = layoutCameraSortCompute()
+		}
 		var err error
 		if s.layout, err = r.dev.CreateBindGroupLayout(&desc); err != nil {
 			return err
@@ -99,7 +104,7 @@ func (s *gpuCasterStream) allocate(r *Renderer) error {
 	// Batches are disjoint. Rounding up to whole workgroups costs at
 	// most one more block per batch.
 	n := uint64(r.instCap)
-	slots := n / gpuCasterMinBatch
+	s.slots = slots
 	blocks := min(n/casterLanes+slots, r.limits.MaxComputeWorkgroupsPerDimension)
 	for _, b := range []struct {
 		dst   *gfx.BufferID
@@ -137,14 +142,36 @@ func (s *gpuCasterStream) prepare(r *Renderer, p *gfx.FramePacket, batches []bat
 		return nil
 	}
 	var bounds, jobs instanceUploads
-	if len(r.order) >= gpuCasterMinBatch && enabled {
+	minimum := gpuCasterMinBatch
+	slots := uint64(r.instCap) / gpuCasterMinBatch
+	// A retained map cannot accept a direct draw. Give small batches
+	// indirect slots too when GPU invalidation is available. Round up
+	// the allocation so splitting a draw rarely replaces live buffers.
+	if !camera && r.canTestShadowChanges(p) {
+		minimum = 1
+		slots = max(1, slots)
+		for slots < uint64(len(batches)) {
+			slots *= 2
+		}
+		slots = min(slots, uint64(r.instCap), r.limits.MaxComputeWorkgroupsPerDimension)
+	}
+	if len(r.order) >= minimum && enabled {
+		if s.bounds != 0 && s.slots < slots {
+			s.releaseBuffers(r)
+			previous = 0
+		}
 		for i := range batches {
 			b := &batches[i]
-			if b.count < gpuCasterMinBatch {
+			if camera {
+				b.cameraSlot = 0
+			} else {
+				b.casterSlot = 0
+			}
+			if b.count < uint32(minimum) {
 				continue
 			}
 			mat, m, ok := r.batchObjects(*b)
-			if !ok || (!camera && mat.noCast) || (camera && !cameraCandidate(b, mat, m)) {
+			if !ok || (!camera && mat.noCast) || (camera && !r.resident.cameraCandidate(r, p, b, mat, m)) {
 				continue
 			}
 			blocks := (b.count + casterLanes - 1) / casterLanes
@@ -152,14 +179,20 @@ func (s *gpuCasterStream) prepare(r *Renderer, p *gfx.FramePacket, batches []bat
 				continue
 			}
 			if s.bounds == 0 {
-				if err := s.allocate(r); err != nil {
+				if err := s.allocate(r, slots); err != nil {
 					s.disable(r, err)
 					return nil
 				}
 			}
+			if camera && mat.blend && !r.resident.ensureSort(r) {
+				continue
+			}
 			idx := batchRange(*b, m)
 			for k := uint32(0); k < b.count; k += casterLanes {
 				job := gpuCasterBlock{Span: [4]uint32{b.first + k, min(casterLanes, b.count-k), b.first, s.stats.Batches}, Draw: [4]uint32{idx.Count + b.extraIndices, idx.First}}
+				if camera && mat.blend {
+					job.Draw[2] = b.count
+				}
 				// Only a matching job guarantees that its entire input range
 				// was populated last frame. This also covers gaps between
 				// eligible batches and newly allocated scratch buffers.

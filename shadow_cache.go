@@ -61,6 +61,9 @@ func (s *shadowCache) reloaded(name string) {
 // still needs a fresh snapshot.
 func sameShadowBatches(a, b []batch) bool {
 	return slices.EqualFunc(a, b, func(x, y batch) bool {
+		// Dispatch slots are assigned after preparing shadow geometry.
+		// Switching between CPU and GPU draws does not move a caster.
+		x.cameraSlot, x.casterSlot = y.cameraSlot, y.casterSlot
 		x.morphed = y.morphed
 		return x == y
 	})
@@ -81,7 +84,12 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 		s.poses = s.poses[:0]
 	}
 	current := uploadBytes(p.Joints[:min(len(p.Joints), gfx.MaxFrameJoints)])
-	jointsChanged := !bytes.Equal(s.joints, current)
+	// During compute playback the packet supplies only the palette layout.
+	// Invalidate moving tracks by their clip-wide bounds, without reading
+	// the matrices back or decoding the placeholder packet joints.
+	playback := r.animation.gpu
+	jointsChanged := !playback && !bytes.Equal(s.joints, current)
+	playing := playback && r.animation.changed
 	pose := 0
 	moved := s.moved
 	for _, b := range r.depthBatches {
@@ -101,7 +109,7 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 		if m.joints == 0 && m.morphs == nil {
 			continue
 		}
-		if !refresh && len(moved) == 0 && !jointsChanged && r.morphs.uploads.count == 0 {
+		if !refresh && len(moved) == 0 && !jointsChanged && !playing && r.morphs.uploads.count == 0 {
 			pose += int(b.count)
 			continue
 		}
@@ -113,7 +121,9 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 			changed := refresh || len(moved) > 0 && moved[0] == slot
 			in := &p.Instances[i]
 			var joints []mgl32.Mat4
-			if m.joints != 0 {
+			if m.joints != 0 && playback {
+				changed = changed || playing && r.animation.tracks[in.Palette-1].FramesPerTick != 0
+			} else if m.joints != 0 {
 				first := p.Palettes[in.Palette-1].First
 				joints = p.Joints[first : first+m.joints]
 				if !changed && jointsChanged {
@@ -128,9 +138,9 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 			if changed || shape.changed {
 				var box shadowBox
 				var valid bool
-				if s.exhausted && !refresh {
-					// Every map already needs a redraw. Remember a conservative
-					// footprint for next frame without reapplying the palette.
+				if playback && m.joints != 0 || s.exhausted && !refresh {
+					// The clip envelope covers GPU playback. This same conservative
+					// footprint suffices when all maps already need a redraw.
 					box, valid = crowdShadowBox(&in.Transform, joints, r.spheres[i])
 				} else {
 					box, valid = poseShadowBox(&in.Transform, m, shape.grow, joints)

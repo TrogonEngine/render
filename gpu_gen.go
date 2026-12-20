@@ -1157,6 +1157,68 @@ func (r *bloomPassBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupCameraLod is the bind group camera_lod.wgsl declares its bindings in.
+const groupCameraLod = 0
+
+// layoutCameraLod is the layout of the bindings declared in camera_lod.wgsl.
+func layoutCameraLod() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "camera_lod", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// cameraLodBindings are the resources of the bindings declared in camera_lod.wgsl.
+type cameraLodBindings struct {
+	LodInput gfx.BufferID // @binding(0) lod_input: array<vec4<u32>, 0>
+	LodArgs  gfx.BufferID // @binding(1) lod_args: array<u32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *cameraLodBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.LodInput, Size: 0},
+		{Binding: 1, Buffer: r.LodArgs, Size: 0},
+	}
+}
+
+// groupCameraSortCompute is the bind group camera_sort_compute.wgsl declares its bindings in.
+const groupCameraSortCompute = 0
+
+// layoutCameraSortCompute is the layout of the bindings declared in camera_sort_compute.wgsl.
+func layoutCameraSortCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "camera_sort_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 3056},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 4, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 5, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// cameraSortComputeBindings are the resources of the bindings declared in camera_sort_compute.wgsl.
+type cameraSortComputeBindings struct {
+	SortFrame  gfx.BufferID // @binding(0) sort_frame: Frame
+	SortBlocks gfx.BufferID // @binding(1) sort_blocks: array<CasterBlock, 0>
+	SortBounds gfx.BufferID // @binding(2) sort_bounds: array<vec4<f32>, 0>
+	SortSource gfx.BufferID // @binding(3) sort_source: array<u32, 0>
+	SortOutput gfx.BufferID // @binding(4) sort_output: array<u32, 0>
+	SortArgs   gfx.BufferID // @binding(5) sort_args: array<atomic<u32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *cameraSortComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.SortFrame, Size: 3056},
+		{Binding: 1, Buffer: r.SortBlocks, Size: 0},
+		{Binding: 2, Buffer: r.SortBounds, Size: 0},
+		{Binding: 3, Buffer: r.SortSource, Size: 0},
+		{Binding: 4, Buffer: r.SortOutput, Size: 0},
+		{Binding: 5, Buffer: r.SortArgs, Size: 0},
+	}
+}
+
 // groupCasterCompute is the bind group caster_compute.wgsl declares its bindings in.
 const groupCasterCompute = 0
 
@@ -1566,6 +1628,34 @@ func (r *pageComputeBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Buffer: r.PageInput, Size: 0},
 		{Binding: 1, Buffer: r.PageArgs, Size: 0},
+	}
+}
+
+// groupPoseCompute is the bind group pose_compute.wgsl declares its bindings in.
+const groupPoseCompute = 0
+
+// layoutPoseCompute is the layout of the bindings declared in pose_compute.wgsl.
+func layoutPoseCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "pose_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// poseComputeBindings are the resources of the bindings declared in pose_compute.wgsl.
+type poseComputeBindings struct {
+	PoseInput   gfx.BufferID // @binding(0) pose_input: array<vec4<f32>, 0>
+	PoseSamples gfx.BufferID // @binding(1) pose_samples: array<mat4x4<f32>, 0>
+	PoseOutput  gfx.BufferID // @binding(2) pose_output: array<mat4x4<f32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *poseComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.PoseInput, Size: 0},
+		{Binding: 1, Buffer: r.PoseSamples, Size: 0},
+		{Binding: 2, Buffer: r.PoseOutput, Size: 0},
 	}
 }
 

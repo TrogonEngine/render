@@ -82,9 +82,14 @@ func TestResidentPluginPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	pk := app.MustResource[*gfx.Packets]()
-	for _, want := range []int{1, 1, 2} {
-		if want == 2 || pk.Published() == 0 {
+	for i, want := range []int{1, 1, 1, 2} {
+		if i != 1 {
 			*pk.Back() = *packet(nil, 0)
+			pk.Back().Tick = uint64(i)
+			pk.Back().Revision = uint64(i)
+			if i == 3 {
+				pk.Back().Sun.Ambient++
+			}
 			pk.Publish()
 		}
 		if err := app.FrameDraw(); err != nil {

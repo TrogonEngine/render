@@ -119,8 +119,29 @@ func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
 		}
 	}
 	joints := p.Joints[:min(len(p.Joints), gfx.MaxFrameJoints)]
+	if r.animation.gpu {
+		// The pose compute pass populates every matrix before the first draw.
+		return nil
+	}
+	if err := r.ensureJointBuffer(uint32(len(joints))); err != nil {
+		return err
+	}
 	s := &r.shared
-	if n := uint32(len(joints)); n > s.jointCap {
+	// A Mat4 is 16 column-major float32s, already in the GPU layout.
+	data := uploadBytes(joints)
+	if binary.NativeEndian.Uint16([]byte{1, 0}) != 1 {
+		r.jointScratch = slices.Grow(r.jointScratch[:0], len(data))[:len(data)]
+		for i := range joints {
+			putFloats(r.jointScratch[i*jointStride:], joints[i][:])
+		}
+		data = r.jointScratch
+	}
+	return writeResidentRecords(r.dev, s.joints, &r.jointData, data, jointStride)
+}
+
+func (r *Renderer) ensureJointBuffer(n uint32) error {
+	s := &r.shared
+	if n > s.jointCap {
 		capacity := uint32(minJoints)
 		for capacity < n {
 			capacity *= 2
@@ -143,16 +164,7 @@ func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
 		s.joints, s.skinGroup, s.jointCap = b, g, capacity
 		r.jointData = r.jointData[:0]
 	}
-	// A Mat4 is 16 column-major float32s, already in the GPU layout.
-	data := uploadBytes(joints)
-	if binary.NativeEndian.Uint16([]byte{1, 0}) != 1 {
-		r.jointScratch = slices.Grow(r.jointScratch[:0], len(data))[:len(data)]
-		for i := range joints {
-			putFloats(r.jointScratch[i*jointStride:], joints[i][:])
-		}
-		data = r.jointScratch
-	}
-	return writeResidentRecords(r.dev, s.joints, &r.jointData, data, jointStride)
+	return nil
 }
 
 // jointsOf returns the matrices of an instance of a skinned mesh, or none

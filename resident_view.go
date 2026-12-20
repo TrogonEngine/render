@@ -19,10 +19,10 @@ type residentViewKey struct {
 }
 
 type residentViewCache struct {
-	valid  bool
-	key    residentViewKey
-	views  []gfx.View
-	stable int
+	valid, surface bool
+	key            residentViewKey
+	views          []gfx.View
+	stable         int
 }
 
 // Preserve the last rendered pixels for ReadView until the next submission.
@@ -52,6 +52,12 @@ func (r *Renderer) InvalidateViewCache() {
 // keep drawing. Static temporal effects get a full sampling cycle before
 // holding their output. Use Settled to check for GPU completion as usual.
 func (r *Renderer) RenderIfChanged(p *gfx.FramePacket, revision uint64) (bool, error) {
+	r.useScene(nil)
+	return r.renderIfChanged(p, revision)
+}
+
+func (r *Renderer) renderIfChanged(p *gfx.FramePacket, revision uint64) (bool, error) {
+	r.animation.observe(r, p)
 	c := &r.viewCache
 	var key residentViewKey
 	stable := 0
@@ -59,7 +65,7 @@ func (r *Renderer) RenderIfChanged(p *gfx.FramePacket, revision uint64) (bool, e
 		key = r.viewKey(p, revision)
 		if c.valid && key == c.key && slices.Equal(c.views, p.Views) && r.reusableOutputs(p) {
 			stable = c.stable
-			if stable >= r.stableFrames(p) {
+			if !c.surface && stable >= r.stableFrames(p) {
 				// Picking and resource destruction can enqueue releases
 				// between frames even if the image stays unchanged.
 				if r.deletion.pending() != 0 {
@@ -71,6 +77,7 @@ func (r *Renderer) RenderIfChanged(p *gfx.FramePacket, revision uint64) (bool, e
 				}
 				// Pooled packets can change address. Picking uses the last
 				// packet's identity to validate its instance order.
+				r.revision = max(r.revision, p.Revision)
 				r.ctx.Packet = p
 				r.ctx.View = &p.Views[len(p.Views)-1]
 				r.resident.stats = GPUInstanceStats{ReusedViews: uint32(len(p.Views))}
@@ -78,18 +85,22 @@ func (r *Renderer) RenderIfChanged(p *gfx.FramePacket, revision uint64) (bool, e
 			}
 		}
 	}
-	before := r.stats.Frames
+	before, skipped := r.stats.Frames, r.stats.SkippedViews
 	if err := r.renderPacket(p, revision); err != nil {
 		return false, err
 	}
 	if r.stats.Frames == before {
 		return false, nil
 	}
-	if key.revision != 0 && r.reusableOutputs(p) {
+	if key.revision != 0 && skipped == r.stats.SkippedViews && r.reusableOutputs(p) {
 		// A background shader reload can commit during renderPacket.
 		if key.reloads != r.stats.Shaders.Reloads {
 			key.reloads = r.stats.Shaders.Reloads
 			stable = 0
+		}
+		c.surface = false
+		for i := range p.Views {
+			c.surface = c.surface || p.Views[i].Target != gfx.TargetOffscreen
 		}
 		c.key = key
 		c.views = append(c.views[:0], p.Views...)
@@ -104,6 +115,9 @@ func (r *Renderer) viewKey(p *gfx.FramePacket, revision uint64) residentViewKey 
 		revision: revision, world: p.Revision, reloads: r.stats.Shaders.Reloads,
 		sun: p.Sun, fog: p.Fog, environment: p.Environment,
 		gi: r.DynamicGI(), passes: r.passes.seq,
+	}
+	if r.scenes.source != nil {
+		k.world = 0
 	}
 	k.hardware, k.geometry, k.virtual = r.GraphicsFeatures()
 	if v := p.Environment.Irradiance; v != nil {
@@ -135,9 +149,16 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 	}
 	for i := range p.Views {
 		v, t := &p.Views[i], &r.views[i]
-		if v.Target != gfx.TargetOffscreen || v.Width == 0 || v.Height == 0 ||
-			t.surface || t.out == 0 || t.nativeW != v.Width || t.nativeH != v.Height ||
-			v.Lens.AutoExposure && p.Elapsed > 0 {
+		if v.Lens.AutoExposure && p.Elapsed > 0 {
+			return false
+		}
+		if v.Target != gfx.TargetOffscreen {
+			if !t.surface || t.nativeW == 0 || t.nativeH == 0 {
+				return false
+			}
+			continue
+		}
+		if v.Width == 0 || v.Height == 0 || t.surface || t.out == 0 || t.nativeW != v.Width || t.nativeH != v.Height {
 			return false
 		}
 	}
@@ -160,4 +181,34 @@ func (r *Renderer) stableFrames(p *gfx.FramePacket) int {
 		}
 	}
 	return n
+}
+
+// RedrawOnChange reports whether the renderer tracks published scene edits.
+func (r *Renderer) RedrawOnChange() bool { return r.cfg.RedrawOnChange }
+
+// NeedsFrame runs after publication and before surface acquisition. It
+// schedules a fresh draw for an invalidation. An OS expose or resize can
+// still request a draw directly, which always paints a new swapchain image.
+func (r *Renderer) NeedsFrame(pk *gfx.Packets) bool {
+	if !r.cfg.RedrawOnChange || pk == nil || r.closed {
+		return true
+	}
+	p, ok := pk.Front()
+	if !ok || len(p.Views) == 0 {
+		return false
+	}
+	s := r.publishedScene(pk, p)
+	if r.scenes.source != s || s.version != r.scenes.applied {
+		return true
+	}
+	r.animation.observe(r, p)
+	c := &r.viewCache
+	if !c.valid || r.viewKey(p, 1) != c.key || !slices.Equal(c.views, p.Views) || !r.reusableOutputs(p) || c.stable < r.stableFrames(p) {
+		return true
+	}
+	// Front and back alternate even when the scene stays identical.
+	r.ctx.Packet = p
+	r.ctx.View = &p.Views[len(p.Views)-1]
+	r.revision = max(r.revision, p.Revision)
+	return false
 }

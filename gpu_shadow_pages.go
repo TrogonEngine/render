@@ -10,8 +10,9 @@ import (
 const (
 	// Two world boxes per changed caster. Larger bursts fall back to
 	// the bounded CPU path rather than growing the upload indefinitely.
-	maxPageBoxes      = 2 * 8192
-	pageArgumentBytes = 32 // one indirect clear and one indirect dispatch
+	maxPageBoxes         = 2 * 8192
+	maxShadowProjections = maxCascades + maxShadowPages
+	pageArgumentBytes    = 32 // one indirect clear and one indirect dispatch
 )
 
 type gpuShadowPages struct {
@@ -20,7 +21,8 @@ type gpuShadowPages struct {
 	group       gfx.BindGroupID
 	input, args gfx.BufferID
 	data        []byte
-	projections [maxShadowPages]mgl32.Mat4
+	projections [maxShadowProjections]mgl32.Mat4
+	commands    [maxShadowProjections]int // command index per layer, -1 for direct updates
 	valid       int
 	failed      bool
 }
@@ -41,9 +43,13 @@ func (s *shadowCache) beginPageChanges(r *Renderer, p *gfx.FramePacket) {
 		s.invalidate()
 	}
 	g := &r.gpuCasters
-	s.deferPages = r.cfg.GPUShadowInvalidation && r.cfg.VirtualShadows && r.cfg.GPUShadowCulling &&
-		len(p.Views) == 1 && s.enabled && g.active != 0 && !g.pages.failed &&
-		r.dev.Caps().Backend == gfx.BackendVulkan && r.limits.MaxComputeWorkgroupStorageSize >= 256
+	s.deferPages = s.enabled && g.active != 0 && r.canTestShadowChanges(p)
+}
+
+func (r *Renderer) canTestShadowChanges(p *gfx.FramePacket) bool {
+	return r.cfg.GPUShadowInvalidation && r.cfg.GPUShadowCulling && !r.cfg.NoShadowCache &&
+		len(p.Views) == 1 && !r.gpuCasters.pages.failed && r.dev.Caps().Backend == gfx.BackendVulkan &&
+		r.limits.MaxComputeWorkgroupStorageSize >= 256
 }
 
 func (g *gpuShadowPages) ensure(r *Renderer, size int) error {
@@ -60,7 +66,7 @@ func (g *gpuShadowPages) ensure(r *Renderer, size int) error {
 		if err = r.computePipelines("page_compute.wgsl", "trogon.page", []gfx.BindGroupLayoutID{g.layout}, map[string]*gfx.PipelineID{"cs_pages": &g.pipe}); err != nil {
 			return err
 		}
-		g.args, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "page.args", Size: maxShadowPages * pageArgumentBytes, Usage: gfx.BufferStorage | gfx.BufferIndirect | gfx.BufferCopySrc, Tag: gfx.MemInstance})
+		g.args, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "page.args", Size: maxShadowProjections * pageArgumentBytes, Usage: gfx.BufferStorage | gfx.BufferIndirect | gfx.BufferCopySrc, Tag: gfx.MemInstance})
 		if err != nil {
 			return err
 		}
@@ -87,13 +93,13 @@ func (g *gpuShadowPages) ensure(r *Renderer, size int) error {
 	return nil
 }
 
-func (g *gpuShadowPages) upload(r *Renderer, t *viewTargets, boxes []shadowBox) error {
-	header := mgl32.Vec4{float32(len(boxes)), float32(r.gpuCasters.active), float32(1 + 5*t.slots)}
+func (g *gpuShadowPages) upload(r *Renderer, t *viewTargets, layers []int, boxes []shadowBox) error {
+	header := mgl32.Vec4{float32(len(boxes)), float32(r.gpuCasters.active), float32(1 + 5*len(layers))}
 	putFloats(g.data, header[:])
 	// Reuse plane records between frames. A light moving to a different
 	// slot or a buffer growth forces the affected records to be repacked.
 	planesDirty := false
-	for i, layer := range t.pages[:t.slots] {
+	for i, layer := range layers {
 		vp := t.shadowVP[layer]
 		if i < g.valid && g.projections[i] == vp {
 			continue
@@ -106,7 +112,7 @@ func (g *gpuShadowPages) upload(r *Renderer, t *viewTargets, boxes []shadowBox) 
 		}
 	}
 	g.valid = 0
-	start := (1 + 5*t.slots) * 16
+	start := (1 + 5*len(layers)) * 16
 	for i, b := range boxes {
 		dst := g.data[start+i*32:]
 		putFloats(dst, b.center[:])
@@ -119,17 +125,16 @@ func (g *gpuShadowPages) upload(r *Renderer, t *viewTargets, boxes []shadowBox) 
 	} else {
 		start = 0
 	}
-	end := (1+5*t.slots)*16 + len(boxes)*32
+	end := (1+5*len(layers))*16 + len(boxes)*32
 	if err := r.dev.WriteBuffer(g.input, uint64(start), g.data[start:end]); err != nil {
 		return err
 	}
-	g.valid = t.slots
+	g.valid = len(layers)
 	return nil
 }
 
-// Keep the ordinary CPU path for new projections, small caster batches
-// and unsupported devices. Stable virtual pages can each retain depth
-// or clear and redraw, without waiting for a GPU result on the CPU.
+// Stable projections can retain depth or clear and redraw without
+// waiting for GPU results. New projections always render in full.
 func (r *Renderer) conditionalPages(ctx *gfx.PassContext, t *viewTargets) (gfx.PipelineID, error) {
 	s := &r.shadowCache
 	if !s.deferPages {
@@ -139,11 +144,11 @@ func (r *Renderer) conditionalPages(ctx *gfx.PassContext, t *viewTargets) (gfx.P
 	if len(s.changed) == 0 {
 		return 0, nil
 	}
-	defer s.invalidateMoved() // on successful dispatch only sun layers remain to check
+	// Any fallback must still test the staged changes on the CPU.
+	defer s.invalidateMoved()
 	c := &r.gpuCasters
 	g := &c.pages
-	size := (1+5*t.slots)*16 + len(s.changed)*32
-	if !s.enabled || c.active == 0 || t.slots == 0 || uint64(size) > r.cullLimit() || maxShadowPages*pageArgumentBytes > r.cullLimit() || uint64(t.slots) > r.limits.MaxComputeWorkgroupsPerDimension {
+	if !s.enabled || c.active == 0 || t.cascades+t.slots == 0 {
 		return 0, nil
 	}
 	for _, b := range r.depthBatches {
@@ -153,13 +158,27 @@ func (r *Renderer) conditionalPages(ctx *gfx.PassContext, t *viewTargets) (gfx.P
 			}
 		}
 	}
-	var used uint64
-	for _, layer := range t.pages[:t.slots] {
-		e := &s.layers[layer]
-		if !e.valid || e.vp != t.shadowVP[layer] || e.reach != t.shadowReach[layer] {
-			return 0, nil
+	// Build one dense list of stable maps. A moving sun projection must
+	// not force the local lights back to the CPU, or vice versa.
+	var storage [maxShadowProjections]int
+	layers := storage[:0]
+	for i := range g.commands {
+		g.commands[i] = -1
+	}
+	for i := range t.cascades + t.slots {
+		layer := i
+		if i >= t.cascades {
+			layer = r.localShadowLayer(t, i-t.cascades)
 		}
-		used |= 1 << layer
+		e := &s.layers[layer]
+		if e.valid && e.vp == t.shadowVP[layer] && e.reach == t.shadowReach[layer] {
+			g.commands[layer] = len(layers)
+			layers = append(layers, layer)
+		}
+	}
+	size := (1+5*len(layers))*16 + len(s.changed)*32
+	if len(layers) == 0 || uint64(size) > r.cullLimit() || maxShadowProjections*pageArgumentBytes > r.cullLimit() || uint64(len(layers)) > r.limits.MaxComputeWorkgroupsPerDimension {
+		return 0, nil
 	}
 	clearPage, ok, _ := r.ready(shadowClearKey())
 	if !ok {
@@ -171,44 +190,44 @@ func (r *Renderer) conditionalPages(ctx *gfx.PassContext, t *viewTargets) (gfx.P
 		if errors.Is(err, gfx.ErrDeviceLost) {
 			return 0, err
 		}
-		r.log.Warn("render: falling back to CPU shadow page tests", "err", err)
+		r.log.Warn("render: falling back to CPU shadow projection tests", "err", err)
 		return 0, nil
 	}
-	// Ensure all indirect caster groups exist before scheduling the
-	// conditional clears. A later group failure must not allow a direct
-	// draw into a retained page.
+	// A failed bind group must never turn a conditional draw into a
+	// direct one after the indirect clear decisions have been queued.
 	for i := range t.cascades {
 		if !r.ensureCasterGroup(t, i) {
 			return 0, nil
 		}
 	}
-	for _, layer := range t.pages[:t.slots] {
-		if !r.ensureCasterGroup(t, layer) {
+	for i := range t.slots {
+		if !r.ensureCasterGroup(t, r.localShadowLayer(t, i)) {
 			return 0, nil
 		}
 	}
-	if err := g.upload(r, t, s.changed); err != nil {
+	if err := g.upload(r, t, layers, s.changed); err != nil {
 		return 0, err
 	}
 	ctx.Cmds.BeginCompute()
 	ctx.Cmds.SetPipeline(g.pipe)
 	ctx.Cmds.SetBindGroup(0, g.group)
-	ctx.Cmds.Dispatch(uint32(t.slots), 1, 1)
+	ctx.Cmds.Dispatch(uint32(len(layers)), 1, 1)
 	ctx.Cmds.EndPass()
-	c.stats.ConditionalPages = uint32(t.slots)
-	// Unrequested pages are not dispatched. Evict them before they can
-	// be pinned again. The sun keeps the normal CPU projection tests.
-	for i := r.cfg.Cascades; i < len(s.layers); i++ {
-		if used&(1<<i) == 0 {
+	c.stats.ConditionalPages = uint32(len(layers))
+	// Non-dispatched projections include inactive pages from earlier
+	// views. Evict them before they can be pinned again.
+	for i, command := range g.commands {
+		if command < 0 {
 			s.layers[i].valid = false
-		}
-	}
-	for _, layer := range s.layers[:r.cfg.Cascades] {
-		if layer.valid {
-			s.testChanged(s.layers[:r.cfg.Cascades])
-			break
 		}
 	}
 	s.changed = s.changed[:0]
 	return clearPage, nil
+}
+
+func (r *Renderer) localShadowLayer(t *viewTargets, slot int) int {
+	if r.cfg.VirtualShadows {
+		return t.pages[slot]
+	}
+	return r.cascades() + slot
 }

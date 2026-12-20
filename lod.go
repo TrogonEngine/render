@@ -629,5 +629,8 @@ func (r *Renderer) InstanceLevel(i int) (uint8, bool) {
 	if i < 0 || i >= len(r.instLOD) {
 		return 0, false
 	}
+	if level, ok := r.resident.levels.level(r, i); ok {
+		return level, true
+	}
 	return r.instLOD[i], true
 }

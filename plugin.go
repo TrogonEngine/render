@@ -113,8 +113,8 @@ func (p *Plugin) Build(app *core.App) error {
 				return
 			}
 			var err error
-			if renderer, ok := r.(*Renderer); ok && p.Config.RedrawOnChange {
-				_, err = renderer.RenderIfChanged(front, packets.Published())
+			if renderer, ok := r.(*Renderer); ok && renderer.cfg.RedrawOnChange {
+				_, err = renderer.drawScene(renderer.publishedScene(packets, front), front)
 			} else {
 				err = r.Render(front)
 			}
