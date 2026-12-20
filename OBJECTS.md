@@ -203,14 +203,15 @@ Instance storage still reserves enough space for every view to see every
 particle.
 
 The light grid retains each selected light's intersecting clusters. It
-reuses packed cluster indices when only the light color, intensity or
+reuses light masks when only the light color, intensity or
 shadow slot changes and the effective range stays constant.
 
 Set `Config.GPUClusters` to bin lights on supported Vulkan devices for
 perspective views with at least 64 local lights in the packet. The CPU
-still selects the brightest lights. Each GPU cell has room for all 256
-selected lights, avoiding the shared CPU budget of 65,536 indices. The
-extra GPU storage costs about 3.3 MiB per enabled view. The option defaults
+still selects the brightest lights. Both paths use 256 bits per cell
+so even if every selected light reaches every cell, no light is lost.
+The masks take 108 KiB per view. The compute path needs an additional
+182 KiB per enabled view for bounds and light records. The option defaults
 to off. Small packets, probe captures, unsupported devices and failed
 optional allocations use CPU binning. `Renderer.GPUClusterStats()` reports
 how many views dispatched compute or reused existing GPU lists last frame.

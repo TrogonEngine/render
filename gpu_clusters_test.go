@@ -21,11 +21,11 @@ type readableClusterDevice struct {
 
 func (d *readableClusterDevice) CreateBuffer(desc *gfx.BufferDesc) (gfx.BufferID, error) {
 	c := *desc
-	if strings.HasSuffix(c.Label, ".clusters") || c.Label == "cluster.indices" {
-		if d.failAlloc && c.Label == "cluster.indices" {
-			return 0, gfx.ErrUnsupported
-		}
+	if strings.HasSuffix(c.Label, ".clusters") || strings.HasSuffix(c.Label, ".light_index") {
 		c.Usage |= gfx.BufferCopySrc
+	}
+	if d.failAlloc && c.Label == "cluster.lights" {
+		return 0, gfx.ErrUnsupported
 	}
 	return d.Device.CreateBuffer(&c)
 }
@@ -84,7 +84,7 @@ func TestVulkanClusterLists(t *testing.T) {
 	}
 	p := clusterPacket()
 	headers := make([]byte, clusterCount*8)
-	ids := make([]byte, gpuClusterBytes)
+	ids := make([]byte, clusterIndexBytes)
 	draw := func(want GPUClusterStats) {
 		t.Helper()
 		if err := r.Render(p); err != nil {
@@ -106,27 +106,31 @@ func TestVulkanClusterLists(t *testing.T) {
 		total := 0
 		for i := range clusterCount {
 			start := int(binary.LittleEndian.Uint32(headers[i*8:]))
-			count := int(binary.LittleEndian.Uint32(headers[i*8+4:]))
-			if start != MaxLights*i || count > MaxLights {
-				t.Fatalf("%s: cluster %d bad range %d %d", stage, i, start, count)
+			words := binary.LittleEndian.Uint32(headers[i*8+4:])
+			if start != clusterWords*i {
+				t.Fatalf("%s: cluster %d starts at word %d", stage, i, start)
 			}
 			x, y, z := int32(i%clusterTilesX), int32(i/clusterTilesX%clusterTilesY), int32(i/(clusterTilesX*clusterTilesY))
-			n := 0
+			var want [clusterWords]uint32
+			var present uint32
 			for j := range lb.len() {
 				b := &lb.bins[j]
 				s := b.span
 				if x < s.x0 || x > s.x1 || y < s.y0 || y > s.y1 || z < s.z0 || z > s.z1 || !scalarClusterHit(b.reach, &lb.bounds[i]) {
 					continue
 				}
-				if n >= count || int(binary.LittleEndian.Uint32(ids[(start+n)*4:])) != j {
-					t.Fatalf("%s: cluster %d index %d/%d want light %d", stage, i, n, count, j)
+				want[j/32] |= 1 << (j % 32)
+				present |= 1 << (j / 32)
+				total++
+			}
+			if words != present {
+				t.Fatalf("%s: cluster %d active words %08b want %08b", stage, i, words, present)
+			}
+			for j, mask := range want {
+				if got := binary.LittleEndian.Uint32(ids[(start+j)*4:]); got != mask {
+					t.Fatalf("%s: cluster %d word %d got %08x want %08x", stage, i, j, got, mask)
 				}
-				n++
 			}
-			if n != count {
-				t.Fatalf("%s: cluster %d got %d want %d", stage, i, count, n)
-			}
-			total += count
 		}
 		return total
 	}
@@ -161,7 +165,7 @@ func TestVulkanClusterLists(t *testing.T) {
 		lights[i].Range = 400
 	}
 	draw(fresh)
-	if check("dense") <= maxClusterIndices || r.Stats().Lights.ClusterOverflow != 0 {
+	if check("dense") <= 64<<10 || r.Stats().Lights.ClusterOverflow != 0 {
 		t.Fatal("dropped lights in dense grid")
 	}
 	for i := range lights {
@@ -213,4 +217,32 @@ func TestVulkanClusterLists(t *testing.T) {
 	if !bytes.Equal(cpu, pixels(GPUClusterStats{})) {
 		t.Fatal("returning to CPU changed lighting")
 	}
+
+	// View 1 took the CPU fallback during allocation. Fill all cells in
+	// both views. The old shared index limit starved the triangle's depth
+	// slice. Only the last light contributes blue, testing bit 31 of word 7.
+	p.Views = append(p.Views, p.Views[0])
+	l.Position[2] = -2.4
+	l.Range = 1000
+	l.Color = mgl32.Vec3{1, 0, 0}
+	p.Lights = p.Lights[:0]
+	for range MaxLights {
+		p.Lights = append(p.Lights, l)
+	}
+	red := pixels(fresh)
+	p.Lights[MaxLights-1].Color = mgl32.Vec3{0, 0, 1}
+	gpu := pixels(cached)
+	other := make([]byte, len(gpu))
+	if err := r.ReadView(1, other); err != nil {
+		t.Fatal(err)
+	}
+	if r.views[1].lb.onGPU || !bytes.Equal(gpu, other) {
+		t.Fatal("dense CPU and GPU views differ")
+	}
+	for i := 2; i < len(gpu); i += 4 {
+		if gpu[i] > red[i] {
+			return
+		}
+	}
+	t.Fatal("light 255 did not illuminate the surface")
 }

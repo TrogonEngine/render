@@ -18,7 +18,6 @@ func (r *Renderer) GPUClusterStats() GPUClusterStats { return r.clusterCompute.s
 
 const (
 	gpuClusterGroups    = clusterCount / 8
-	gpuClusterBytes     = clusterCount * MaxLights * 4
 	gpuClusterThreshold = 64
 )
 
@@ -51,13 +50,13 @@ func (s *clusterPipeline) free(r *Renderer) {
 
 func (r *Renderer) clusterSupported() bool {
 	return r.cfg.GPUClusters && !r.clusterCompute.failed && r.dev.Caps().Backend == gfx.BackendVulkan &&
-		r.limits.MaxStorageBuffersPerShaderStage >= 4 && r.cullLimit() >= gpuClusterBytes &&
+		r.limits.MaxStorageBuffersPerShaderStage >= 4 && r.cullLimit() >= clusterCount*gpuClusterBoxSize &&
 		r.limits.MaxComputeWorkgroupsPerDimension >= gpuClusterGroups && r.limits.MaxComputeWorkgroupStorageSize >= 256 &&
 		r.checkWorkgroup("light clusters", 64, 1) == nil
 }
 
-// The original CPU index buffer remains usable if any optional setup fails.
-// Swap before creating the lit bind group so all consumers use the same list.
+// Both paths write the same masks. Failed compute setup leaves the CPU
+// buffers ready for use without rebuilding the lit bind group.
 func (lb *lightBuffers) enableGPU(r *Renderer) error {
 	if !r.clusterSupported() {
 		return nil
@@ -81,10 +80,8 @@ func (lb *lightBuffers) enableGPU(r *Renderer) error {
 		}
 	}
 	g := new(viewClusterGPU)
-	var indices gfx.BufferID
 	fail := func(err error) error {
 		g.free(r)
-		r.Defer(indices.Resource())
 		if errors.Is(err, gfx.ErrDeviceLost) {
 			return err
 		}
@@ -98,7 +95,6 @@ func (lb *lightBuffers) enableGPU(r *Renderer) error {
 	}{
 		{&g.boxes, "cluster.boxes", clusterCount * gpuClusterBoxSize},
 		{&g.lights, "cluster.lights", MaxLights * gpuClusterLightSize},
-		{&indices, "cluster.indices", gpuClusterBytes},
 	} {
 		id, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: buf.name, Size: buf.size, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemUniform})
 		if err != nil {
@@ -106,7 +102,7 @@ func (lb *lightBuffers) enableGPU(r *Renderer) error {
 		}
 		*buf.dst = id
 	}
-	bindings := clusterComputeBindings{CellBoxes: g.boxes, CellLights: g.lights, CellRanges: lb.clusters, CellIndices: indices}
+	bindings := clusterComputeBindings{CellBoxes: g.boxes, CellLights: g.lights, CellRanges: lb.clusters, CellIndices: lb.indices}
 	group, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "cluster.compute", Layout: s.layout, Entries: bindings.entries()})
 	if err != nil {
 		return fail(err)
@@ -114,8 +110,6 @@ func (lb *lightBuffers) enableGPU(r *Renderer) error {
 	g.group = group
 	g.boxData = make([]byte, clusterCount*gpuClusterBoxSize)
 	g.lightData = make([]byte, MaxLights*gpuClusterLightSize)
-	r.Defer(lb.indices.Resource())
-	lb.indices = indices
 	lb.gpu = g
 	return nil
 }

@@ -33,7 +33,7 @@ fn cell_hit(l: ClusterLight, b: ClusterBox, tile: vec3<u32>) -> bool {
            along >= -b.sphere.w && along <= r+b.sphere.w;
 }
 
-var<workgroup> hits_per_lane: array<u32,64>;
+var<workgroup> present: array<u32,64>;
 @compute @workgroup_size(64)
 fn cs_clusters(@builtin(global_invocation_id) id: vec3<u32>,
                @builtin(local_invocation_index) lane: u32) {
@@ -50,16 +50,13 @@ fn cs_clusters(@builtin(global_invocation_id) id: vec3<u32>,
     for (var i=start; i<end; i++) {
         if (cell_hit(cell_lights[i],b,tile)) { mask |= 1u<<(i-start); }
     }
-    hits_per_lane[lane] = countOneBits(mask);
+    // One word per lane. The header lets shading skip empty words.
+    cell_indices[id.x] = mask;
+    present[lane] = select(0u,1u<<chunk,mask!=0u);
     workgroupBarrier();
-    var offset = cell*256u;
-    for (var i=lane-chunk; i<lane; i++) { offset+=hits_per_lane[i]; }
-    if (chunk==7u) {
-        cell_ranges[cell] = vec2<u32>(cell*256u,offset-cell*256u+hits_per_lane[lane]);
-    }
-    while (mask!=0u) {
-        cell_indices[offset]=start+firstTrailingBit(mask);
-        mask &= mask-1u;
-        offset++;
+    if (chunk==0u) {
+        var words = 0u;
+        for (var i=0u; i<8u; i++) { words |= present[lane+i]; }
+        cell_ranges[cell] = vec2<u32>(id.x,words);
     }
 }

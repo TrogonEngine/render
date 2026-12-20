@@ -177,7 +177,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	}
 	r.stats.Lights.Lights += n
 	if !lb.onGPU {
-		r.stats.Lights.ClusterOverflow += lb.fill()
+		lb.fill()
 	}
 	f.Cluster, f.ClusterZ = clusterGrid()
 	// Game presets smooth specular highlights, soft shadows and AO.
