@@ -13,7 +13,7 @@ import (
 // into a grid of clusters: clusterTilesX by clusterTilesY screen tiles,
 // each cut into clusterSlices depth slices spaced evenly in log depth
 // from clusterNear to clusterFar (lights past it fall in the last slice).
-// The CPU bins each selected light into every cluster its sphere, and a
+// The CPU or GPU bins each light into every cluster its sphere, and a
 // spot's cone, may touch, and the opaque shader shades a pixel with only
 // its cluster's lights, so a view can have many lights at the cost of the
 // few that reach each pixel.
@@ -37,6 +37,8 @@ const (
 // their clusters: storage buffers of the lit pass's bind group, and the
 // CPU-side arrays that fill them, reused every frame.
 type lightBuffers struct {
+	gpu                       *viewClusterGPU
+	onGPU                     bool
 	lights, clusters, indices gfx.BufferID
 
 	lightData   []byte                 // gpuLight per light
@@ -103,6 +105,10 @@ func (lb *lightBuffers) create(dev gfx.Device, label string) error {
 }
 
 func (lb *lightBuffers) free(r *Renderer) {
+	if lb.gpu != nil {
+		lb.gpu.free(r)
+		lb.gpu = nil
+	}
 	for _, id := range []*gfx.BufferID{&lb.lights, &lb.clusters, &lb.indices} {
 		if *id != 0 {
 			r.Defer(id.Resource())
@@ -280,7 +286,7 @@ func (lb *lightBuffers) add(l *gfx.Light, slot float32, s clusterSpan) {
 	bin := &lb.bins[i]
 	if !bin.valid || bin.span != s || bin.bounded != lb.bounded || bin.reach != reach {
 		bin.span, bin.reach, bin.bounded, bin.valid = s, reach, lb.bounded, true
-		if !s.empty() {
+		if !lb.onGPU && !s.empty() {
 			bin.intersect(lb.bounds)
 		} else {
 			bin.hits = bin.hits[:0]
@@ -360,7 +366,7 @@ func (lb *lightBuffers) upload(dev gfx.Device) error {
 			return err
 		}
 	}
-	if !lb.pending {
+	if lb.onGPU || !lb.pending {
 		return nil
 	}
 	if len(lb.indexData) > 0 {

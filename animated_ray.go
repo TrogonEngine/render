@@ -120,17 +120,39 @@ type rtPoseKey struct {
 	morphs  gfx.MorphRange
 }
 
+// Each slot mirrors a consecutive part of both animated tails. Bound
+// retained input snapshots even for meshes with many tiny submeshes and
+// independent palettes. Excess slots still render and share within a frame.
+const maxPortablePoseSlots = 1024
+
+type portablePose struct {
+	key      rtPoseKey
+	input    rayPoseInput
+	geometry rtGeometry
+}
+
 type rtPoses struct {
 	cache       map[rtPoseKey]rtGeometry
 	last        rtPoseKey // last deformed vertices, reusable across submeshes
 	count       int
 	nodes, tris []byte
+	// A portable upload publishes valid slots only after both writes
+	// succeed. Reuse the packed tails themselves instead of copying them.
+	slots           []portablePose
+	valid, reusable int
+	uploads         [2]instanceUploads
+	verticesReady   bool
 	// Reused by successive poses.
 	tree     []bvhNode
 	vertices []mgl32.Vec4
 }
 
-func (a *rtPoses) reset() {
+func (a *rtPoses) reset(portable bool) {
+	a.reusable, a.valid = a.valid, 0
+	if !portable {
+		a.reusable = 0
+	}
+	a.uploads = [2]instanceUploads{}
 	clear(a.cache)
 	a.count = 0
 	a.last = rtPoseKey{}
@@ -169,31 +191,56 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, joints []mgl
 			return rtGeometry{}, false
 		}
 		a.last = vertexKey
-		if !s.gpu.enabled {
-			a.vertices = slices.Grow(a.vertices[:0], len(d.vertices))[:len(d.vertices)]
-			for i, v := range d.vertices {
-				if state != 0 {
-					v = v.morph(uint32(i), d.deltas, active)
-				}
-				if len(joints) > 0 {
-					v = v.skin(d.skin[i], joints)
-				}
-				if !finite(v.pos[:]...) || !finite(v.normal[:]...) {
-					return rtGeometry{}, false
-				}
-				a.vertices[i] = v.pos.Vec4(math.Float32frombits(octNormal(v.normal)))
-			}
-		}
+		a.verticesReady = false
 		a.count += len(d.vertices)
 	}
+
 	g := rtGeometry{triOff: uint32((s.staticTris + tris) / rayTriangleSize)}
+	var slot *portablePose
+	input := rayPoseInput{joints, active}
+	if !native {
+		g.nodeOff = uint32((s.staticNodes + nodes) / gpuBvhNodeSize)
+		if i := len(a.cache); i < maxPortablePoseSlots {
+			if i == len(a.slots) {
+				a.slots = append(a.slots, portablePose{})
+			}
+			slot = &a.slots[i]
+			old := slot.geometry
+			if i < a.reusable && slot.key == key && old.nodeOff == g.nodeOff && old.triOff == g.triOff && slot.input.equal(input) {
+				// Appending earlier poses cannot overwrite a matching range.
+				// Its end also lies within the previous buffers' capacities.
+				a.nodes = a.nodes[:nextNodes]
+				a.tris = a.tris[:nextTris]
+				a.cache[key] = old
+				return old, true
+			}
+		}
+	}
+	// A cached first part may be followed by a newly visible part of
+	// the same mesh. Its vertices must still be deformed on demand.
+	if !s.gpu.enabled && !a.verticesReady {
+		a.vertices = slices.Grow(a.vertices[:0], len(d.vertices))[:len(d.vertices)]
+		for i, v := range d.vertices {
+			if state != 0 {
+				v = v.morph(uint32(i), d.deltas, active)
+			}
+			if len(joints) > 0 {
+				v = v.skin(d.skin[i], joints)
+			}
+			if !finite(v.pos[:]...) || !finite(v.normal[:]...) {
+				return rtGeometry{}, false
+			}
+			a.vertices[i] = v.pos.Vec4(math.Float32frombits(octNormal(v.normal)))
+		}
+		a.verticesReady = true
+	}
 	if s.gpu.enabled {
 		for _, joint := range joints {
 			if !finite(joint[:]...) {
 				return rtGeometry{}, false
 			}
 		}
-		s.gpu.tasks[key] = rayTask{rayPoseInput{joints, active}, part, g.triOff, state}
+		s.gpu.tasks[key] = rayTask{input, part, g.triOff, state}
 		s.gpu.bytes = nextTris
 	} else if native {
 		// Normals use the same primitive order as the native intersection.
@@ -204,7 +251,12 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, joints []mgl
 	} else {
 		a.refit(part)
 		g.lo, g.hi = a.tree[0].lo, a.tree[0].hi
-		g.nodeOff = uint32((s.staticNodes + nodes) / gpuBvhNodeSize)
+		if slot != nil {
+			slot.key, slot.geometry = key, g
+			slot.input.update(input)
+		}
+		a.uploads[0].add(int(nodes), int(nextNodes))
+		a.uploads[1].add(int(tris), int(nextTris))
 	}
 	if a.cache == nil {
 		a.cache = make(map[rtPoseKey]rtGeometry)
@@ -301,8 +353,18 @@ func (r *Renderer) uploadBLAS() error {
 				return err
 			}
 		}
-		if len(b.tail) > 0 {
+		if len(b.tail) == 0 {
+			continue
+		}
+		if s.native.active || s.dirty || i == 0 && s.nodesStale {
 			if err := r.dev.WriteBuffer(*b.id, b.prefix, b.tail); err != nil {
+				return err
+			}
+			continue
+		}
+		uploads := &s.poses.uploads[i]
+		for _, span := range uploads.spans[:uploads.count] {
+			if err := r.dev.WriteBuffer(*b.id, b.prefix+uint64(span.start), b.tail[span.start:span.end]); err != nil {
 				return err
 			}
 		}
@@ -310,6 +372,7 @@ func (r *Renderer) uploadBLAS() error {
 	s.dirty = false
 	if !s.native.active {
 		s.nodesStale = false
+		s.poses.valid = min(len(s.poses.cache), maxPortablePoseSlots)
 	}
 	return nil
 }

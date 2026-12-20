@@ -99,8 +99,10 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 				if sweep == 1 {
 					initial[k] = residual
 				}
-				if sweep == 4 && (initial[k] < 1e-6 || residual >= initial[k]/4) {
-					t.Fatalf("probe %d directional error squared %g -> %g after four sweeps", k, initial[k], residual)
+				// A complete pair cancels the directional bias of a sparse
+				// lattice. Check both pair boundaries and allow GPU roundoff.
+				if sweep%2 == 0 && (initial[k] < 1e-6 || residual > 1e-8) {
+					t.Fatalf("probe %d directional error squared %g -> %g after %d sweeps", k, initial[k], residual, sweep)
 				}
 			}
 		}

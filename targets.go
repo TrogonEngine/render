@@ -471,6 +471,9 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		if err := t.lb.create(r.dev, label); err != nil {
 			return err
 		}
+		if err := t.lb.enableGPU(r); err != nil {
+			return err
+		}
 	}
 	if t.litGroup, err = r.litGroup(label, t.ao, &t.lb, t.rtRefl); err != nil {
 		return err

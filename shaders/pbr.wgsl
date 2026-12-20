@@ -334,6 +334,14 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
                 // Fade the contribution of probes across opaque walls.
                 let beyond = (abs(delta)-reach)/max(cell,vec3<f32>(0.001));
                 weight *= 1.0-smoothstep(0.01,0.23,max(beyond.x,max(beyond.y,beyond.z)));
+                // A diagonal wall can cut a cell before any single
+                // coordinate of the receiver exceeds the axial reach.
+                let wall = gi_probes[hist+2u];
+                if (wall.w>0.0) {
+                    let thickness = max(length(cell*wall.xyz),0.001);
+                    let crossed = dot(delta,wall.xyz)-wall.w;
+                    weight *= 1.0-smoothstep(0.005,0.12,crossed/thickness);
+                }
             }
             total += weight;
         }

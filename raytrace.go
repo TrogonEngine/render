@@ -693,7 +693,7 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 
 func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 	s := &r.rt
-	s.poses.reset()
+	s.poses.reset(!native && !s.dirty)
 	s.gpu.reset(r, native)
 	s.geometry = s.geometry[:0]
 	// The instances' BVH, over their world-space boxes.

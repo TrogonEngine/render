@@ -173,18 +173,26 @@ Use a target GPU to measure actual frame time. Check moving cameras, shadowed in
 ## Reusing shadow maps
 
 The renderer reuses a sun cascade, spot map or point-light face when its
-projection, reach and rigid casters match the layer already in the atlas.
+projection, reach and caster poses match the layer already in the atlas.
 Light color and brightness can change independently. Camera movement can
 invalidate sun cascades while local maps stay valid. Each view checks the
 last writer of the shared layer. A room capture borrows the first cascade.
 
 Changes to packed mesh instances or depth batches invalidate all layers.
-A scene with skinned, actively morphed, wind-deformed, alpha-tested or
-dynamically updated casters redraws every layer. Reloading a shadow program
-also disables reuse because a replacement can read arbitrary frame fields.
+Skinned casters keep a CPU snapshot of joint matrices indexed by palette
+offset. Shared poses occupy the same range. A change to a caster’s joint
+matrices or an upload touching its packed morph weights also refreshes all
+layers. An unchanged pose can reuse its shadows even with active morphs.
+
+Casters with wind deformation, alpha testing or dynamically updated vertex
+buffers require fresh maps every frame. Reloading a shadow program also
+disables reuse because a replacement can read arbitrary frame fields.
 
 Use `Renderer.ShadowCacheStats()` to inspect `Rendered` and `Reused` for
 the last frame. Set `Config.NoShadowCache` to force fresh maps for comparison.
+Run `go test -run '^$' -bench '^BenchmarkShadowCachePoses$' -benchmem .`
+to measure CPU preparation for 4,096 skinned and morphed casters with
+and without pose edits on the null device.
 
 ## Particle visibility and lighting
 
@@ -197,6 +205,15 @@ particle.
 The light grid retains each selected light's intersecting clusters. It
 reuses packed cluster indices when only the light color, intensity or
 shadow slot changes and the effective range stays constant.
+
+Set `Config.GPUClusters` to bin lights on supported Vulkan devices for
+perspective views with at least 64 local lights in the packet. The CPU
+still selects the brightest lights. Each GPU cell has room for all 256
+selected lights, avoiding the shared CPU budget of 65,536 indices. The
+extra GPU storage costs about 3.3 MiB per enabled view. The option defaults
+to off. Small packets, probe captures, unsupported devices and failed
+optional allocations use CPU binning. `Renderer.GPUClusterStats()` reports
+how many views dispatched compute or reused existing GPU lists last frame.
 
 To measure CPU preparation on the null device, run the following command
 in the render module.

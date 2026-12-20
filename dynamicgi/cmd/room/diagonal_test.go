@@ -1,0 +1,81 @@
+package main
+
+import (
+	"image"
+	"math"
+	"os"
+	"testing"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render"
+	"github.com/trogonengine/render/testscene"
+	"github.com/trogonengine/render/wgpu"
+)
+
+// A vertical partition at x+z=0.8 separates an emissive cube from a white
+// floor. Both samples lie in the same grid cell. A check of just x or z
+// sees no blocker between the bright origin probe and the far sample.
+func TestVulkanDiagonalPartition(t *testing.T) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	d, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan, NoFallback: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	r, err := render.New(d, render.Config{ShadowSize: 64, ProbeSize: 16, AntiAliasing: render.AAOff, DynamicGI: render.GIConfig{Enabled: true, Quality: "low", Rays: 128, Bounces: 1, ProbeBudget: 256}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cube, err := r.CreateMesh(testscene.CubeMesh())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lamp, err := r.CreateMaterial(&gfx.MaterialDesc{Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, Emissive: vec{4, 4, 4}, Roughness: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PrewarmMaterials(); err != nil {
+		t.Fatal(err)
+	}
+	white := mgl32.Vec4{1, 1, 1, 1}
+	p := gfx.FramePacket{
+		Views:       []gfx.View{{Target: gfx.TargetOffscreen, Width: 64, Height: 64, Proj: gfx.PerspectiveReverseZ(.2, 1, .1)}},
+		Environment: gfx.Environment{NoBloom: true, NoAO: true, Irradiance: &gfx.IrradianceVolume{Min: vec{-3, -.1, -3}, Max: vec{3, 1.9, 3}, Res: [3]int{1, 1, 1}, SH: make([][4][3]float32, 1)}},
+		Instances: []gfx.Instance{
+			{Mesh: cube, Color: white, Transform: mgl32.Translate3D(0, -.1, 0).Mul4(mgl32.Scale3D(5, .1, 5))},
+			{Mesh: cube, Color: white, Material: lamp, Transform: mgl32.Translate3D(-.8, 2, -.8).Mul4(mgl32.Scale3D(.65, .65, .65))},
+			{Mesh: cube, Color: white, Transform: mgl32.Translate3D(.4, 2, .4).Mul4(mgl32.HomogRotate3DY(math.Pi / 4)).Mul4(mgl32.Scale3D(7, 3, .01))},
+		},
+	}
+	sample := func(x float32) int {
+		t.Helper()
+		p.Views[0].View = mgl32.LookAtV(vec{x, 3, x}, vec{x, 0, x}, vec{0, 0, -1})
+		for range 4 {
+			if err := r.Render(&p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if left, active := r.GIProgress(); left != 0 || !active || r.Settled(0).Incomplete {
+			t.Fatalf("incomplete GI %d active %t", left, active)
+		}
+		img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+		if err := r.ReadView(0, img.Pix); err != nil {
+			t.Fatal(err)
+		}
+		return int(img.NRGBAAt(32, 32).R)
+	}
+	near, far := sample(.25), sample(.58)
+	p.Instances = p.Instances[:2]
+	open := sample(.58)
+	t.Logf("diagonal partition: bright %d, dark %d, reopened %d", near, far, open)
+	if near < 40 || far > 2 || open < 40 {
+		t.Fatal("unexpected illumination at partition")
+	}
+}

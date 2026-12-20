@@ -11,6 +11,62 @@ import (
 
 var _ = mgl32.Vec4{} // used by some generated structs
 
+// gpuClusterBox is WGSL struct ClusterBox (cluster_compute.wgsl:4).
+type gpuClusterBox struct {
+	Low    mgl32.Vec4
+	High   mgl32.Vec4
+	Sphere mgl32.Vec4
+}
+
+// gpuClusterBoxSize is the size of ClusterBox in bytes.
+const gpuClusterBoxSize = 48
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuClusterBoxSize bytes; padding is left as it is.
+func (s *gpuClusterBox) Encode(b []byte) {
+	_ = b[gpuClusterBoxSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Low[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.High[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Sphere[i]))
+	}
+}
+
+// gpuClusterLight is WGSL struct ClusterLight (cluster_compute.wgsl:9).
+type gpuClusterLight struct {
+	PositionRange mgl32.Vec4
+	DirectionSin  mgl32.Vec4
+	Cone          mgl32.Vec4
+	SpanMin       [4]uint32
+	SpanMax       [4]uint32
+}
+
+// gpuClusterLightSize is the size of ClusterLight in bytes.
+const gpuClusterLightSize = 80
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuClusterLightSize bytes; padding is left as it is.
+func (s *gpuClusterLight) Encode(b []byte) {
+	_ = b[gpuClusterLightSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.PositionRange[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.DirectionSin[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Cone[i]))
+	}
+	for i := range 4 {
+		putU32(b[48+i*4:], (s.SpanMin[i]))
+	}
+	for i := range 4 {
+		putU32(b[64+i*4:], (s.SpanMax[i]))
+	}
+}
+
 // gpuMorphActive is WGSL struct MorphActive (morph.wgsl:4).
 type gpuMorphActive struct {
 	Scale   mgl32.Vec3
@@ -742,6 +798,18 @@ func (s *gpuSurfaceDecals) Encode(b []byte) {
 // gpuStructLayouts is the WGSL layout of every generated struct.
 func gpuStructLayouts() []wgsl.StructLayout {
 	return []wgsl.StructLayout{
+		{Name: "ClusterBox", Size: 48, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "low", Offset: 0, Size: 16},
+			{Name: "high", Offset: 16, Size: 16},
+			{Name: "sphere", Offset: 32, Size: 16},
+		}},
+		{Name: "ClusterLight", Size: 80, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "position_range", Offset: 0, Size: 16},
+			{Name: "direction_sin", Offset: 16, Size: 16},
+			{Name: "cone", Offset: 32, Size: 16},
+			{Name: "span_min", Offset: 48, Size: 16},
+			{Name: "span_max", Offset: 64, Size: 16},
+		}},
 		{Name: "MorphActive", Size: 16, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "scale", Offset: 0, Size: 12},
 			{Name: "address", Offset: 12, Size: 4},
@@ -1068,6 +1136,37 @@ func (r *casterComputeBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 3, Buffer: r.CasterSource, Size: 0},
 		{Binding: 4, Buffer: r.CasterOutput, Size: 0},
 		{Binding: 5, Buffer: r.CasterArgs, Size: 0},
+	}
+}
+
+// groupClusterCompute is the bind group cluster_compute.wgsl declares its bindings in.
+const groupClusterCompute = 0
+
+// layoutClusterCompute is the layout of the bindings declared in cluster_compute.wgsl.
+func layoutClusterCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "cluster_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// clusterComputeBindings are the resources of the bindings declared in cluster_compute.wgsl.
+type clusterComputeBindings struct {
+	CellBoxes   gfx.BufferID // @binding(0) cell_boxes: array<ClusterBox, 0>
+	CellLights  gfx.BufferID // @binding(1) cell_lights: array<ClusterLight, 0>
+	CellRanges  gfx.BufferID // @binding(2) cell_ranges: array<vec2<u32>, 0>
+	CellIndices gfx.BufferID // @binding(3) cell_indices: array<u32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *clusterComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.CellBoxes, Size: 0},
+		{Binding: 1, Buffer: r.CellLights, Size: 0},
+		{Binding: 2, Buffer: r.CellRanges, Size: 0},
+		{Binding: 3, Buffer: r.CellIndices, Size: 0},
 	}
 }
 

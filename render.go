@@ -127,8 +127,11 @@ type Config struct {
 	// GPUShadowCulling compacts large caster batches on the GPU before each
 	// shadow layer. Unsupported devices and small draws use CPU culling.
 	GPUShadowCulling bool
+	// GPUClusters bins lights in compute on supported Vulkan devices for
+	// perspective views of packets with at least 64 local lights.
+	GPUClusters bool
 	// NoShadowCache forces a redraw of every shadow layer, including
-	// unchanged rigid scenes with identical light projections.
+	// scenes with unchanged geometry and poses with identical light projections.
 	NoShadowCache bool
 	// Preset selects the initial quality policy (Low, Default or High).
 	// Leave it empty to use the environment's per-frame lighting policy.
@@ -200,6 +203,7 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
+	clusterCompute            clusterPipeline
 	shadowCache               shadowCache
 	autoGI                    automaticGI
 	virtualTexturesRegistered bool
@@ -843,6 +847,7 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		}
 	}
 
+	r.clusterCompute.stats = GPUClusterStats{}
 	r.shadowCache.stats = ShadowCacheStats{}
 	r.inFrame = true
 	r.cache.inFrame.Store(true)
@@ -851,6 +856,11 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		// Encoded layers may never have reached the device.
 		if err != nil {
 			r.shadowCache.invalidate()
+			for i := range r.views {
+				if g := r.views[i].lb.gpu; g != nil {
+					g.valid = false
+				}
+			}
 		}
 		captures.finish(r, err)
 		if r.cfg.TemporalAtmosphere || r.temporal() {
@@ -1497,6 +1507,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	if r.builtins {
+		if err := t.lb.dispatch(r); err != nil {
+			return err
+		}
 		if err := t.lb.upload(r.dev); err != nil {
 			return err
 		}
@@ -1667,6 +1680,7 @@ func (r *Renderer) Close() error {
 	r.gi.free(r)
 	r.cull.free(r)
 	r.gpuCasters.free(r)
+	r.clusterCompute.free(r)
 	r.decals.free(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {

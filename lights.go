@@ -149,6 +149,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	lb := &t.lb
 	lb.reset()
 	lb.setView(v.View, v.Proj)
+	lb.selectGPU(len(p.Lights))
 	n := 0
 	for _, i := range order {
 		l := &p.Lights[i]
@@ -175,7 +176,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		lb.add(l, slot, span)
 	}
 	r.stats.Lights.Lights += n
-	r.stats.Lights.ClusterOverflow += lb.fill()
+	if !lb.onGPU {
+		r.stats.Lights.ClusterOverflow += lb.fill()
+	}
 	f.Cluster, f.ClusterZ = clusterGrid()
 	// Game presets smooth specular highlights, soft shadows and AO.
 	// Packet rendering and probe captures keep the reference samples.
