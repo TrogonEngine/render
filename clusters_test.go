@@ -1,9 +1,11 @@
 package render
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -182,7 +184,11 @@ func TestClusterLogRange(t *testing.T) {
 	}
 }
 
-func BenchmarkClusterBinning(b *testing.B) {
+func BenchmarkClusterBinning(b *testing.B) { benchmarkClusters(b, false) }
+
+func BenchmarkClusterMovingView(b *testing.B) { benchmarkClusters(b, true) }
+
+func benchmarkClusters(b *testing.B, move bool) {
 	view := mgl32.LookAtV(mgl32.Vec3{0, 3, 6}, mgl32.Vec3{}, mgl32.Vec3{0, 1, 0})
 	proj := gfx.PerspectiveReverseZ(1, 16.0/9, 0.1)
 	lights := make([]gfx.Light, MaxLights)
@@ -190,7 +196,11 @@ func BenchmarkClusterBinning(b *testing.B) {
 		lights[i] = gfx.Light{Type: gfx.LightType(i % 2), Position: mgl32.Vec3{float32(i%16) - 8, 2, -float32(i / 16)}, Range: 5, Intensity: 1}
 	}
 	var lb lightBuffers
-	for b.Loop() {
+	frame := func() {
+		if move {
+			// Toggle the camera so every light needs a new intersection test.
+			view[12] = .03125 - view[12]
+		}
 		lb.reset()
 		lb.setView(view, proj)
 		for i := range lights {
@@ -198,4 +208,159 @@ func BenchmarkClusterBinning(b *testing.B) {
 		}
 		lb.fill()
 	}
+	// Warm the scratch storage for both positions.
+	frame()
+	frame()
+	b.ReportAllocs()
+	for b.Loop() {
+		frame()
+	}
+}
+
+func scalarClusterHit(v volume, b *clusterBounds) bool {
+	var d2 float32
+	for j := range 3 {
+		if d := max(b.lo[j]-v.pos[j], v.pos[j]-b.hi[j]); d > 0 {
+			d2 += d * d
+		}
+	}
+	return d2 <= v.reach*v.reach && (!v.spot || b.unbounded || v.coneTouches(b))
+}
+
+// Compare with a scalar per-cluster scan, including the exact order and
+// the overflow cut in the shader buffers. Reuse the same view across frames.
+func TestClusterBinEquivalence(t *testing.T) {
+	rng := rand.New(rand.NewPCG(15, 6))
+	lights := make([]gfx.Light, MaxLights)
+	for i := range lights {
+		lights[i] = gfx.Light{
+			Type:     gfx.LightType(i % 2),
+			Position: mgl32.Vec3{rng.Float32()*24 - 12, rng.Float32()*12 - 6, 2 - rng.Float32()*20},
+			Range:    rng.Float32() * 7, Direction: mgl32.Vec3{0, -1, -1},
+			Intensity: 1, Color: mgl32.Vec3{1, 1, 1},
+		}
+	}
+	// Exercise the unbounded slice and the near plane.
+	lights[0].Position = mgl32.Vec3{0, 0, -600}
+	lights[1].Position = mgl32.Vec3{}
+	view, proj := mgl32.Ident4(), gfx.PerspectiveReverseZ(1, 16.0/9, .1)
+	var lb lightBuffers
+	check := func(stage string, n int, capture bool) int {
+		t.Helper()
+		lb.reset()
+		if !capture {
+			lb.setView(view, proj)
+		}
+		var lists [clusterCount][]uint32
+		for i := range n {
+			l := &lights[i]
+			s := lightSpan(l, view, proj, projNear(proj))
+			if capture {
+				s = clusterSpan{}
+			}
+			lb.add(l, -1, s)
+			v := lightVolume(l, view)
+			for z := s.z0; z <= s.z1; z++ {
+				for y := s.y0; y <= s.y1; y++ {
+					for x := s.x0; x <= s.x1; x++ {
+						c := (z*clusterTilesY+y)*clusterTilesX + x
+						if lb.bounded && !scalarClusterHit(v, &lb.bounds[c]) {
+							continue
+						}
+						lists[c] = append(lists[c], uint32(i))
+					}
+				}
+			}
+		}
+		got := lb.fill()
+		offset, lost := 0, 0
+		for c, list := range lists {
+			count := min(len(list), maxClusterIndices-offset)
+			header := lb.clusterData[c*8:]
+			if int(binary.LittleEndian.Uint32(header)) != offset || int(binary.LittleEndian.Uint32(header[4:])) != count {
+				t.Fatalf("%s cluster %d: expected offset %d count %d", stage, c, offset, count)
+			}
+			for _, id := range list[:count] {
+				if binary.LittleEndian.Uint32(lb.indexData[offset*4:]) != id {
+					t.Fatalf("%s cluster %d index %d: expected %d", stage, c, offset, id)
+				}
+				offset++
+			}
+			lost += len(list) - count
+		}
+		if got != lost || len(lb.indexData) != offset*4 {
+			t.Fatalf("%s: lost %d want %d, %d bytes want %d", stage, got, lost, len(lb.indexData), offset*4)
+		}
+		return got
+	}
+	check("initial", MaxLights, false)
+	check("static", MaxLights, false)
+	lights[4].Position[2] -= 1
+	lights[7].Outer = .25
+	check("move and narrow", MaxLights, false)
+	lights[4], lights[7] = lights[7], lights[4]
+	check("reorder", MaxLights, false)
+	view[12] = 1
+	check("view", MaxLights, false)
+	proj[8], proj[9] = .1, -.1
+	check("off-centre", 5, false)
+	check("restore slots", MaxLights, false)
+	check("no lights", 0, false)
+	check("capture", MaxLights, true)
+	proj = mgl32.Ident4()
+	check("orthographic", 16, false)
+	proj = gfx.PerspectiveReverseZ(1, 16.0/9, .1)
+	for i := range lights[:24] {
+		lights[i] = gfx.Light{Range: 1000}
+	}
+	if check("overflow", 24, false) == 0 || check("repeat overflow", 24, false) == 0 {
+		t.Fatal("did not exercise overflow")
+	}
+}
+
+type clusterRecorder struct {
+	gfx.Device
+	written []gfx.BufferID
+	fail    gfx.BufferID
+}
+
+func (d *clusterRecorder) WriteBuffer(id gfx.BufferID, _ uint64, _ []byte) error {
+	d.written = append(d.written, id)
+	if id == d.fail {
+		return gfx.ErrDeviceLost
+	}
+	return nil
+}
+
+func TestClusterUploadReuse(t *testing.T) {
+	lb := lightBuffers{lights: 1, indices: 2, clusters: 3}
+	dev := new(clusterRecorder)
+	l := gfx.Light{Position: mgl32.Vec3{0, 0, -4}, Range: 2, Intensity: 1, Color: mgl32.Vec3{1, 1, 1}}
+	view, proj := mgl32.Ident4(), gfx.PerspectiveReverseZ(1, 16.0/9, .1)
+	frame := func(fail gfx.BufferID, want ...gfx.BufferID) {
+		t.Helper()
+		dev.written, dev.fail = nil, fail
+		lb.reset()
+		lb.setView(view, proj)
+		lb.add(&l, -1, lightSpan(&l, view, proj, .1))
+		lb.fill()
+		err := lb.upload(dev)
+		if (err != nil) != (fail != 0) || !slices.Equal(dev.written, want) {
+			t.Fatalf("wrote %v with error %v, expected %v (fail %d)", dev.written, err, want, fail)
+		}
+	}
+	frame(0, 1, 2, 3)
+	before := bytes.Clone(lb.lightData)
+	l.Intensity = 2
+	frame(0, 1)
+	if bytes.Equal(before, lb.lightData) {
+		t.Fatal("reusing intersections lost a light edit")
+	}
+	l.Range = 0 // effective range now depends on the intensity
+	frame(2, 1, 2)
+	frame(3, 1, 2, 3)
+	frame(0, 1, 2, 3)
+	frame(0, 1)
+	l.Intensity = 3
+	frame(0, 1, 2, 3)
 }
