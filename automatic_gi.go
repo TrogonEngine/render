@@ -221,7 +221,12 @@ func (r *Renderer) updateAutomaticGI(p *gfx.FramePacket) error {
 		g.src.Specular = c.Specular
 	}
 	g.seed = p.Environment.Irradiance
+	original := p.Joints
+	if r.animation.gpu {
+		p.Joints = r.animation.giJoints(p, g)
+	}
 	left, err := r.UpdateSceneGI(p, g.scene, g.src, c.ProbeBudget)
+	p.Joints = original
 	g.seed = nil
 	if err != nil {
 		return err

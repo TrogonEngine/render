@@ -136,6 +136,9 @@ func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
 		}
 		data = r.jointScratch
 	}
+	if handled, err := r.animation.gather(r, p, data); handled || err != nil {
+		return err
+	}
 	return writeResidentRecords(r.dev, s.joints, &r.jointData, data, jointStride)
 }
 

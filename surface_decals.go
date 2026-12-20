@@ -158,8 +158,11 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 		selected := receives(b.first)
 		run := b
 		if s.restricted != 0 {
-			// The GPU stream covers the entire batch, not individual receiver runs.
-			run.cameraSlot = 0
+			// Compacted draws cannot be sliced. Per-instance LOD
+			// commands can advance alongside the receiver runs.
+			if run.cameraSlot&cameraLODFlag == 0 {
+				run.cameraSlot = 0
+			}
 			run.count = 1
 			for run.count < b.count && receives(b.first+run.count) == selected {
 				run.count++
@@ -193,6 +196,9 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 		}
 		b.first += run.count
 		b.count -= run.count
+		if b.cameraSlot&cameraLODFlag != 0 {
+			b.cameraSlot += run.count
+		}
 		if b.job >= 0 {
 			b.job += int32(run.count)
 		}

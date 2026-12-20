@@ -131,8 +131,7 @@ func (r *Renderer) drawReceivers(ctx *gfx.PassContext) error {
 					c.SetBindGroup(2, m.group)
 					bound = true
 				}
-				b.first, b.count = start, i-start
-				r.drawBatch(b, msh, drawDirect)
+				r.drawCameraRun(b, msh, start, i-start)
 			}
 			start = i + 1
 		}

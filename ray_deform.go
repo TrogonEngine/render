@@ -18,16 +18,42 @@ type rayVertexDevice interface {
 	CreateRayVertexBuffer(*gfx.BufferDesc) (gfx.BufferID, error)
 }
 
+// Native ray deformation can consume the same GPU joint buffer as raster.
+// A driver can still reject the combined storage/build input at runtime.
+func (r *Renderer) canSampleRayPoses() bool {
+	_, ok := r.dev.(rayVertexDevice)
+	return ok && r.cfg.HardwareRayQueries && !r.rt.native.unavailable && !r.rt.gpu.failed
+}
+
+// Cache the exact controls consumed by pose_compute, never the unused
+// placeholder matrices in the packet. A frozen actor does not depend on
+// elapsed time, even if another track advances the shared clock.
+type rayClipPose struct {
+	clip    *PoseClip
+	track   uint64
+	elapsed uint32
+}
+
+func (a *posePlayback) rayPose(palette uint32) rayClipPose {
+	pose := rayClipPose{clip: a.clip, track: binary.LittleEndian.Uint64(a.controls[16*palette:])}
+	if a.tracks[palette-1].FramesPerTick != 0 && a.clip.frames > 1 {
+		pose.elapsed = binary.LittleEndian.Uint32(a.controls[8:])
+	}
+	return pose
+}
+
 type rayPoseInput struct {
-	joints []mgl32.Mat4
-	active []byte
+	playback rayClipPose
+	joints   []mgl32.Mat4
+	active   []byte
 }
 
 func (a rayPoseInput) equal(b rayPoseInput) bool {
-	return slices.Equal(a.joints, b.joints) && bytes.Equal(a.active, b.active)
+	return a.playback == b.playback && slices.Equal(a.joints, b.joints) && bytes.Equal(a.active, b.active)
 }
 
 func (a *rayPoseInput) update(b rayPoseInput) {
+	a.playback = b.playback
 	a.joints = append(a.joints[:0], b.joints...)
 	a.active = append(a.active[:0], b.active...)
 }
@@ -135,7 +161,7 @@ func (d *rayDeformer) indices(r *Renderer, key rayPartKey, part *rtPart) (gfx.Bu
 	return b, nil
 }
 
-func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) error {
+func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) (err error) {
 	if len(d.tasks) == 0 {
 		return nil
 	}
@@ -161,6 +187,14 @@ func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) error {
 		d.params, d.data = b, make([]byte, size)
 	}
 	d.cmd.Reset()
+	// Pose sampling must precede deformation and the native build. On a
+	// failed recording or submit the raster pass must still issue it.
+	prev := r.animation.stats.Dispatches
+	defer func() {
+		if err != nil {
+			r.animation.stats.Dispatches = prev
+		}
+	}()
 	var offset uint64
 	for key, task := range d.tasks {
 		// A reordered pose may reuse its BLAS while its shading data
@@ -201,6 +235,9 @@ func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) error {
 			return err
 		}
 		r.Defer(group.Resource())
+		if offset == 0 {
+			r.animation.dispatchInto(r, &d.cmd)
+		}
 		offset += stride
 		d.cmd.BeginCompute()
 		d.cmd.SetPipeline(d.pipe)

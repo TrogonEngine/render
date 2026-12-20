@@ -10,7 +10,7 @@
 @group(0) @binding(4) var<storage, read_write> sort_output: array<u32>;
 @group(0) @binding(5) var<storage, read_write> sort_args: array<atomic<u32>>;
 
-// One workgroup sorts one homogeneous translucent batch. Keys contain
+// One workgroup sorts one tile of a translucent batch. Keys contain
 // ascending view Z (back to front), packet index for ties and source slot.
 // Rejected instances and padding share a sentinel that sorts last.
 var<workgroup> sort_keys: array<vec4<u32>, 1024>;
@@ -19,29 +19,63 @@ fn sort_outside(p: vec4<f32>, s: vec4<f32>) -> bool {
     return dot(p.xyz, s.xyz) + p.w < -s.w * length(p.xyz);
 }
 
+// Match Go's cmp.Compare on depth. Fold the signed zeros together and
+// place NaNs before numeric values, preserving a total order even if
+// an extreme transform overflows. Rejected entries sort after +Inf.
+fn sort_depth(z: f32) -> u32 {
+    let bits = bitcast<u32>(z);
+    let magnitude = bits & 0x7fffffffu;
+    if (magnitude == 0u) { return 0x80000000u; }
+    if (magnitude > 0x7f800000u) { return 0u; }
+    return select(bits ^ 0x80000000u, ~bits, bits >= 0x80000000u);
+}
+
 fn sort_less(a: vec4<u32>, b: vec4<u32>) -> bool {
-    let az = bitcast<f32>(a.x);
-    let bz = bitcast<f32>(b.x);
-    return az < bz || (az == bz && a.y < b.y);
+    // Slot breaks ties between rejected entries, so every merged
+    // record gets a unique destination even in a fully culled tile.
+    if (a.x != b.x) { return a.x < b.x; }
+    if (a.y != b.y) { return a.y < b.y; }
+    return a.z < b.z;
+}
+
+fn sort_expand(job: CasterBlock, j: u32, key: vec4<u32>) {
+    if (key.y == 0xffffffffu) { return; }
+    let dst = job.span.z + j;
+    for (var w = 0u; w < 25u; w++) {
+        sort_output[dst*25u+w] = sort_source[key.z*25u+w];
+    }
+    atomicAdd(&sort_args[job.span.w*5u+1u], 1u);
+}
+
+// Scratch keys alternate between two disjoint triples of words in
+// each 25-word output record. No auxiliary buffers or readback.
+fn sort_store(i: u32, offset: u32, key: vec4<u32>) {
+    let dst = i*25u + offset;
+    sort_output[dst] = key.x;
+    sort_output[dst+1u] = key.y;
+    sort_output[dst+2u] = key.z;
+}
+
+fn sort_load(i: u32, offset: u32) -> vec4<u32> {
+    let src = i*25u + offset;
+    return vec4<u32>(sort_output[src], sort_output[src+1u], sort_output[src+2u], 0u);
 }
 
 @compute @workgroup_size(64)
-fn cs_sorted(@builtin(local_invocation_index) lane: u32) {
-    // Only dispatched when a marked block is present.
-    var block = 0u;
-    while (block + 1u < arrayLength(&sort_blocks) && sort_blocks[block].draw.z == 0u) { block++; }
-    let job = sort_blocks[block];
+fn cs_sorted(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) tile: vec3<u32>) {
+    let job = sort_blocks[sort_blocks[0].draw.w];
+    let start = tile.x * 1024u;
     let rows = transpose(sort_frame.view_proj);
     for (var j = lane; j < 1024u; j += 64u) {
-        var key = vec4<u32>(0x7f7fffffu, 0xffffffffu, 0u, 0u);
-        if (j < job.draw.z) {
-            let i = job.span.z + j;
+        var key = vec4<u32>(0xffffffffu, 0xffffffffu, start + j, 0u);
+        if (start + j < job.draw.z) {
+            let i = job.span.z + start + j;
             let s = sort_bounds[i];
             if (!(sort_outside(rows[3]+rows[0], s) || sort_outside(rows[3]-rows[0], s) ||
                   sort_outside(rows[3]+rows[1], s) || sort_outside(rows[3]-rows[1], s) ||
                   sort_outside(rows[2], s) || sort_outside(rows[3]-rows[2], s))) {
                 let z = (sort_frame.view * vec4<f32>(s.xyz, 1.0)).z;
-                key = vec4<u32>(bitcast<u32>(z), sort_source[i*25u+22u], i, 1u);
+                key = vec4<u32>(sort_depth(z), sort_source[i*25u+22u], i, 1u);
             }
         }
         sort_keys[j] = key;
@@ -65,12 +99,42 @@ fn cs_sorted(@builtin(local_invocation_index) lane: u32) {
     }
     for (var j = lane; j < 1024u; j += 64u) {
         let key = sort_keys[j];
-        if (key.w != 0u) {
-            let dst = job.span.z + j;
-            for (var w = 0u; w < 25u; w++) {
-                sort_output[dst*25u+w] = sort_source[key.z*25u+w];
-            }
-            atomicAdd(&sort_args[job.span.w*5u+1u], 1u);
+        if (job.draw.z <= 1024u) {
+            sort_expand(job, j, key);
+        } else if (start + j < job.draw.z) {
+            sort_store(job.span.z + start + j, 0u, key);
         }
     }
+}
+
+// Each invocation binary searches the sibling run for the number of
+// keys that precede its own. This rank plus its position within the
+// original run gives the merged position, including a short last tile.
+@compute @workgroup_size(64)
+fn cs_merge(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
+    let job = sort_blocks[sort_blocks[0].draw.w];
+    let j = id.x + id.y * grid.x * 64u;
+    if (j >= job.draw.z) { return; }
+    let width = grid.y * 1024u;
+    // The height is a power of two. Odd exponents read the second triple.
+    let src = select(0u, 3u, (grid.y & 0xaaaaaaaau) != 0u);
+    let key = sort_load(job.span.z + j, src);
+    if (width >= job.draw.z) {
+        sort_expand(job, j, key);
+        return;
+    }
+    let run = j / width;
+    let sibling = (run ^ 1u) * width;
+    var low = 0u;
+    var high = min(sibling + width, job.draw.z) - min(sibling, job.draw.z);
+    while (low < high) {
+        let mid = (low + high) / 2u;
+        if (sort_less(sort_load(job.span.z + sibling + mid, src), key)) {
+            low = mid + 1u;
+        } else {
+            high = mid;
+        }
+    }
+    let dst = (run & 0xfffffffeu) * width + j % width + low;
+    sort_store(job.span.z + dst, 3u - src, key);
 }

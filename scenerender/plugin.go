@@ -184,6 +184,7 @@ type Plugin struct {
 	moving      bool      // an entity drawn has a previous pose unlike its current one
 	last        lastFrame
 	snapshot    viewportSnapshot
+	changes     instanceChanges
 	extracted   uint64
 	textureID   func(assets.GUID) gfx.TextureID
 	desc        gfx.MaterialDesc // scratch for updateMaterial
@@ -429,7 +430,11 @@ func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	p.viewRect = p.bounds(ctx.Resource[platform.Window]())
 	p.publishing = pk.Published() + 1
 	changes := s.Changes()
+	tracker := p.beginTracking(pk, r)
+	before, first := p.snapshot.reused, len(pk.Back().Instances)
+	rebased := p.snapshot.morphBase != uint32(len(pk.Back().Morphs))
 	p.viewport(ctx, r, s, pk.Back(), w, changes)
+	p.finishTracking(pk, tracker, first, p.snapshot.reused != before, rebased)
 	pk.Back().Elapsed = float32(ctx.Time().Delta.Seconds())
 	p.extracted++
 	if (p.pending != p.last.pending || p.streaming) && p.cfg.OnPendingChanged != nil {
@@ -726,7 +731,7 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 			p.snapshot.transient = true
 			p.queueMesh(me.stream, in)
 		} else {
-			p.packet.Instances = append(p.packet.Instances, in)
+			p.appendInstance(in)
 		}
 	}
 	if waiting {

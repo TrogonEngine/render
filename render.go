@@ -503,7 +503,13 @@ func (r *Renderer) RegisterPass(order gfx.PassOrder, p gfx.Pass) error {
 			return fmt.Errorf("render: native post passes cannot attach scaled scene depth")
 		}
 	}
-	return r.passes.add(order, p)
+	if err := r.passes.add(order, p); err != nil {
+		return err
+	}
+	if source, ok := p.(ViewRevisionSource); ok {
+		r.WatchViewInput(source)
+	}
+	return nil
 }
 
 // PassNames returns the registered passes in execution order.
@@ -883,7 +889,16 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if err := r.animation.prepare(r, p); err != nil {
 		return err
 	}
-	defer r.animation.restore(p)
+	defer func() {
+		r.animation.restore(p)
+		if err != nil {
+			r.animation.valid = false
+			if r.animation.stats.Gathered != 0 {
+				// The pending dispatch may not have reached the device.
+				r.jointData = r.jointData[:0]
+			}
+		}
+	}()
 	r.autoGI.active = false
 	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend == gfx.BackendVulkan {
 		original := p.Environment.Irradiance
@@ -909,7 +924,6 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	defer func() {
 		// Encoded layers may never have reached the device.
 		if err != nil {
-			r.animation.valid = false
 			r.resident.invalidate()
 			r.shadowCache.invalidate()
 			r.shadowCache.enabled = false // Packing may have advanced past the saved poses.
@@ -1224,7 +1238,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				sphere[3] += mat.margin
 			}
 			var level uint8
-			if len(m.levels) > 1 && !r.resident.gpuLOD(r, p, m, mat, found, in) {
+			if len(m.levels) > 1 && !r.resident.gpuLOD(r, p, m, mat, found, i, shape, stretch) {
 				level = r.lod.level(m, mgl32.Vec3{cx, cy, cz}, scale, shape, stretch)
 			}
 			r.instLOD[i] = level
