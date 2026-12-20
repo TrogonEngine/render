@@ -354,9 +354,12 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
                 // A diagonal wall can cut a cell before any single
                 // coordinate of the receiver exceeds the axial reach.
                 let walls = gi_probes[hist+2u];
-                for (var i=0u;i<4u;i++) {
-                    if (walls[i]==0.0 || weight==0.0) { break; }
-                    weight *= gi_wall_weight(walls[i],delta,cell,radius);
+                // Keep component reads static for the native shader reader.
+                if (walls.x!=0.0) {
+                    weight *= gi_wall_weight(walls.x,delta,cell,radius);
+                    if (walls.y!=0.0) { weight *= gi_wall_weight(walls.y,delta,cell,radius); }
+                    if (walls.z!=0.0) { weight *= gi_wall_weight(walls.z,delta,cell,radius); }
+                    if (walls.w!=0.0) { weight *= gi_wall_weight(walls.w,delta,cell,radius); }
                 }
             }
             total += weight;
