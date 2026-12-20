@@ -55,7 +55,51 @@ func (n *node) intersects(o, d mgl32.Vec3, far float32) bool {
 }
 
 func (w *world) hit(o, d mgl32.Vec3, limit float32, skip int) (int, float32) {
-	found := -1
+	h := w.closest(o, d, 1e-5, limit, skip, false)
+	return h.index, h.distance
+}
+
+const (
+	noShadow  uint32 = 1 << 31
+	maxLayers        = 16
+)
+
+type surfaceHit struct {
+	index            int
+	distance, alpha  float32
+	albedo, emission mgl32.Vec3
+}
+
+// The high bit of material is reserved for shadow exclusion. The low bits
+// point to three texture headers and the metallic factor in the shared table.
+func (w *world) shade(t *triangle, u, v float32, shadow bool) surfaceHit {
+	h := surfaceHit{alpha: t.opacity, albedo: t.albedo, emission: t.emission}
+	if m := t.material &^ noShadow; m != 0 && (!shadow || t.cutoff != 0) {
+		table := w.textures
+		x, y := table.coords(t.uv, u, v)
+		base := table.sample(table[m], x, y)
+		if t.cutoff != 0 {
+			h.alpha *= base[3]
+		}
+		if !shadow {
+			metal := math.Float32frombits(table[m+3]) * table.sample(table[m+2], x, y)[2]
+			h.albedo = product(h.albedo, base.Vec3()).Mul(1 - metal)
+			h.emission = product(t.emission, table.sample(table[m+1], x, y).Vec3())
+		}
+	}
+	if t.cutoff > 0 {
+		if h.alpha < t.cutoff {
+			h.alpha = 0
+		} else {
+			h.alpha = 1
+		}
+	}
+	h.alpha = min(1, h.alpha)
+	return h
+}
+
+func (w *world) closest(o, d mgl32.Vec3, near, limit float32, skip int, shadow bool) surfaceHit {
+	found := surfaceHit{index: -1, distance: limit}
 	for i := 0; i < len(w.nodes); {
 		n := &w.nodes[i]
 		if !n.intersects(o, d, limit) {
@@ -68,6 +112,9 @@ func (w *world) hit(o, d mgl32.Vec3, limit float32, skip int) (int, float32) {
 				continue
 			}
 			t := &w.tris[j]
+			if shadow && t.material&noShadow != 0 {
+				continue
+			}
 			h := d.Cross(t.e2)
 			det := t.e1.Dot(h)
 			if det == 0 {
@@ -79,71 +126,115 @@ func (w *world) hit(o, d mgl32.Vec3, limit float32, skip int) (int, float32) {
 			v := d.Dot(q) / det
 			dist := t.e2.Dot(q) / det
 			// Equal hits follow packet order, independent of the tree's history.
-			if u >= 0 && v >= 0 && u+v <= 1 && dist > 1e-5 &&
-				(dist < limit || (dist == limit && found >= 0 && t.source < w.tris[found].source)) {
-				found, limit = j, dist
+			if u >= 0 && v >= 0 && u+v <= 1 && dist > near &&
+				(dist < limit || (dist == limit && found.index >= 0 && t.source < w.tris[found.index].source)) {
+				h := w.shade(t, u, v, shadow)
+				if h.alpha > 0 {
+					h.index, h.distance = j, dist
+					found, limit = h, dist
+				}
 			}
 		}
 	}
-	return found, limit
+	return found
 }
 
 func product(a, b mgl32.Vec3) mgl32.Vec3 { return mgl32.Vec3{a[0] * b[0], a[1] * b[1], a[2] * b[2]} }
 
-// Next-event estimation samples every lamp. Each subsequent ray uses a
-// cosine-weighted hemisphere, so the Lambertian BRDF and PDF cancel.
+// Keep the origin fixed while advancing the near distance. A shared
+// triangle edge must not attenuate a shadow twice.
+func (w *world) visibility(o, d mgl32.Vec3, limit float32, skip int) float32 {
+	visibility, near := float32(1), float32(1e-5)
+	for range maxLayers {
+		h := w.closest(o, d, near, limit, skip, true)
+		if h.index < 0 {
+			return visibility
+		}
+		if h.alpha >= 1 {
+			return 0
+		}
+		visibility *= 1 - h.alpha
+		near = h.distance
+	}
+	return 0
+}
+
+func (w *world) direct(sum, pos, n, throughput mgl32.Vec3, i int) mgl32.Vec3 {
+	light := w.sun.Direction.Mul(-1)
+	if n.Dot(light) > 0 && w.sun.Color != (mgl32.Vec3{}) {
+		if tr := w.visibility(pos, light, math.MaxFloat32, i); tr > 0 {
+			sum = sum.Add(product(throughput, w.sun.Color).Mul(tr * n.Dot(light) / math.Pi))
+		}
+	}
+	for _, l := range w.lamps {
+		delta := l.Position.Sub(pos)
+		d2 := delta.LenSqr()
+		if d2 <= 0 || d2 >= l.range2 || n.Dot(delta) <= 0 {
+			continue
+		}
+		distance := float32(math.Sqrt(float64(d2)))
+		dir := delta.Mul(1 / distance)
+		f := d2 / l.range2
+		window := 1 - f*f
+		if l.Type == gfx.LightSpot {
+			window *= min(1, max(0, (-dir.Dot(l.dir)-l.outerCos)*l.invSpan))
+		}
+		if window <= 0 {
+			continue
+		}
+		tr := w.visibility(pos, dir, distance, i)
+		if tr == 0 {
+			continue
+		}
+		gain := tr * n.Dot(dir) * l.Intensity * window * window / (math.Pi * max(float32(1e-4), d2))
+		sum = sum.Add(product(throughput, l.Color).Mul(gain))
+	}
+	return sum
+}
+
+// Resolve direct and emitted light front to back. Select one diffuse
+// continuation in proportion to coverage to avoid an exponential ray tree.
+// Passing through a layer never consumes a diffuse bounce.
 func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 	w := &s.world
 	var sum mgl32.Vec3
 	throughput := mgl32.Vec3{1, 1, 1}
 	skip := -1
 	for depth := range s.bounces {
-		i, dist := w.hit(o, d, math.MaxFloat32, skip)
-		if i < 0 {
+		near, remaining := float32(1e-5), float32(1)
+		choice := float32((ray*2654435769+1013904223)>>8) * (1.0 / 16777216)
+		var next, pos, n mgl32.Vec3
+		i := -1
+		for range maxLayers {
+			h := w.closest(o, d, near, math.MaxFloat32, skip, false)
+			if h.index < 0 {
+				break
+			}
+			t := &w.tris[h.index]
+			at := o.Add(d.Mul(h.distance))
+			normal := t.e1.Cross(t.e2).Normalize()
+			if normal.Dot(d) > 0 {
+				normal = normal.Mul(-1)
+			}
+			reflected := product(throughput, h.albedo)
+			weight := remaining * h.alpha
+			sum = sum.Add(product(throughput, h.emission).Mul(weight))
+			if reflected != (mgl32.Vec3{}) {
+				sum = w.direct(sum, at, normal, reflected.Mul(weight), h.index)
+			}
+			remaining *= 1 - h.alpha
+			if i < 0 && choice >= remaining {
+				next, pos, n, i = reflected, at, normal, h.index
+			}
+			if remaining == 0 {
+				break
+			}
+			near = h.distance
+		}
+		if i < 0 || next == (mgl32.Vec3{}) || depth+1 == s.bounces {
 			break
 		}
-		t := &w.tris[i]
-		sum = sum.Add(product(throughput, t.emission))
-		throughput = product(throughput, t.albedo)
-		if throughput == (mgl32.Vec3{}) {
-			break
-		}
-		pos := o.Add(d.Mul(dist))
-		n := t.e1.Cross(t.e2).Normalize()
-		if n.Dot(d) > 0 {
-			n = n.Mul(-1)
-		}
-		light := w.sun.Direction.Mul(-1)
-		if n.Dot(light) > 0 && w.sun.Color != (mgl32.Vec3{}) {
-			if hit, _ := w.hit(pos, light, math.MaxFloat32, i); hit < 0 {
-				sum = sum.Add(product(throughput, w.sun.Color).Mul(n.Dot(light) / math.Pi))
-			}
-		}
-		for _, l := range w.lamps {
-			delta := l.Position.Sub(pos)
-			d2 := delta.LenSqr()
-			if d2 <= 0 || d2 >= l.range2 || n.Dot(delta) <= 0 {
-				continue
-			}
-			distance := float32(math.Sqrt(float64(d2)))
-			dir := delta.Mul(1 / distance)
-			f := d2 / l.range2
-			window := 1 - f*f
-			if l.Type == gfx.LightSpot {
-				window *= min(1, max(0, (-dir.Dot(l.dir)-l.outerCos)*l.invSpan))
-			}
-			if window <= 0 {
-				continue
-			}
-			if hit, _ := w.hit(pos, dir, distance, i); hit >= 0 {
-				continue
-			}
-			gain := n.Dot(dir) * l.Intensity * window * window / (math.Pi * max(float32(1e-4), d2))
-			sum = sum.Add(product(throughput, l.Color).Mul(gain))
-		}
-		if depth+1 == s.bounces {
-			break
-		}
+		throughput = next
 		ray = ray*1664525 + 1013904223
 		bounce := n.Add(s.grid.dirs[(ray>>8)%uint32(len(s.grid.dirs))])
 		if bounce.LenSqr() < 1e-10 {

@@ -23,8 +23,10 @@ output{color:#a3e6d2;font-family:ui-monospace,monospace} @media(max-width:450px)
 <div class="line"><label for="pos">Lamp position</label><output for="pos" id="distance"></output></div>
 <input type="range" min="0" max="8" step="1" value="0" id="pos" list="marks">
 <datalist id="marks"><option value="0"><option value="4"><option value="8"></datalist>
-<div class="line"><button id="left">Red wall</button><button id="right">Blue wall</button><button id="block" aria-pressed="false">Block blue light</button></div>
-<p>Compare direct and bounced light at the same lamp position. The partition blocks the lamp and the blue wall.</p>
+<div class="line"><button id="left">Red wall</button><button id="right">Blue wall</button></div>
+<div class="line"><label for="partition">Blue wall partition</label>
+<select id="partition"><option value="8">Open</option><option value="9">Solid</option>{{if ne .GI "proxy"}}<option value="10">Perforated</option><option value="11">Translucent</option>{{end}}</select></div>
+<p>Choosing a partition moves the lamp to the blue wall. Switch to indirect light to compare how much reaches the sphere.</p>
 </article>
 <aside><div class="line"><h2>Render passes</h2><output id="total"></output></div>
 <table><thead><tr><th>Pass</th><th>Draws</th><th>Dispatches</th><th>CPU µs</th><th>GPU µs</th></tr></thead><tbody id="rows"></tbody></table>
@@ -33,12 +35,14 @@ output{color:#a3e6d2;font-family:ui-monospace,monospace} @media(max-width:450px)
 </main>
 <script>
 const shots={{.Shots}}, el=id=>document.getElementById(id);
+let selected=0;
 function show(i){
- const shot=shots[el('mode').value][i],blocked=i===9;
+ selected=i;
+ const shot=shots[el('mode').value][i];
  el('room').src='data:image/png;base64,'+shot.PNG;
  el('pos').value=Math.min(i,8);
- el('block').setAttribute('aria-pressed',String(blocked));
- el('distance').value=shot.X.toFixed(2)+' m'+(blocked?' · blocked':'');
+ el('partition').value=Math.max(8,i);
+ el('distance').value=shot.X.toFixed(2)+' m';
  el('memory').value=(shot.Memory/1048576).toFixed(1)+' MiB';
  const list=shot.Passes.filter(p=>p.Commands),gpu=list.some(p=>p.GPUIntervals),max=Math.max(1,...list.map(p=>gpu?p.GPU:p.Encode));
  el('rows').replaceChildren();
@@ -53,8 +57,8 @@ function show(i){
 el('pos').oninput=e=>show(+e.target.value);
 el('left').onclick=()=>show(0);
 el('right').onclick=()=>show(8);
-el('block').onclick=e=>show(e.target.getAttribute('aria-pressed')==='true'?8:9);
-el('mode').onchange=()=>show(el('block').getAttribute('aria-pressed')==='true'?9:+el('pos').value);
+el('partition').onchange=e=>show(+e.target.value);
+el('mode').onchange=()=>show(selected);
 show(0);
 </script>
 </html>

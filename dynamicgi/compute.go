@@ -26,13 +26,14 @@ type compute struct {
 	layout               gfx.BindGroupLayoutID
 	pipe                 gfx.PipelineID
 	group                gfx.BindGroupID
-	input                [5]gfx.BufferID
-	sizes                [5]uint64
+	input                [6]gfx.BufferID
+	sizes                [6]uint64
 	out                  gfx.BufferID
 	submitted            gfx.SubmissionIndex
 	dirty                bool  // Entire tree, including all triangles.
 	nodes, tris          []int // Refit indices pending a successful submit.
 	dirsDirty, baseDirty bool
+	texturesDirty        bool
 	scratch              []byte
 }
 
@@ -43,11 +44,11 @@ func newCompute(dev gfx.Device) (*compute, error) {
 		return nil, err
 	}
 	defer dev.Release(shader.Resource())
-	entries := make([]gfx.BindingLayout, 6)
+	entries := make([]gfx.BindingLayout, 7)
 	for i := range entries {
 		entries[i] = gfx.BindingLayout{Binding: uint32(i), Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer}
 	}
-	entries[5].Type = gfx.BindingStorageBuffer
+	entries[6].Type = gfx.BindingStorageBuffer
 	c.layout, err = dev.CreateBindGroupLayout(&gfx.BindGroupLayoutDesc{Label: "dynamicgi.inputs", Entries: entries})
 	if err != nil {
 		return nil, err
@@ -89,7 +90,14 @@ func (c *compute) close() error {
 }
 
 func (c *compute) configure(s *Scene, out gfx.BufferID) error {
-	sizes := [5]uint64{80 + 64*uint64(max(1, len(s.world.lamps))), nodeStride * uint64(max(1, len(s.world.nodes))), triangleStride * uint64(max(1, len(s.world.tris))), 16 * uint64(len(s.grid.dirs)), 48 * uint64(len(s.grid.base))}
+	sizes := [6]uint64{
+		80 + 64*uint64(max(1, len(s.world.lamps))),
+		nodeStride * uint64(max(1, len(s.world.nodes))),
+		triangleStride * uint64(max(1, len(s.world.tris))),
+		16 * uint64(len(s.grid.dirs)),
+		48 * uint64(len(s.grid.base)),
+		4 * uint64(max(1, len(s.world.textures))),
+	}
 	if sizes == c.sizes && out == c.out && c.group != 0 {
 		return nil
 	}
@@ -108,7 +116,7 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 		}
 		c.group = 0
 	}
-	var entries [6]gfx.BindGroupEntry
+	var entries [7]gfx.BindGroupEntry
 	for i, size := range sizes {
 		if c.input[i] == 0 || size != c.sizes[i] {
 			b, err := c.dev.CreateBuffer(&gfx.BufferDesc{Label: "dynamicgi.input", Size: size, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemMesh})
@@ -124,6 +132,8 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 				c.dirsDirty = true
 			case 4:
 				c.baseDirty = true
+			case 5:
+				c.texturesDirty = true
 			}
 			if old != 0 {
 				if err := c.dev.Release(old.Resource()); err != nil {
@@ -133,7 +143,7 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 		}
 		entries[i] = gfx.BindGroupEntry{Binding: uint32(i), Buffer: c.input[i]}
 	}
-	entries[5] = gfx.BindGroupEntry{Binding: 5, Buffer: out, Size: sizes[4]}
+	entries[6] = gfx.BindGroupEntry{Binding: 6, Buffer: out, Size: sizes[4]}
 	group, err := c.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "dynamicgi.scene", Layout: c.layout, Entries: entries[:]})
 	if err != nil {
 		return err
@@ -243,10 +253,10 @@ func (c *compute) upload(s *Scene, budget int) error {
 	if err := c.records(2, triangleStride, len(w.tris), c.tris, func(first, end int) {
 		for _, t := range w.tris[first:end] {
 			c.row(t.a, uint32(t.source))
-			c.row(t.e1, 0)
-			c.row(t.e2, 0)
-			c.row(t.albedo, 0)
-			c.row(t.emission, 0)
+			c.row(t.e1, t.material)
+			c.row(t.e2, t.uv)
+			c.row(t.albedo, math.Float32bits(t.opacity))
+			c.row(t.emission, math.Float32bits(t.cutoff))
 		}
 	}); err != nil {
 		return err
@@ -267,7 +277,19 @@ func (c *compute) upload(s *Scene, budget int) error {
 				}
 			}
 		}
-		return c.write(4, 0)
+		if err := c.write(4, 0); err != nil {
+			return err
+		}
+	}
+	if c.texturesDirty {
+		c.scratch = slices.Grow(c.scratch, 4*len(w.textures))
+		if len(w.textures) == 0 {
+			c.word(0)
+		}
+		for _, x := range w.textures {
+			c.word(x)
+		}
+		return c.write(5, 0)
 	}
 	return nil
 }
@@ -321,7 +343,7 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 		return g.pending, 0, err
 	}
 	c.submitted = idx
-	c.dirty, c.dirsDirty, c.baseDirty = false, false, false
+	c.dirty, c.dirsDirty, c.baseDirty, c.texturesDirty = false, false, false, false
 	c.nodes, c.tris = c.nodes[:0], c.tris[:0]
 	g.next = (g.next + n) % len(g.base)
 	g.pending -= n

@@ -17,7 +17,11 @@ the lamp and the blue wall. The default includes direct lighting and shadows.
 Use `-direct=false` to isolate bounced light.
 
 Open `lighting.html` from the report directory to compare direct, indirect
-and combined captures at nine positions and behind the partition. The same
+and combined captures at nine positions. Use the partition selector to
+compare the open room with a solid barrier at the blue wall. Mesh GI also
+offers perforated and translucent sheets. Select indirect lighting to see
+their effect on bounce alone. Direct shadows depend on the selected
+shadow path and may treat blended surfaces differently. The same
 white lamp stays above and in front of the ball with a fixed range and
 exposure. Only its horizontal position changes. The sphere and the top of
 the plinth participate in the bounce calculation. The offline report
@@ -51,20 +55,34 @@ texture resolver, fill these maps as each asset loads.
 src := dynamicgi.Sources{
     Meshes:    make(map[gfx.MeshID]*gfx.MeshData),
     Materials: make(map[gfx.MaterialID]*gfx.MaterialDesc),
+    Textures:  make(map[gfx.TextureID]*gfx.TextureData),
 }
 mesh, err := bakedMesh.MeshData()
 if err != nil { return err }
 id, err := r.CreateMesh(&mesh)
 if err != nil { return err }
 src.Meshes[id] = &mesh
+// In the texture loader, register each texture under its upload handle.
+// resolveTexture must return that handle when resolving the material.
+texID, err := r.UploadTexture(tex)
+if err != nil { return err }
+src.Textures[texID], err = render.GITextureData(tex)
+if err != nil { return err }
+
 mat := bakedMaterial.MaterialDesc(resolveTexture)
 mid, err := r.CreateMaterial(&mat)
 if err != nil { return err }
 src.Materials[mid] = &mat
 ```
 
-Use those same handles in the packet. Replace entries when the source
-assets change and delete them on unload. Create one scene per volume.
+Supply every nonzero base color, emissive and metallic-roughness texture
+handle referenced by those materials. `render.GITextureData` takes the
+first supplied mip, borrowing immutable RGBA8 or BGRA8 pixels or decoding
+a supported BC texture once. Use the same handles in the packet. Replace
+texture pointers on reload, even if the handle stays the same. In-place
+pixel edits are invisible to the cache. Delete entries on unload.
+
+Create one scene per volume.
 Supply optional static SH coefficients in the volume, excluding the
 dynamic lamps and emissive surfaces that the tracer will account for.
 
@@ -111,7 +129,9 @@ triangles per instance rebuild the tree. Large movements also trigger a
 rebuild when the sum of node surface areas exceeds twice its value at the last build. At equal distances,
 rays prefer the first triangle in packet order.
 
-The GPU keeps its sampling directions and baked coefficients resident.
+The GPU keeps its sampling directions, baked coefficients, textures and
+mesh UVs resident. Moving a mesh leaves the texture buffer untouched.
+Replacing a texture repacks the shared buffer and schedules a grid update.
 Adjacent edits share an upload. Highly fragmented updates coalesce into
 at most 64 writes per geometry buffer. Changed lighting or geometry still
 refreshes the full grid over the configured probe budget.
@@ -120,12 +140,20 @@ Run `go test -run '^$' -bench BenchmarkScenePrepare -benchmem ./dynamicgi`
 to measure CPU scene preparation for 1,024 cubes with one moving object,
 one changing pose or no motion. This excludes tracing and GPU uploads.
 
-Two-sided triangles use instance tint, constant linear base color, metallic and
-emission. The tracer skips blended geometry and applies the alpha
-cutoff to constant opacity. Texture sampling, wind and specular
-transport are outside this diffuse model. Each hit checks visibility
-toward the sun, point and spot lights, then continues along a
-deterministic cosine-weighted direction until the path ends.
+Two-sided triangles use instance tint and material factors. The CPU and
+GPU interpolate UVs at each hit, decode sRGB before bilinear filtering
+and repeat outside the unit square. Meshes without UVs sample (0, 0).
+The blue channel of the metallic-roughness map scales metallic. Roughness
+does not affect diffuse transport.
+
+Alpha masks reject hits below the cutoff. Blended surfaces use the product
+of instance, material and texture alpha. The uncovered fraction transmits
+light straight through without using a diffuse bounce. Each ray segment
+processes up to 16 layers and blocks any remaining light at the limit.
+Sun, point and spot shadow rays respect coverage and `NoCastShadows`.
+For each diffuse bounce the tracer selects one surface in proportion to
+its coverage and continues along a deterministic cosine-weighted direction.
+The model omits refraction, colored absorption, wind and specular transport.
 
 ## Single-bounce proxies
 

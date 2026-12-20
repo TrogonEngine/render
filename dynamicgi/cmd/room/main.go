@@ -138,8 +138,23 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 			shots = append(shots, shot{fmt.Sprintf("lamp-%d", i), float32(i-4) * .475})
 		}
 		shots = append(shots, shot{"right", 1.9}, shot{"blocked", 1.9})
+		if scene != nil {
+			shots = append(shots, shot{"cutout", 1.9}, shot{"blend", 1.9})
+		}
 	}
+	openCount := len(p.Instances)
+	var panels map[string]gfx.Instance
 	for _, shot := range shots {
+		p.Instances = p.Instances[:openCount]
+		if shot.name == "cutout" {
+			panels, err = partitions(r, &src)
+			if err != nil {
+				return err
+			}
+		}
+		if panel, ok := panels[shot.name]; ok {
+			p.Instances = append(p.Instances, panel)
+		}
 		if shot.name == "blocked" {
 			wall(vec{1.5, 2, 0}, up, back, vec{})
 		}

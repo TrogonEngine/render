@@ -214,11 +214,11 @@ func TestProbeOneMovingObject(t *testing.T) {
 	dispatch()
 	p.Instances[middle].Transform[13] = .25
 	dispatch()
-	var uploaded [5]int
+	var uploaded [6]int
 	for _, write := range d.writes {
 		uploaded[slices.Index(c.input[:], write.id)] += write.size
 	}
-	if uploaded[1] == 0 || uploaded[1] > 32*nodeStride || uploaded[2] != 12*triangleStride || uploaded[3]+uploaded[4] != 0 {
+	if uploaded[1] == 0 || uploaded[1] > 32*nodeStride || uploaded[2] != 12*triangleStride || uploaded[3]+uploaded[4]+uploaded[5] != 0 {
 		t.Fatalf("unexpected upload after moving one cube: %v", uploaded)
 	}
 	t.Logf("geometry bytes %d of %d", uploaded[1]+uploaded[2], c.sizes[1]+c.sizes[2])
@@ -229,5 +229,45 @@ func TestProbeOneMovingObject(t *testing.T) {
 	}
 	if !bytes.Equal(nodes, d.buf[c.input[1]-1]) || !bytes.Equal(tris, d.buf[c.input[2]-1]) {
 		t.Fatal("sparse movement differs from full upload")
+	}
+}
+
+func TestProbeTextureResidencyAndRetry(t *testing.T) {
+	p, src := sheetScene()
+	src.Materials[1].Textures.BaseColor = 1
+	src.Textures[1] = sheetMap(1, 1, 255, 0, 0, 255)
+	s := sceneForTest(t, 1)
+	d := &probeDevice{}
+	c := &compute{dev: d}
+	s.gpu = c
+	dispatch := func(wantWrite bool) {
+		t.Helper()
+		d.writes = d.writes[:0]
+		if _, _, err := s.Compute(d, 100, &p, src, 3, false); err != nil {
+			t.Fatal(err)
+		}
+		written := slices.Contains(d.writes, probeWrite{c.input[5], 0, int(c.sizes[5])})
+		if written != wantWrite {
+			t.Fatalf("expected texture upload %t, writes %v", wantWrite, d.writes)
+		}
+	}
+	dispatch(true)
+	id := c.input[5]
+	initial := slices.Clone(d.buf[id-1])
+	p.Instances[0].Transform[12] = .25
+	dispatch(false)
+	src.Textures[1] = sheetMap(1, 1, 0, 255, 0, 255)
+	d.failWrite = id
+	if _, _, err := s.Compute(d, 100, &p, src, 3, false); err == nil {
+		t.Fatal("missed failed texture reload")
+	}
+	d.failWrite = 0
+	dispatch(true)
+	if c.input[5] != id || bytes.Equal(initial, d.buf[id-1]) || len(d.writes) != 2 {
+		t.Fatalf("expected only lamp and texture updates in place, writes %v", d.writes)
+	}
+	dispatch(false)
+	if len(d.writes) != 0 {
+		t.Fatal("unexpected writes after convergence", d.writes)
 	}
 }

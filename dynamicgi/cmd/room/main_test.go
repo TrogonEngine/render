@@ -54,7 +54,7 @@ func TestVulkanMeshLighting(t *testing.T) {
 		t.Skip("set GOD3_GFX_BACKEND=vulkan")
 	}
 	pixels := make(map[string]color.NRGBA)
-	if err := capture(96, false, "off", "auto", 3, nil, func(name string, img *image.NRGBA) error {
+	if err := capture(96, false, "off", "auto", 3, &lightingReport{}, func(name string, img *image.NRGBA) error {
 		pixels[name] = img.NRGBAAt(48, 36)
 		return nil
 	}); err != nil {
@@ -63,5 +63,11 @@ func TestVulkanMeshLighting(t *testing.T) {
 	left, right, blocked := pixels["left"], pixels["right"], pixels["blocked"]
 	if left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
 		t.Fatalf("wrong mesh bounce, left %v right %v blocked %v", left, right, blocked)
+	}
+	for _, name := range []string{"cutout", "blend"} {
+		c := pixels[name]
+		if c.B <= blocked.B || c.B >= right.B || c.B <= c.R {
+			t.Fatalf("%s: expected partial blue light, got %v (blocked %v, open %v)", name, c, blocked, right)
+		}
 	}
 }

@@ -16,11 +16,16 @@ import (
 type Sources struct {
 	Meshes    map[gfx.MeshID]*gfx.MeshData
 	Materials map[gfx.MaterialID]*gfx.MaterialDesc
+	// Textures supplies mip zero of the base color, emission and metallic maps.
+	// Use RGBA8 or BGRA8 (linear or sRGB). Replace the pointer on reload.
+	Textures map[gfx.TextureID]*gfx.TextureData
 }
 
 type triangle struct {
 	a, e1, e2, albedo, emission mgl32.Vec3
 	source                      int
+	material, uv                uint32
+	opacity, cutoff             float32
 }
 type node struct {
 	lo, hi                       mgl32.Vec3
@@ -35,15 +40,19 @@ type world struct {
 	area, buildArea           float64
 	sun                       gfx.DirectionalLight
 	lamps                     []emitter
+	textures                  textureTable
 }
 
 // A changed light only needs a new settings buffer. Compare mesh identities,
 // instance parameters and animation data before touching vertex buffers.
 type part struct {
 	gfx.Instance
-	mesh   *gfx.MeshData
-	alpha  gfx.AlphaMode
-	params gfx.MaterialParams
+	mesh         *gfx.MeshData
+	alpha        gfx.AlphaMode
+	params       gfx.MaterialParams
+	maps         textureSet
+	material, uv uint32
+	noShadow     bool
 }
 
 // Scene owns a mesh-based probe grid. Use it on the render thread and
@@ -150,6 +159,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		sun.Color = mgl32.Vec3{}
 	}
 	s.staging = s.staging[:0]
+	repack := len(s.parts) != len(p.Instances) && len(s.world.textures) > 0
 	for i, in := range p.Instances {
 		m := src.Meshes[in.Mesh]
 		if m == nil {
@@ -161,7 +171,22 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 			if d == nil {
 				return fmt.Errorf("dynamicgi: instance %d: missing material %d", i, in.Material)
 			}
-			item.alpha, item.params = d.Alpha, d.Params
+			item.alpha, item.params, item.noShadow = d.Alpha, d.Params, d.NoCastShadows
+			var err error
+			item.maps, err = resolveTextures(src, d)
+			if err != nil {
+				return fmt.Errorf("dynamicgi: instance %d: %w", i, err)
+			}
+		}
+		if i < len(s.parts) {
+			prev := &s.parts[i]
+			if item.maps != prev.maps || item.maps != (textureSet{}) && (item.mesh != prev.mesh || item.Submesh != prev.Submesh) {
+				repack = true
+			} else {
+				item.material, item.uv = prev.material, prev.uv
+			}
+		} else if item.maps != (textureSet{}) {
+			repack = true
 		}
 		s.staging = append(s.staging, item)
 	}
@@ -188,9 +213,24 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		}
 	}
 	if geometryChanged {
+		var table textureTable
+		if repack {
+			var err error
+			table, err = packTextures(s.staging)
+			if err != nil {
+				return fmt.Errorf("dynamicgi: %w", err)
+			}
+		}
 		changed, err := s.updateGeometry(p)
 		if err != nil {
 			return err
+		}
+		if repack {
+			w.textures = table
+			if s.gpu != nil {
+				s.gpu.texturesDirty = true
+			}
+			changed = true
 		}
 		s.parts, s.staging = s.staging, s.parts
 		clear(s.staging)
@@ -210,28 +250,39 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 
 func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
 	m, params, in := item.mesh, item.params, &item.Instance
-	if item.alpha == gfx.AlphaBlend || item.alpha == gfx.AlphaMask && params.BaseColor[3]*in.Color[3] < cutoff(params.AlphaCutoff) {
-		return nil
+	opacity, threshold := float32(1), float32(0)
+	if item.alpha == gfx.AlphaBlend || item.alpha == gfx.AlphaMask {
+		opacity = params.BaseColor[3] * in.Color[3]
+		if !finite(opacity) || !finite(params.AlphaCutoff) {
+			return fmt.Errorf("invalid opacity or cutoff")
+		}
+		if item.alpha == gfx.AlphaBlend {
+			threshold = -1
+		} else {
+			threshold = cutoff(params.AlphaCutoff)
+		}
+		if opacity <= 0 || opacity < threshold {
+			return nil
+		}
+	}
+	material := item.material
+	if item.noShadow {
+		material |= noShadow
+	}
+	metallic := params.Metallic
+	if item.maps.metal != nil {
+		metallic = 0
 	}
 	var albedo mgl32.Vec3
 	for c := range albedo {
-		albedo[c] = min(float32(1), in.Color[c]*params.BaseColor[c]*(1-params.Metallic))
+		albedo[c] = min(float32(1), in.Color[c]*params.BaseColor[c]*(1-metallic))
 	}
 	if !nonnegative(albedo) || !nonnegative(params.Emissive) {
 		return fmt.Errorf("invalid reflectance or emission")
 	}
-	indices := m.Indices
-	if len(m.Submeshes) > 0 {
-		if uint64(in.Submesh) >= uint64(len(m.Submeshes)) {
-			return fmt.Errorf("invalid submesh")
-		}
-		r := m.Submeshes[in.Submesh]
-		if uint64(r.First)+uint64(r.Count) > uint64(len(indices)) {
-			return fmt.Errorf("invalid index range")
-		}
-		indices = indices[r.First:][:r.Count]
-	} else if in.Submesh != 0 {
-		return fmt.Errorf("invalid submesh")
+	indices, err := meshIndices(m, in.Submesh)
+	if err != nil {
+		return err
 	}
 	stride := m.Format.Floats()
 	n := len(m.Vertices) / stride
@@ -281,9 +332,31 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
 		if area == 0 {
 			continue
 		}
-		s.scratch = append(s.scratch, triangle{a: a, e1: e1, e2: e2, albedo: albedo, emission: params.Emissive})
+		uv := item.uv
+		if uv != 0 {
+			uv += uint32(j) * 2
+		}
+		s.scratch = append(s.scratch, triangle{a: a, e1: e1, e2: e2, albedo: albedo, emission: params.Emissive,
+			material: material, uv: uv, opacity: opacity, cutoff: threshold})
 	}
 	return nil
+}
+
+func meshIndices(m *gfx.MeshData, submesh uint32) ([]uint32, error) {
+	indices := m.Indices
+	if len(m.Submeshes) > 0 {
+		if uint64(submesh) >= uint64(len(m.Submeshes)) {
+			return nil, fmt.Errorf("invalid submesh")
+		}
+		r := m.Submeshes[submesh]
+		if uint64(r.First)+uint64(r.Count) > uint64(len(indices)) {
+			return nil, fmt.Errorf("invalid index range")
+		}
+		indices = indices[r.First:][:r.Count]
+	} else if submesh != 0 {
+		return nil, fmt.Errorf("invalid submesh")
+	}
+	return indices, nil
 }
 
 func cutoff(x float32) float32 {
