@@ -28,7 +28,10 @@ type shadowLayer struct {
 // owns it. Queue ordering lets a later frame read it without waiting.
 type shadowCache struct {
 	layers                [maxCascades + maxShadowPages]shadowLayer
+	exhausted             bool // all previously cached projections have been invalidated
 	changed               []shadowBox
+	moved                 []uint32    // changed animated slots in GPU order
+	poses                 []shadowBox // previous world boxes in depth batch order
 	batches               []batch
 	joints                []byte // owned copy of matrices used by skinned casters
 	stats                 ShadowCacheStats
@@ -49,20 +52,34 @@ func (s *shadowCache) reloaded(name string) {
 	}
 }
 
+// Toggling all weights to zero changes the program, but packed slot
+// comparisons already record that transition. A split, join or reorder
+// still needs a fresh snapshot.
+func sameShadowBatches(a, b []batch) bool {
+	return slices.EqualFunc(a, b, func(x, y batch) bool {
+		x.morphed = y.morphed
+		return x == y
+	})
+}
+
 func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
+	refresh := !s.enabled || !sameShadowBatches(s.batches, r.depthBatches)
 	s.enabled = false
 	if r.cfg.NoShadowCache || s.customShader || !r.hasShadowLights(p) {
 		s.invalidate()
 		return
 	}
-	// The instance upload comparison covers transform, tint and fade.
-	// Batch identity also covers LOD changes and mesh/material replacement
+	// Batch identity covers LOD changes and mesh/material replacement
 	// even when none of the packed instance bytes changed.
-	if !slices.Equal(s.batches, r.depthBatches) {
+	if refresh {
 		s.invalidate()
 		s.batches = append(s.batches[:0], r.depthBatches...)
+		s.poses = s.poses[:0]
 	}
-	changed := false
+	current := uploadBytes(p.Joints[:min(len(p.Joints), gfx.MaxFrameJoints)])
+	jointsChanged := !bytes.Equal(s.joints, current)
+	pose := 0
+	moved := s.moved
 	for _, b := range r.depthBatches {
 		mat, m, ok := r.batchObjects(b)
 		if !ok {
@@ -72,68 +89,113 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 		if mat.noCast {
 			continue
 		}
-		// These casters can move or change coverage independently of the
-		// instance buffer. A texture can be rewritten via the device.
+		// Mutable geometry, wind and masks can change outside the packet.
 		if m.dynamic || mat.mask || mat.margin != 0 {
 			s.invalidate()
 			return
 		}
-		if m.joints != 0 && s.updateJoints(r, p, b, m.joints) {
-			changed = true
+		if m.joints == 0 && m.morphs == nil {
+			continue
 		}
-		if !changed && b.morphed && r.morphs.uploads.count > 0 && dirtyCasterWeights(r, b) {
-			changed = true
+		if !refresh && len(moved) == 0 && !jointsChanged && r.morphs.uploads.count == 0 {
+			pose += int(b.count)
+			continue
+		}
+		for j, i := range r.order[b.first : b.first+b.count] {
+			slot := b.first + uint32(j)
+			for len(moved) > 0 && moved[0] < slot {
+				moved = moved[1:]
+			}
+			changed := refresh || len(moved) > 0 && moved[0] == slot
+			in := &p.Instances[i]
+			var joints []mgl32.Mat4
+			if m.joints != 0 {
+				first := p.Palettes[in.Palette-1].First
+				joints = p.Joints[first : first+m.joints]
+				if !changed && jointsChanged {
+					start, end := int(first)*jointStride, int(first+m.joints)*jointStride
+					changed = end > len(s.joints) || !bytes.Equal(s.joints[start:end], current[start:end])
+				}
+			}
+			var shape morphed
+			if b.morphed {
+				shape = r.morphs.shape(i)
+			}
+			if changed || shape.changed {
+				var box shadowBox
+				var valid bool
+				if s.exhausted && !refresh {
+					// Every map already needs a redraw. Remember a conservative
+					// footprint for next frame without reapplying the palette.
+					box, valid = crowdShadowBox(&in.Transform, joints, r.spheres[i])
+				} else {
+					box, valid = poseShadowBox(&in.Transform, m, shape.grow, joints)
+				}
+				if !valid {
+					s.invalidate()
+					return
+				}
+				if refresh {
+					s.poses = append(s.poses, box)
+				} else {
+					if !s.exhausted {
+						s.addChange(s.poses[pose])
+						s.addChange(box)
+					}
+					s.poses[pose] = box
+				}
+			}
+			pose++
 		}
 	}
-	if changed {
-		s.invalidate()
-	} else {
-		s.invalidateMoved()
+	// Do not overwrite a changed joint until every caster using that
+	// palette (including nonadjacent or overlapping ranges) has seen it.
+	if jointsChanged {
+		s.joints = append(s.joints[:0], current...)
 	}
+	s.invalidateMoved()
 	s.enabled = true
 }
 
-// A palette number or offset can stay fixed while animation changes its
-// matrices in place. Compare only ranges read by a caster. The snapshot
-// uses the same offsets as the GPU, so shared palettes occupy one range
-// and the total snapshot cannot exceed MaxFrameJoints matrices.
-func (s *shadowCache) updateJoints(r *Renderer, p *gfx.FramePacket, b batch, n uint32) bool {
-	current := uploadBytes(p.Joints[:min(len(p.Joints), gfx.MaxFrameJoints)])
-	if len(s.joints) < len(current) {
-		s.joints = slices.Grow(s.joints, len(current)-len(s.joints))[:len(current)]
+// Morph displacement occurs before skinning. Nonnegative normalized
+// influences keep a blended vertex inside the union's enclosing box.
+func poseShadowBox(model *mgl32.Mat4, m *mesh, grow float32, joints []mgl32.Mat4) (shadowBox, bool) {
+	if !affineShadow(model) {
+		return shadowBox{}, false
 	}
-	changed := false
-	last := -1
-	for _, i := range r.order[b.first : b.first+b.count] {
-		pal := p.Palettes[p.Instances[i].Palette-1]
-		start := int(pal.First) * jointStride
-		if start == last {
-			continue
+	half := m.half.Add(mgl32.Vec3{grow, grow, grow})
+	if len(joints) == 0 {
+		b := transformShadowBox(model, m.center, half)
+		return b, b.valid()
+	}
+	var boxes [gfx.MaxPaletteJoints]shadowBox
+	for j := range joints {
+		if !affineShadow(&joints[j]) {
+			return shadowBox{}, false
 		}
-		last = start
-		end := start + int(n)*jointStride
-		if !bytes.Equal(s.joints[start:end], current[start:end]) {
-			copy(s.joints[start:end], current[start:end])
-			changed = true
+		world := model.Mul4(joints[j])
+		boxes[j] = transformShadowBox(&world, m.center, half)
+		if !boxes[j].valid() {
+			return shadowBox{}, false
 		}
 	}
-	return changed
+	box := enclosingShadowBox(boxes[:len(joints)])
+	return box, box.valid()
 }
 
-// Morph packing already compares GPU records bitwise. A range can cover
-// short clean gaps; redrawing those is harmless. Ignore uploads belonging
-// only to meshes which don't cast shadows.
-func dirtyCasterWeights(r *Renderer, b batch) bool {
-	u := &r.morphs.uploads
-	for _, i := range r.order[b.first : b.first+b.count] {
-		state := r.morphs.state(i)
-		start := int(state>>morphCountBits) * gpuMorphActiveSize
-		end := start + int(state&((1<<morphCountBits)-1))*gpuMorphActiveSize
-		for _, span := range u.spans[:u.count] {
-			if start < span.end && span.start < end {
-				return true
-			}
+// Instance culling uses the longest matrix column for scale. The Frobenius
+// norm is at most sqrt(3) times that length. Two affine transforms (joint
+// then model) therefore need at most a factor of three, including shear.
+func crowdShadowBox(model *mgl32.Mat4, joints []mgl32.Mat4, sphere mgl32.Vec4) (shadowBox, bool) {
+	if !affineShadow(model) {
+		return shadowBox{}, false
+	}
+	for i := range joints {
+		if !affineShadow(&joints[i]) {
+			return shadowBox{}, false
 		}
 	}
-	return false
+	radius := 3 * sphere[3]
+	b := shadowBox{center: sphere.Vec3(), half: mgl32.Vec3{radius, radius, radius}}
+	return b, b.valid()
 }

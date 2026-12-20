@@ -879,6 +879,7 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		// Encoded layers may never have reached the device.
 		if err != nil {
 			r.shadowCache.invalidate()
+			r.shadowCache.enabled = false // Packing may have advanced past the saved poses.
 			for i := range r.views {
 				if g := r.views[i].lb.gpu; g != nil {
 					g.valid = false
@@ -1077,6 +1078,8 @@ func (r *Renderer) resizeInstances(n uint32) error {
 // the draw batches. Only buffer resizes allocate on the packing path.
 func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	r.shadowCache.changed = r.shadowCache.changed[:0]
+	r.shadowCache.moved = r.shadowCache.moved[:0]
+	r.shadowCache.exhausted = false
 	r.stats.PoseSamples = len(p.Palettes)
 	if err := r.uploadJoints(p); err != nil {
 		return err
@@ -1233,7 +1236,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		changed := offset >= oldValid || binary.LittleEndian.Uint32(dst[56:]) != math.Float32bits(in.Transform[14])
 		record := &packed
 		if changed {
-			r.rememberCaster(in, dst, offset < oldValid)
+			r.rememberCaster(uint32(j), in, dst, offset < oldValid)
 			record = dst
 		}
 		putInstanceBase(record, in)
@@ -1252,7 +1255,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		shape := r.morphs.state(i)
 		putU32(record[96:], shape)
 		if !changed && *dst != packed {
-			r.rememberCaster(in, dst, true)
+			r.rememberCaster(uint32(j), in, dst, true)
 			*dst = packed
 			changed = true
 		}

@@ -178,16 +178,21 @@ Light color and brightness can change independently. Camera movement can
 invalidate sun cascades while local maps stay valid. Each view checks the
 last writer of the shared layer. A room capture borrows the first cascade.
 
-For up to 64 changed rigid caster records per frame, the renderer checks
-both the previous and current mesh boxes against each cached projection.
-The old box removes shadows where the object used to be. The new box
-updates shadows at its destination. Moving a non-caster alone does not
-invalidate the maps. A larger update, a change to the depth batches or
-missing prior transforms triggers a full refresh.
-Skinned casters keep a CPU snapshot of joint matrices indexed by palette
-offset. Shared poses occupy the same range. A change to a caster’s joint
-matrices or an upload touching its packed morph weights also refreshes all
-layers. An unchanged pose can reuse its shadows even with active morphs.
+The renderer tests each changed caster's previous and current world-space
+boxes against cached projections. The old box removes shadows where the
+object used to be. The new box updates shadows at its destination. Groups
+of 64 changes share a broad bounds test. Larger crowds use additional
+groups. A change to the depth batch layout, a missing transform snapshot
+or a failed submission can still require a full refresh.
+
+Skinned and morphed casters keep their previous world boxes. The renderer
+includes morph displacement before applying the joint transforms. All
+characters sharing a palette see a joint edit, even across separate
+batches. Morph records are compared before combining GPU uploads, so an
+unchanged record between two edits can keep its shadows. After the last
+cached projection becomes dirty, remaining changed poses use conservative
+bounds for the next frame. This can cause extra redraws. If nearly every
+caster moves and every map changes, tracking can increase CPU time.
 
 Casters with wind deformation, alpha testing or dynamically updated vertex
 buffers require fresh maps every frame. Reloading a shadow program also
@@ -197,7 +202,11 @@ Use `Renderer.ShadowCacheStats()` to inspect `Rendered` and `Reused` for
 the last frame. Set `Config.NoShadowCache` to force fresh maps for comparison.
 Run `go test -run '^$' -bench '^BenchmarkShadowCachePoses$' -benchmem .`
 to measure CPU preparation for 4,096 skinned and morphed casters with
-and without pose edits on the null device.
+and without pose edits on the null device. Run
+`go test -run '^$' -bench '^BenchmarkShadowCacheCrowd$' -cpu=1 -benchmem .`
+to compare rigid motion, palette edits and morphs under four spotlights.
+The benchmark counts redraws and CPU time. Measure raster cost separately
+on the target GPU.
 
 ## Particle visibility and lighting
 

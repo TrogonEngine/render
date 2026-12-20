@@ -43,7 +43,7 @@ func TestShadowCacheSpatialBudget(t *testing.T) {
 	r, d := newRenderer(t, null.Config{}, Config{VirtualShadows: true, ShadowSize: 128})
 	defer closeAll(t, r, d)
 	p := pagedSpotScene(t, r, 1)
-	for range maxShadowChanges + 1 {
+	for range 1024 {
 		item := p.Instances[0]
 		item.Transform = mgl32.Translate3D(100, 0, -4)
 		p.Instances = append(p.Instances, item)
@@ -61,8 +61,11 @@ func TestShadowCacheSpatialBudget(t *testing.T) {
 		}
 	}
 	check(0, 4)
-	check(maxShadowChanges, 0)
-	check(maxShadowChanges+1, 4)
+	check(shadowChangeBatch, 0)
+	check(shadowChangeBatch+1, 0)
+	check(1024, 0)
+	p.Instances[1024].Transform[12] = 0
+	check(0, 4)
 	check(0, 0)
 }
 

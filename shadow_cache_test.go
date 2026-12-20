@@ -242,41 +242,39 @@ func TestShadowCachePoses(t *testing.T) {
 	if err := r.PrewarmMaterials(); err != nil {
 		t.Fatal(err)
 	}
-	draw := func(fresh bool) {
+	draw := func(rendered int) {
 		t.Helper()
 		if err := r.Render(p); err != nil {
 			t.Fatal(err)
 		}
-		want := ShadowCacheStats{Reused: 2}
-		if fresh {
-			want = ShadowCacheStats{Rendered: 2}
-		}
+		want := ShadowCacheStats{Rendered: rendered, Reused: 2 - rendered}
 		if r.ShadowCacheStats() != want || int(r.GPUShadowStats().Layers) != want.Rendered {
 			t.Fatalf("shadow maps %+v, GPU %+v, want %+v", r.ShadowCacheStats(), r.GPUShadowStats(), want)
 		}
 	}
-	draw(true)
-	draw(false)
+	draw(2)
+	draw(0)
 	// A separate character which does not cast should not disturb the atlas.
 	p.Joints[1][12]++
 	p.Morphs[0].Weight = .75
-	draw(false)
+	draw(0)
 	p.Joints[257][12]++
-	draw(true)
-	draw(false)
+	draw(1)
+	draw(0)
 	p.Morphs[128].Weight = -.25
-	draw(true)
-	draw(false)
+	draw(1)
+	draw(0)
 	// Aliasing and restoring a palette or a range must also refresh the maps.
 	p.Instances[128].Palette = p.Instances[127].Palette
-	draw(true)
+	draw(1)
 	p.Joints[257][12]++
-	draw(false)
+	draw(0)
 	p.Instances[128].Palette = 129
-	draw(true)
+	draw(1)
+	// Sharing a morph record shifts the following packed offsets too.
 	p.Instances[128].Morphs = p.Instances[127].Morphs
-	draw(true)
-	draw(false)
+	draw(2)
+	draw(0)
 	if n := testing.AllocsPerRun(20, func() {
 		if err := r.Render(p); err != nil {
 			panic(err)
@@ -351,12 +349,12 @@ func TestShadowCachePosePixels(t *testing.T) {
 	if err := s.r.PrewarmBuiltins(); err != nil {
 		t.Fatal(err)
 	}
-	draw := func(x, w float32) uint8 {
+	draw := func(x, w float32, rendered int) uint8 {
 		t.Helper()
 		joints[0] = mgl32.Translate3D(x, 0, 0)
 		p.Morphs[0].Weight = w
 		img := s.draw()
-		if s.r.ShadowCacheStats().Rendered != s.r.cascades() {
+		if s.r.ShadowCacheStats().Rendered != rendered {
 			t.Fatal("pose edit missed", s.r.ShadowCacheStats())
 		}
 		if !bytes.Equal(img.Pix, s.draw().Pix) || s.r.ShadowCacheStats().Reused != s.r.cascades() {
@@ -364,7 +362,7 @@ func TestShadowCachePosePixels(t *testing.T) {
 		}
 		return img.NRGBAAt(32, 32).R
 	}
-	dark, lit, again, moved := draw(0, .05), draw(-5, .05), draw(0, .05), draw(0, 1)
+	dark, lit, again, moved := draw(0, .05, 3), draw(-5, .05, 2), draw(0, .05, 2), draw(0, 1, 3)
 	if int(lit)-int(dark) < 100 || again != dark || moved != lit {
 		t.Fatalf("center pixel %d -> %d -> %d -> %d", dark, lit, again, moved)
 	}
