@@ -96,7 +96,7 @@ func (p *Plugin) flushMeshes() {
 		for _, in := range s.instances {
 			for _, page := range s.packet.Instances {
 				in.Mesh = page.Mesh
-				p.packet.Instances = append(p.packet.Instances, in)
+				p.appendInstance(in)
 			}
 		}
 		s.packet.Views = s.packet.Views[:0]

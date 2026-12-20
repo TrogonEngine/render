@@ -351,3 +351,34 @@ func TestGPUShadowSmallBatches(t *testing.T) {
 		t.Fatal(got, r.ShadowCacheStats())
 	}
 }
+
+func TestVulkanShadowPagesAcrossViews(t *testing.T) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	s := newStage(t, 128, 128, Config{VirtualShadows: true, GPUShadowCulling: true, GPUShadowInvalidation: true, AntiAliasing: AAOff, NoBackgroundPrewarm: true})
+	p := poseCones(t, s.r, 768)
+	p.Views = append(p.Views[:0], s.p.Views[0], s.p.Views[0])
+	p.Views[1].View[12] += .25
+	s.p = p
+	s.draw()
+	p.Joints[1][12] = .125
+	read := func() []byte {
+		first := s.draw().Pix
+		both := make([]byte, 2*len(first))
+		copy(both, first)
+		if err := s.r.ReadView(1, both[len(first):]); err != nil {
+			t.Fatal(err)
+		}
+		return both
+	}
+	cached := read()
+	checkPageCommands(t, s.r, 12, 4)
+	if s.r.ShadowCacheStats().Reused != 12 {
+		t.Fatalf("second camera did not reuse the shared atlas: %+v", s.r.ShadowCacheStats())
+	}
+	s.r.cfg.NoShadowCache = true
+	if !bytes.Equal(cached, read()) {
+		t.Fatal("multi-camera atlas differs from full redraw")
+	}
+}

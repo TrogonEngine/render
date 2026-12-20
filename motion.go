@@ -81,7 +81,7 @@ func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lo
 	s.data = append(s.data, make([]byte, 64)...)
 	record := s.data[len(s.data)-motionStride:]
 	if m.joints != 0 {
-		if err := s.joints.skin(p, record, palette, prev, valid); err != nil {
+		if err := s.joints.skin(p, r.animation.gpu, record, palette, prev, valid); err != nil {
 			return err
 		}
 	} else {

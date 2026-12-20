@@ -159,10 +159,11 @@ func (a *rtPoses) reset(portable bool) {
 	a.nodes, a.tris = a.nodes[:0], a.tris[:0]
 }
 
-func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, joints []mgl32.Mat4, state uint32, data []byte, limit uint64, native bool) (rtGeometry, bool) {
+func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPoseInput, state uint32, data []byte, limit uint64, native bool) (rtGeometry, bool) {
 	a := &s.poses
 	key := rtPoseKey{mesh: in.Mesh, part: in.Submesh}
-	if len(joints) > 0 {
+	joints := input.joints
+	if len(joints) > 0 || input.playback.clip != nil {
 		key.palette = in.Palette
 	}
 	if state != 0 {
@@ -197,7 +198,7 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, joints []mgl
 
 	g := rtGeometry{triOff: uint32((s.staticTris + tris) / rayTriangleSize)}
 	var slot *portablePose
-	input := rayPoseInput{joints, active}
+	input.active = active
 	if !native {
 		g.nodeOff = uint32((s.staticNodes + nodes) / gpuBvhNodeSize)
 		if i := len(a.cache); i < maxPortablePoseSlots {

@@ -1,6 +1,8 @@
 package render
 
 import (
+	"slices"
+
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 )
@@ -13,7 +15,15 @@ const (
 	cameraLODHeader        = (1 + 5*cameraLODViews) * 16
 )
 
+// Deformation can change both the radius used to estimate distance and
+// the geometric error itself. Capture the values calculated while packing
+// the instance, before batches are sorted into draw order.
+type cameraDeform struct {
+	grow, spread, stretch float32
+}
+
 type cameraLevels struct {
+	deformations             []cameraDeform
 	layout                   gfx.BindGroupLayoutID
 	pipeline                 gfx.PipelineID
 	group                    gfx.BindGroupID
@@ -63,22 +73,33 @@ func (g *cameraLevels) ensure(r *Renderer, n, size int) error {
 }
 
 // Reserve all resources before omitting CPU level selection. Unsupported
-// meshes keep the existing path, including skinned error bounds, meshlet
-// history and stable levels shared with shadows, decals and motion records.
-func (s *residentInstances) gpuLOD(r *Renderer, p *gfx.FramePacket, m *mesh, mat *material, found bool, in *gfx.Instance) bool {
+// meshes keep their meshlet history or their CPU levels shared with
+// shadow, reflection and motion passes.
+func (s *residentInstances) gpuLOD(r *Renderer, p *gfx.FramePacket, m *mesh, mat *material, found bool, i int, shape morphed, stretch float32) bool {
 	g := &s.levels
 	if !found || !s.lodEligible(r, p, m, mat) || g.failed {
 		return false
 	}
-	if g.requested {
-		return true
+	if !g.requested && !g.reserve(r, p) {
+		return false
 	}
+	if len(g.deformations) != 0 {
+		g.deformations[i] = cameraDeform{shape.grow, shape.spread, stretch}
+	}
+	return true
+}
+
+func (g *cameraLevels) reserve(r *Renderer, p *gfx.FramePacket) bool {
 	f := r.dev.Caps().Features
 	if !f.Has(gfx.FeatureIndirectFirstInstance) || !f.Has(gfx.FeatureMultiDrawIndirect) {
 		return false
 	}
 	n := len(p.Instances)
-	size := uint64(cameraLODHeader) + uint64(n)*32 + uint64(min(n, r.meshes.Len()))*(1+gfx.MaxMeshLODs)*16
+	stride := uint64(32)
+	if len(p.Joints) != 0 || len(p.Morphs) != 0 {
+		stride += 16
+	}
+	size := uint64(cameraLODHeader) + uint64(n)*stride + uint64(min(n, r.meshes.Len()))*(1+gfx.MaxMeshLODs)*16
 	if size > r.cullLimit() || size > uint64(^uint(0)>>1) || (uint64(n)+casterLanes-1)/casterLanes > r.limits.MaxComputeWorkgroupsPerDimension {
 		return false
 	}
@@ -88,12 +109,16 @@ func (s *residentInstances) gpuLOD(r *Renderer, p *gfx.FramePacket, m *mesh, mat
 		r.log.Warn("render: using CPU level selection", "err", err)
 		return false
 	}
+	g.deformations = g.deformations[:0]
+	if stride > 32 {
+		g.deformations = slices.Grow(g.deformations, n)[:n]
+	}
 	g.requested = true
 	return true
 }
 
 func (s *residentInstances) lodEligible(r *Renderer, p *gfx.FramePacket, m *mesh, mat *material) bool {
-	if !s.allowLOD || len(m.levels) < 2 || m.dynamic || m.joints != 0 || m.morphs != nil || mat.blend || mat.lit.Shader != LitShader || (s.shadowLights && !mat.noCast) {
+	if !s.allowLOD || len(m.levels) < 2 || m.dynamic || mat.blend || !mat.rigid || (s.shadowLights && !mat.noCast) {
 		return false
 	}
 	for _, level := range m.levels {
@@ -116,10 +141,14 @@ func (g *cameraLevels) prepare(r *Renderer, p *gfx.FramePacket, reuse bool) erro
 		return nil
 	}
 	g.idle = 0
+	stride := 32
+	if len(g.deformations) != 0 {
+		stride += 16
+	}
 	if !reuse {
 		g.active, g.batches = 0, 0
 		// Draw order is mesh-major. Materials of one mesh share its level table.
-		table := cameraLODHeader + len(p.Instances)*32
+		table := cameraLODHeader + len(p.Instances)*stride
 		var last gfx.MeshID
 		base := uint32(0)
 		for i := range r.batches {
@@ -147,10 +176,18 @@ func (g *cameraLevels) prepare(r *Renderer, p *gfx.FramePacket, reuse bool) erro
 				scale := maxScale(*model)
 				sphere := r.spheres[idx]
 				sphere[3] = cameraRadius(sphere[3], model, m)
-				out := g.staging[cameraLODHeader+int(g.active)*32:]
+				out := g.staging[cameraLODHeader+int(g.active)*stride:]
+				radius := m.radius
+				if len(g.deformations) != 0 {
+					d := g.deformations[idx]
+					radius += d.grow
+					putF32(out[32:], d.spread)
+					putF32(out[36:], d.stretch)
+					clear(out[40:48])
+				}
 				putFloats(out, sphere[:])
 				putF32(out[16:], scale)
-				putF32(out[20:], scale*m.radius)
+				putF32(out[20:], scale*radius)
 				putU32(out[24:], base)
 				putU32(out[28:], b.first+j)
 				g.active++
@@ -168,6 +205,7 @@ func (g *cameraLevels) prepare(r *Renderer, p *gfx.FramePacket, reuse bool) erro
 	putU32(header[:], g.active)
 	putU32(header[4:], uint32(len(r.lod.views)))
 	putU32(header[8:], cameraLODHeader/16)
+	putU32(header[12:], uint32(stride/16))
 	j := 0
 	for i := range p.Views {
 		v := &p.Views[i]
@@ -221,6 +259,20 @@ func (g *cameraLevels) draw(r *Renderer, b batch, m *mesh) {
 	c.MultiDrawIndexedIndirect(g.args, uint64(b.cameraSlot&^cameraLODFlag)*casterDrawBytes, b.count)
 }
 
+// Picking and decal filtering must keep the original packet indices.
+// LOD emits one command per packed slot, so any contiguous subrange
+// can reuse the exact same geometry as the corresponding colour draw.
+// Other indirect streams compact instances and cannot be sliced this way.
+func (r *Renderer) drawCameraRun(b batch, m *mesh, first, count uint32) {
+	mode := drawDirect
+	if b.cameraSlot&cameraLODFlag != 0 {
+		b.cameraSlot += first - b.first
+		mode = drawCulled
+	}
+	b.first, b.count = first, count
+	r.drawBatch(b, m, mode)
+}
+
 // InstanceLevel is an on-demand CPU query. Avoid stalling the GPU to read
 // back a draw command that can be reconstructed from the retained inputs.
 func (g *cameraLevels) level(r *Renderer, i int) (uint8, bool) {
@@ -233,5 +285,10 @@ func (g *cameraLevels) level(r *Renderer, i int) (uint8, bool) {
 	if !ok || !found || !r.resident.lodEligible(r, r.ctx.Packet, m, mat) {
 		return 0, false
 	}
-	return r.lod.level(m, mgl32.Vec3(r.spheres[i][:3]), maxScale(in.Transform), morphed{}, 1), true
+	d := cameraDeform{stretch: 1}
+	if len(g.deformations) != 0 {
+		d = g.deformations[i]
+	}
+	shape := morphed{grow: d.grow, spread: d.spread}
+	return r.lod.level(m, mgl32.Vec3(r.spheres[i][:3]), maxScale(in.Transform), shape, d.stretch), true
 }

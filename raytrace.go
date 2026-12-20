@@ -376,6 +376,7 @@ type rtScene struct {
 	warnedPose bool
 
 	tlas                    bvhBuilder
+	top                     rayTopLevel
 	inst                    []gpuRtInstance
 	instOrder               []int32
 	geometry                []rtGeometry
@@ -383,6 +384,7 @@ type rtScene struct {
 	gpu                     rayDeformer
 	staticNodes, staticTris uint64 // byte lengths of the rigid prefixes
 	scratch                 []byte
+	tlasData, instanceData  []byte
 }
 
 // addMesh queues a mesh's BVH to be built on the background builder,
@@ -599,6 +601,12 @@ func (r *Renderer) rtEnsure(k int, dst *gfx.BufferID, label string, size uint64)
 		r.Defer(dst.Resource())
 	}
 	*dst, s.caps[k] = b, capacity
+	if k == 2 {
+		s.tlasData = s.tlasData[:0]
+	}
+	if k == 3 {
+		s.instanceData = s.instanceData[:0]
+	}
 	if k == 1 {
 		s.gpu.output = 0
 		if vertexOutput {
@@ -695,11 +703,21 @@ func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 	s := &r.rt
 	s.poses.reset(!native && !s.dirty)
 	s.gpu.reset(r, native)
+	if r.animation.gpu && !s.gpu.enabled {
+		// A device can reject native traversal or ray vertex storage after
+		// GPU playback has already been selected for the raster pass.
+		r.animation.sample(p)
+		original := p.Joints
+		p.Joints = r.animation.scratch
+		defer func() { p.Joints = original }()
+	}
 	s.geometry = s.geometry[:0]
 	// The instances' BVH, over their world-space boxes.
 	t := &s.tlas
 	t.lo, t.hi = t.lo[:0], t.hi[:0]
-	t.order, t.nodes = t.order[:0], t.nodes[:0]
+	if native {
+		t.order, t.nodes = t.order[:0], t.nodes[:0]
+	}
 	s.instOrder = s.instOrder[:0]
 	for i := range p.Instances {
 		in := &p.Instances[i]
@@ -731,7 +749,11 @@ func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 					continue // over the raster palette limit
 				}
 			}
-			g, ok = s.pose(m.deform, part, in, joints, state, r.morphs.data, r.cullLimit(), native)
+			input := rayPoseInput{joints: joints}
+			if r.animation.gpu && s.gpu.enabled && len(joints) != 0 {
+				input = rayPoseInput{playback: r.animation.rayPose(in.Palette)}
+			}
+			g, ok = s.pose(m.deform, part, in, input, state, r.morphs.data, r.cullLimit(), native)
 			if !ok {
 				// Keep raster shadows and AO for the whole frame if a
 				// pose would exceed the budget or has invalid bounds.
@@ -758,8 +780,20 @@ func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 func (r *Renderer) uploadRayInstances(p *gfx.FramePacket) error {
 	s := &r.rt
 	t := &s.tlas
-	if !s.native.active {
-		t.build(1) // portable traversal expects one instance per leaf
+	if !s.native.active && (s.top.update(t) || len(s.tlasData) == 0) {
+		s.scratch = appendNodes(s.scratch[:0], t.nodes, nil)
+		if err := r.rtEnsure(2, &s.tlasNodes, "rt.tlas_nodes", uint64(len(s.scratch))); err != nil {
+			s.tlasData = s.tlasData[:0]
+			return err
+		}
+		if err := writeResidentRecords(r.dev, s.tlasNodes, &s.tlasData, s.scratch, gpuBvhNodeSize); err != nil {
+			return err
+		}
+	} else if s.native.active && s.tlasNodes == 0 {
+		// The shared layout requires a binding, even without portable nodes.
+		if err := r.rtEnsure(2, &s.tlasNodes, "rt.tlas_nodes", 0); err != nil {
+			return err
+		}
 	}
 	s.inst = s.inst[:0]
 	for _, k := range t.order {
@@ -781,15 +815,6 @@ func (r *Renderer) uploadRayInstances(p *gfx.FramePacket) error {
 	if len(s.inst) == 0 {
 		s.inst = append(s.inst, gpuRtInstance{})
 	}
-	s.scratch = appendNodes(s.scratch[:0], t.nodes, nil)
-	if err := r.rtEnsure(2, &s.tlasNodes, "rt.tlas_nodes", uint64(len(s.scratch))); err != nil {
-		return err
-	}
-	if len(s.scratch) != 0 {
-		if err := r.dev.WriteBuffer(s.tlasNodes, 0, s.scratch); err != nil {
-			return err
-		}
-	}
 	s.scratch = s.scratch[:0]
 	for i := range s.inst {
 		n := len(s.scratch)
@@ -799,10 +824,7 @@ func (r *Renderer) uploadRayInstances(p *gfx.FramePacket) error {
 	if err := r.rtEnsure(3, &s.instances, "rt.instances", uint64(len(s.scratch))); err != nil {
 		return err
 	}
-	if err := r.dev.WriteBuffer(s.instances, 0, s.scratch); err != nil {
-		return err
-	}
-	return nil
+	return writeResidentRecords(r.dev, s.instances, &s.instanceData, s.scratch, gpuRtInstanceSize)
 }
 
 // transformBox returns the world box of an object box under m.
@@ -877,6 +899,8 @@ func (s *rtScene) free(r *Renderer) {
 			*b = 0
 		}
 	}
+	s.tlasData, s.instanceData = nil, nil
+	s.top = rayTopLevel{}
 	s.alpha, s.coverage = nil, rayCoverage{}
 	if s.pipe != 0 {
 		r.Defer(s.pipe.Resource())

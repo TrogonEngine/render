@@ -48,7 +48,7 @@ func (s *shadowCache) beginPageChanges(r *Renderer, p *gfx.FramePacket) {
 
 func (r *Renderer) canTestShadowChanges(p *gfx.FramePacket) bool {
 	return r.cfg.GPUShadowInvalidation && r.cfg.GPUShadowCulling && !r.cfg.NoShadowCache &&
-		len(p.Views) == 1 && !r.gpuCasters.pages.failed && r.dev.Caps().Backend == gfx.BackendVulkan &&
+		len(p.Views) != 0 && !r.gpuCasters.pages.failed && r.dev.Caps().Backend == gfx.BackendVulkan &&
 		r.limits.MaxComputeWorkgroupStorageSize >= 256
 }
 
@@ -135,6 +135,10 @@ func (g *gpuShadowPages) upload(r *Renderer, t *viewTargets, layers []int, boxes
 
 // Stable projections can retain depth or clear and redraw without
 // waiting for GPU results. New projections always render in full.
+// All views share one atlas. Consume the movement list once, at the first
+// shadow pass. Later views see updated layers in command order and either
+// reuse matching projections or redraw them. Never overwrite the indirect
+// inputs while an earlier pass in the same submission still needs them.
 func (r *Renderer) conditionalPages(ctx *gfx.PassContext, t *viewTargets) (gfx.PipelineID, error) {
 	s := &r.shadowCache
 	if !s.deferPages {

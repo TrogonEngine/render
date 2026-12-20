@@ -23,7 +23,8 @@ type residentInstances struct {
 	vp                                  mgl32.Mat4
 	stream                              gpuCasterStream
 	levels                              cameraLevels
-	sortPipe                            gfx.PipelineID
+	sortPipe, mergePipe                 gfx.PipelineID
+	sortCount, sortBlock                uint32
 	sortFailed, sortActive, sortAllowed bool
 	sortView                            mgl32.Mat4
 	allowLOD, shadowLights, direct      bool
@@ -44,10 +45,10 @@ func (s *residentInstances) begin(r *Renderer, p *gfx.FramePacket, revision uint
 	persistent := revision != 0 && len(p.Billboards) == 0
 	gpu := (r.cfg.GPUInstances || len(p.Instances) >= 1024) && s.supported(r, uint64(len(p.Instances))*instanceStride)
 	s.keepAll = r.builtins && (persistent && !r.temporal() || gpu && len(p.Instances) >= gpuCasterMinBatch)
-	s.allowLOD = r.builtins && gpu && !r.temporal() && len(p.Views) > 0 && len(p.Views) <= cameraLODViews && len(p.Probes) == 0 && len(p.Decals) == 0
+	s.allowLOD = r.builtins && gpu && !r.temporal() && len(p.Views) > 0 && len(p.Views) <= cameraLODViews && len(p.Probes) == 0
 	s.shadowLights = r.hasShadowLights(p)
 	if s.keepAll && revision != 0 && revision == s.revision &&
-		p.Revision == s.world && s.count == len(p.Instances) && s.shadows == s.shadowLights && !r.temporal() && (!s.levels.requested || s.allowLOD) {
+		p.Revision == s.world && (s.count == len(p.Instances) || r.scenes.source != nil && r.scenes.source.tail != 0) && s.shadows == s.shadowLights && !r.temporal() && (!s.levels.requested || s.allowLOD) {
 		r.stats.Morphs = s.morphs
 		r.stats.PoseSamples = len(p.Palettes)
 		r.morphs.uploads.count = 0
@@ -98,7 +99,7 @@ func (s *residentInstances) prepare(r *Renderer, p *gfx.FramePacket, reuse bool)
 	if !reuse {
 		g.enabled = s.storage && !g.failed && (r.cfg.GPUInstances || r.cfg.AdaptiveInstances && len(r.order) >= 1024 && r.dev.Caps().Backend == gfx.BackendVulkan) && !r.cfg.NoInstanceCulling
 		s.sortActive = false
-		s.sortAllowed = g.enabled && len(p.Billboards) == 0 && !s.sortFailed && r.limits.MaxComputeWorkgroupStorageSize >= 16384 && s.singleBlend(r)
+		s.sortAllowed = g.enabled && !s.sortFailed && r.limits.MaxComputeWorkgroupStorageSize >= 16384 && s.singleBlend(r, p)
 		if err := g.prepare(r, p, r.batches, true); err != nil {
 			return err
 		}
@@ -121,7 +122,7 @@ func (s *residentInstances) sparseCamera(b batch) bool {
 // Sample one candidate from each of 32 strata. A nearly full view is
 // cheaper to draw directly. A wrong prediction changes only the cost.
 func (s *residentInstances) dense(r *Renderer, t *viewTargets) bool {
-	if r.cfg.GPUInstances || s.stream.stats.Candidates < 1024 {
+	if r.cfg.GPUInstances || s.sortActive || s.stream.stats.Candidates < 1024 {
 		return false
 	}
 	rejected := 0
@@ -168,12 +169,7 @@ func (s *residentInstances) dispatch(r *Renderer, t *viewTargets) error {
 		s.stats.Dispatches++
 	}
 	if s.sortActive {
-		c.BeginCompute()
-		c.SetPipeline(s.sortPipe)
-		c.SetBindGroup(0, t.instanceGroup)
-		c.Dispatch(1, 1, 1)
-		c.EndPass()
-		s.stats.Dispatches++
+		s.dispatchSort(r, t.instanceGroup)
 		s.sortView = r.frame.View
 	}
 	s.vp, s.visible = r.frame.ViewProj, true
@@ -187,6 +183,7 @@ func (t *viewTargets) freeInstanceGroup(r *Renderer) {
 func (s *residentInstances) releaseBuffers(r *Renderer) { s.invalidate(); s.stream.releaseBuffers(r) }
 func (s *residentInstances) free(r *Renderer) {
 	r.Defer(s.sortPipe.Resource())
+	r.Defer(s.mergePipe.Resource())
 	s.levels.free(r)
 	s.stream.free(r)
 }

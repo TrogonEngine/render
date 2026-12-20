@@ -14,21 +14,26 @@ type motionStorage struct {
 	data       []byte
 	resident   []byte
 	begin, end int
+	prefix     int // bytes reserved for GPU-written previous and current joints
 	buf        gfx.BufferID
 	capacity   uint64
 }
 
 func (s *motionStorage) finish(ok bool) {
-	if ok && s.end != 0 {
+	if ok && s.end != 0 && s.prefix == 0 {
 		s.data = s.data[:copy(s.data, s.data[s.begin:s.end])]
 	} else {
 		s.data = s.data[:0]
 	}
-	s.begin, s.end = 0, 0
+	s.begin, s.end, s.prefix = 0, 0, 0
 }
 
-func (s *motionStorage) skin(p *gfx.FramePacket, dst []byte, palette uint32, prev motionPose, valid bool) error {
-	if s.end == 0 {
+func (s *motionStorage) skin(p *gfx.FramePacket, gpu bool, dst []byte, palette uint32, prev motionPose, valid bool) error {
+	if gpu {
+		s.begin = len(p.Joints) * jointStride
+		s.prefix = 2 * s.begin
+		s.end = s.prefix
+	} else if s.end == 0 {
 		s.begin = len(s.data)
 		joints := p.Joints[:min(len(p.Joints), gfx.MaxFrameJoints)]
 		for i := range joints {
@@ -44,14 +49,14 @@ func (s *motionStorage) skin(p *gfx.FramePacket, dst []byte, palette uint32, pre
 		// Keep joint reads in range. The zero old model marks invalid history.
 		prev.palette = palette
 	}
-	at := len(s.data)
+	at := s.prefix + len(s.data)
 	if at/jointStride >= 1<<24 { // exact integer range of the vec2 vertex input
 		return fmt.Errorf("render: too many motion matrices")
 	}
 	putF32(dst[instanceStride:], float32(prev.palette))
 	putF32(dst[instanceStride+4:], float32(at/jointStride))
 	s.data = append(s.data, make([]byte, jointStride)...)
-	putFloats(s.data[at:], prev.model[:])
+	putFloats(s.data[at-s.prefix:], prev.model[:])
 	return nil
 }
 
@@ -90,8 +95,8 @@ func (s *motionStream) uploadStorage(r *Renderer, store *motionStorage, label st
 	if store.end == 0 {
 		return nil
 	}
-	if n := uint64(len(store.data)); n > store.capacity {
-		capacity := min(uint64(cap(store.data)), r.cullLimit())
+	if n := uint64(store.prefix + len(store.data)); n > store.capacity {
+		capacity := min(uint64(store.prefix+cap(store.data)), r.cullLimit())
 		if n > capacity {
 			return fmt.Errorf("render: %s exceeds storage buffer limit", label)
 		}
@@ -103,6 +108,15 @@ func (s *motionStream) uploadStorage(r *Renderer, store *motionStorage, label st
 		r.Defer(store.buf.Resource())
 		store.buf, store.capacity = buf, capacity
 		store.resident = store.resident[:0]
+	}
+	if store.prefix != 0 {
+		// Only instance models originate on the CPU. Never overwrite the
+		// computed joint ranges with stale packet placeholders.
+		store.resident = store.resident[:0]
+		if err := r.dev.WriteBuffer(store.buf, uint64(store.prefix), store.data); err != nil {
+			return err
+		}
+		return r.animation.bindHistory(r, store.buf)
 	}
 	return writeResidentRecords(r.dev, store.buf, &store.resident, store.data, stride)
 }

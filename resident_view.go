@@ -19,6 +19,7 @@ type residentViewKey struct {
 }
 
 type residentViewCache struct {
+	inputs         []*viewDependency
 	valid, surface bool
 	key            residentViewKey
 	views          []gfx.View
@@ -59,6 +60,7 @@ func (r *Renderer) RenderIfChanged(p *gfx.FramePacket, revision uint64) (bool, e
 func (r *Renderer) renderIfChanged(p *gfx.FramePacket, revision uint64) (bool, error) {
 	r.animation.observe(r, p)
 	c := &r.viewCache
+	c.pollInputs()
 	var key residentViewKey
 	stable := 0
 	if revision != 0 && !r.closed && len(p.Views) != 0 {
@@ -203,6 +205,7 @@ func (r *Renderer) NeedsFrame(pk *gfx.Packets) bool {
 	}
 	r.animation.observe(r, p)
 	c := &r.viewCache
+	c.pollInputs()
 	if !c.valid || r.viewKey(p, 1) != c.key || !slices.Equal(c.views, p.Views) || !r.reusableOutputs(p) || c.stable < r.stableFrames(p) {
 		return true
 	}

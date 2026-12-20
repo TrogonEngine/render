@@ -184,7 +184,7 @@ func (s *gpuCasterStream) prepare(r *Renderer, p *gfx.FramePacket, batches []bat
 					return nil
 				}
 			}
-			if camera && mat.blend && !r.resident.ensureSort(r) {
+			if camera && mat.blend && !r.resident.ensureSort(r, b.count, s.active) {
 				continue
 			}
 			idx := batchRange(*b, m)
@@ -200,6 +200,11 @@ func (s *gpuCasterStream) prepare(r *Renderer, p *gfx.FramePacket, batches []bat
 				dst := (*[gpuCasterBlockSize]byte)(s.blockData[at:])
 				var encoded [gpuCasterBlockSize]byte
 				job.Encode(encoded[:])
+				// The camera header points straight to the translucent job.
+				// Its index is finalized once all batches have been seen.
+				if camera && s.active == 0 {
+					copy(encoded[28:], dst[28:])
+				}
 				changed := s.active >= previous || *dst != encoded
 				if changed {
 					*dst = encoded
@@ -237,6 +242,18 @@ func (s *gpuCasterStream) prepare(r *Renderer, p *gfx.FramePacket, batches []bat
 		return nil
 	}
 	s.idle = 0
+	if camera && r.resident.sortActive {
+		var address [4]byte
+		putU32(address[:], r.resident.sortBlock)
+		if h := (*[4]byte)(s.blockData[28:]); *h != address {
+			*h = address
+			if jobs.count == 0 {
+				jobs.add(28, 32)
+			} else {
+				jobs.spans[0].start = 0
+			}
+		}
+	}
 	if camera && (bounds.count != 0 || jobs.count != 0 || s.active != previous) {
 		r.resident.visible = false
 	}

@@ -17,6 +17,7 @@ type Scene struct {
 	packet        gfx.FramePacket
 	version, base uint64
 	full          bool
+	tail          int // net change to the final draw since commit
 	dirty         []int
 	marked        []bool
 }
@@ -31,13 +32,39 @@ func NewScene(p *gfx.FramePacket) *Scene {
 // Replace reconciles a complete packet. For edits to a few objects, prefer
 // SetInstance, which visits only the supplied object.
 func (s *Scene) Replace(p *gfx.FramePacket) {
+	s.replace(p, nil, false)
+}
+
+func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 	q := &s.packet
-	if len(p.Instances) != len(q.Instances) {
-		q.Instances = append(q.Instances[:0], p.Instances...)
-		s.rebuild()
-	} else if !slices.Equal(q.Instances, p.Instances) {
-		for i := range p.Instances {
+	n := min(len(q.Instances), len(p.Instances))
+	if tracked {
+		for _, i := range edits {
 			s.SetInstance(i, p.Instances[i])
+		}
+	} else {
+		// Arbitrary producers may edit any element. Compare small blocks
+		// once so that a single change never triggers a second full scan.
+		for lo := 0; lo < n; lo += 64 {
+			end := min(lo+64, n)
+			if !slices.Equal(q.Instances[lo:end], p.Instances[lo:end]) {
+				for i := lo; i < end; i++ {
+					s.SetInstance(i, p.Instances[i])
+				}
+			}
+		}
+	}
+	if len(p.Instances) != len(q.Instances) {
+		if max(len(p.Instances), len(q.Instances))-n > max(128, n/4) || s.full {
+			q.Instances = append(q.Instances[:n], p.Instances[n:]...)
+			s.rebuild()
+		} else {
+			for s.Len() > n {
+				s.Remove(s.Len() - 1)
+			}
+			for _, in := range p.Instances[n:] {
+				s.Add(in)
+			}
 		}
 	}
 	if syncArray(&q.Lights, p.Lights) {
@@ -94,15 +121,41 @@ func (s *Scene) rebuild() { s.version++; s.full = true }
 
 // Add appends a new object and returns its packet index.
 func (s *Scene) Add(in gfx.Instance) int {
+	i := s.Len()
 	s.packet.Instances = append(s.packet.Instances, in)
-	s.rebuild()
+	if s.full || s.tail < 0 || len(s.dirty) >= max(128, i/4) {
+		s.rebuild()
+	} else {
+		s.version++
+		s.tail++
+		s.marked = append(s.marked, true)
+		s.dirty = append(s.dirty, i)
+	}
 	return s.Len() - 1
 }
 
 // Remove deletes the record at i. Later indices shift down by one.
 func (s *Scene) Remove(i int) {
 	s.packet.Instances = slices.Delete(s.packet.Instances, i, i+1)
-	s.rebuild()
+	if i != s.Len() || s.full || s.tail > 0 || s.marked[i] {
+		s.rebuild()
+		return
+	}
+	s.tail--
+	s.marked = s.marked[:i]
+	s.version++
+}
+
+// RemoveSwap fills the hole with the last object and returns its former
+// index. Update any external index for the moved object. Unlike Remove,
+// no intervening entries shift. Use only where ordering is unimportant.
+func (s *Scene) RemoveSwap(i int) int {
+	last := s.Len() - 1
+	if i != last {
+		s.SetInstance(i, s.Instance(last))
+	}
+	s.Remove(last)
+	return last
 }
 
 // SetInstance records a transform or color edit. Changing draw groups,
@@ -117,6 +170,9 @@ func (s *Scene) SetInstance(i int, in gfx.Instance) {
 	if s.full {
 		return
 	}
+	// Entity IDs are read from the current packet by picking. Motion IDs
+	// are consumed only during temporal packing, which never uses patches.
+	old.Entity, old.MotionID = in.Entity, in.MotionID
 	old.Transform, old.Color = in.Transform, in.Color
 	if old != in || [12]float32(in.Transform[:12]) == ([12]float32{}) {
 		s.full = true
@@ -134,6 +190,7 @@ func (s *Scene) SetInstance(i int, in gfx.Instance) {
 }
 
 func (s *Scene) commit() {
+	s.tail = 0
 	if s.full {
 		s.marked = slices.Grow(s.marked[:0], s.Len())[:s.Len()]
 		clear(s.marked)
@@ -154,6 +211,8 @@ type SceneStats struct {
 func (r *Renderer) SceneStats() SceneStats { return r.scenes.stats }
 
 type sceneState struct {
+	hint      instanceHint
+	compared  int
 	automatic Scene
 	packets   *gfx.Packets
 	published uint64
@@ -204,8 +263,7 @@ func (r *Renderer) drawScene(s *Scene, p *gfx.FramePacket) (bool, error) {
 func (r *Renderer) publishedScene(pk *gfx.Packets, p *gfx.FramePacket) *Scene {
 	a := &r.scenes
 	if a.packets != pk || a.published != pk.Published() {
-		a.automatic.Replace(p)
-		a.packets, a.published = pk, pk.Published()
+		a.reconcile(pk, p)
 	}
 	return &a.automatic
 }
@@ -236,7 +294,7 @@ func (a *sceneState) index(r *Renderer) {
 // Try the sparse path only when the draw stream can keep its ordering.
 // Check every edit before touching mirrors so fallback remains atomic.
 func (a *sceneState) patch(r *Renderer, p *gfx.FramePacket) (bool, error) {
-	if a.source == nil || len(a.source.dirty) == 0 {
+	if a.source == nil || len(a.source.dirty) == 0 && a.source.tail == 0 {
 		return true, nil
 	}
 	if !a.patchable {
@@ -246,8 +304,14 @@ func (a *sceneState) patch(r *Renderer, p *gfx.FramePacket) (bool, error) {
 	for _, i := range edits {
 		in := &p.Instances[i]
 		m, ok := r.meshes.Get(meshHandle(in.Mesh))
-		if !ok || m.joints != 0 || m.morphs != nil || m.dynamic || len(m.levels) > 0 || mirroredTransform(&in.Transform) != r.mirror[i] {
+		if !ok || m.joints != 0 || m.morphs != nil || m.dynamic || len(m.levels) > 0 || i < len(r.mirror) && mirroredTransform(&in.Transform) != r.mirror[i] {
 			return false, nil
+		}
+	}
+	oldCount := len(r.order)
+	if a.source.tail != 0 {
+		if ok, err := a.resizeTail(r, p); !ok || err != nil {
+			return ok, err
 		}
 	}
 	slices.SortFunc(edits, func(i, j int) int { return cmp.Compare(a.slots[i], a.slots[j]) })
@@ -259,11 +323,18 @@ func (a *sceneState) patch(r *Renderer, p *gfx.FramePacket) (bool, error) {
 		dst := (*[instanceStride]byte)(r.instData[off:])
 		data := *dst
 		putInstanceBase(&data, in)
-		if data == *dst {
+		fresh := i >= oldCount
+		if fresh {
+			clear(data[80:])
+			putU32(data[88:], uint32(i)+1)
+		}
+		if !fresh && data == *dst {
 			continue
 		}
-		if [64]byte(data[:64]) != [64]byte(dst[:64]) {
-			r.rememberCaster(slot, in, dst, true)
+		if fresh || [64]byte(data[:64]) != [64]byte(dst[:64]) {
+			if !fresh {
+				r.rememberCaster(slot, in, dst, true)
+			}
 			if len(p.Probes) > 0 {
 				putU32(data[80:], probeFor(p, in.Transform.Col(3).Vec3()))
 			}
@@ -273,11 +344,11 @@ func (a *sceneState) patch(r *Renderer, p *gfx.FramePacket) (bool, error) {
 			sphere := mgl32.Vec4{x, y, z, m.radius*scale + mat.margin}
 			r.spheres[i] = sphere
 			if g := &r.gpuCasters; g.active > 0 {
-				patchSphere(g, &casters, slot, sphere)
+				patchSphere(g, &casters, slot, sphere, fresh)
 			}
 			if g := &r.resident.stream; g.active > 0 {
 				sphere[3] = cameraRadius(sphere[3], &in.Transform, m)
-				patchSphere(g, &camera, slot, sphere)
+				patchSphere(g, &camera, slot, sphere, fresh)
 			}
 		}
 		*dst = data
@@ -306,9 +377,9 @@ func (a *sceneState) patch(r *Renderer, p *gfx.FramePacket) (bool, error) {
 	return true, nil
 }
 
-func patchSphere(g *gpuCasterStream, u *instanceUploads, slot uint32, sphere mgl32.Vec4) {
+func patchSphere(g *gpuCasterStream, u *instanceUploads, slot uint32, sphere mgl32.Vec4, fresh bool) {
 	off := int(slot) * 16
-	if updateRecord16(g.boundData[off:], sphere[0], sphere[1], sphere[2], math.Float32bits(sphere[3])) {
+	if updateRecord16(g.boundData[off:], sphere[0], sphere[1], sphere[2], math.Float32bits(sphere[3])) || fresh {
 		u.add(off, off+16)
 	}
 }
