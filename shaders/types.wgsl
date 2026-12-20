@@ -32,7 +32,7 @@ struct Frame {
     cascade_texel: vec4<f32>,   // world size of one shadow texel, per cascade
     counts: vec4<u32>,          // lights, cascades, probes, first light-shadow layer
     cluster: vec4<f32>,         // light cluster grid: tiles x, tiles y, depth slices
-    cluster_z: vec4<f32>,       // a view distance d is in slice log(d) * x + y, z enables game lighting filters
+    cluster_z: vec4<f32>,       // a view distance d is in slice log(d) * x + y, z enables game lighting filters, w cascade overlap fraction
     env: vec4<f32>,             // intensity, exposure, specular mip count - 1, AO map drawn
     viewport: vec4<f32>,        // width, height, 1/width, 1/height
     target_size: vec4<f32>,     // the view's render targets (size buckets, at least the viewport): width, height, 1/width, 1/height
@@ -94,9 +94,10 @@ struct Frame {
 struct Material {
     wind_bend: vec4<f32>, // constant sway, height bend, UV flutter, maximum displacement
     base_color: vec4<f32>,
-    emissive: vec4<f32>,       // rgb, w unused
+    emissive: vec4<f32>,       // rgb, w clearcoat
     params: vec4<f32>,         // metallic, roughness, normal scale, occlusion strength
-    alpha: vec4<f32>,          // x alpha cutoff, y XY normal (1 in game presets, 2 in all views), z alpha mask enabled
+    alpha: vec4<f32>,          // x alpha cutoff, y XY normal (1 in game presets, 2 in all views), z mask 1 / blend -1, w glass IOR
+    scatter: vec4<f32>,        // wrapped diffuse strengths RGB, w maximum
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children

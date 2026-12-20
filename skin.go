@@ -27,6 +27,13 @@ func (r *Renderer) registerSkin(p gfx.ShaderProgram) error {
 
 func skinLayout(program string) []gfx.VertexBufferLayout {
 	v := programLayout(program)
+	if program == motionShader {
+		// Skinning needs locations 10–12. Supply the old palette and model
+		// as indices into the joint buffer instead of four model columns.
+		v = meshVertexLayout()
+		v[1].Stride = motionStride
+		v[1].Attributes = append(v[1].Attributes, gfx.VertexAttribute{Location: 13, Offset: instanceStride, Format: gfx.VertexFloat32x2})
+	}
 	v[0].Stride = skinStride
 	v[0].Attributes = append(v[0].Attributes,
 		gfx.VertexAttribute{Location: 10, Offset: meshVertexStride, Format: gfx.VertexFloat32x4},
@@ -46,7 +53,7 @@ func skinKey(k gfx.PipelineKey) gfx.PipelineKey {
 	case shadowMask:
 		k.Features |= 1
 		k.Shader = shadowMask + ".skin"
-	case pickShader, pickMaskShader:
+	case pickShader, pickMaskShader, motionShader:
 		k.Features |= 1
 		k.Shader += ".skin"
 	case depthShader:

@@ -43,7 +43,7 @@ fn fs_main(in: PickOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_mask(in: PickOut) -> @location(0) vec4<f32> {
     let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, in.uv).a;
-    if (a < material.alpha.x) {
+    if (a < select(material.alpha.x, 0.00001, material.alpha.z < 0.0)) {
         discard;
     }
     if (cell_hidden(in.clip.xy, in.fade)) { discard; }

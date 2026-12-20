@@ -30,6 +30,18 @@ func (s *stateCache) reset() { *s = stateCache{} }
 // and submits it. Handles are resolved under the device lock, which is held
 // for the whole translation.
 func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
+	return d.submit(l, nil)
+}
+
+// The native profiler supplies these hooks only for explicit captures.
+type passQueries interface {
+	compute() *gw.ComputePassDescriptor
+	beginRender(*gw.RenderPassDescriptor)
+	endRender(*gw.RenderPassDescriptor)
+	resolve(*gw.CommandEncoder)
+}
+
+func (d *Device) submit(l *gfx.CommandList, queries passQueries) (gfx.SubmissionIndex, error) {
 	d.freeCommandBuffers()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -114,7 +126,11 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 		}
 		switch c.Op {
 		case gfx.OpBeginCompute:
-			if cpass, err = enc.BeginComputePass(nil); err != nil {
+			var desc *gw.ComputePassDescriptor
+			if queries != nil {
+				desc = queries.compute()
+			}
+			if cpass, err = enc.BeginComputePass(desc); err != nil {
 				cpass = nil
 				return fail(i, err)
 			}
@@ -127,7 +143,14 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 			if err := d.fillPassDesc(&l.Passes[c.Index]); err != nil {
 				return fail(i, err)
 			}
-			if pass, err = enc.BeginRenderPass(&d.passDesc); err != nil {
+			if queries != nil {
+				queries.beginRender(&d.passDesc)
+			}
+			pass, err = enc.BeginRenderPass(&d.passDesc)
+			if queries != nil {
+				queries.endRender(&d.passDesc)
+			}
+			if err != nil {
 				pass = nil
 				return fail(i, err)
 			}
@@ -246,6 +269,9 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 		_ = pass.End()
 		enc.DiscardEncoding()
 		return 0, fmt.Errorf("wgpu: command list ends inside a pass")
+	}
+	if queries != nil {
+		queries.resolve(enc)
 	}
 	cb, err := enc.Finish()
 	if err != nil {

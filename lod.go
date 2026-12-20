@@ -419,7 +419,7 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		}
 		// Baked meshlet bounds do not contain wind-deformed vertices.
 		// A one-sided normal cone also cannot reject a double-sided leaf.
-		if mat, ok := r.material(b.material); ok && (mat.margin > 0 || mat.lit.Cull == gfx.CullNone) {
+		if mat, ok := r.material(b.material); ok && (mat.blend || mat.margin > 0 || mat.lit.Cull == gfx.CullNone) {
 			continue
 		}
 		l := &cm.levels[b.lod]

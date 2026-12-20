@@ -132,6 +132,11 @@ func (r *Renderer) lookKey(l *gfx.ParticleLook) gfx.PipelineKey {
 
 func unorm8(v float32) uint32 { return uint32(min(max(v, 0), 1)*255 + .5) }
 
+type quadLayer struct {
+	z     float32
+	layer int32
+}
+
 type quadDepth struct {
 	index     int
 	layer     int32
@@ -152,6 +157,13 @@ func (r *Renderer) packQuads(p *gfx.FramePacket) {
 	if n == 0 {
 		return
 	}
+	r.quadLayers = r.quadLayers[:0]
+	for _, b := range r.batches {
+		if mat, ok := r.material(b.material); ok && mat.blend && !b.shadowOnly {
+			r.quadLayers = slices.Grow(r.quadLayers, n*len(p.Views))[:n*len(p.Views)]
+			break
+		}
+	}
 	r.quadOrder = slices.Grow(r.quadOrder[:0], n)[:n]
 	for j, v := range p.Views {
 		z := v.View.Row(2)
@@ -168,6 +180,9 @@ func (r *Renderer) packQuads(p *gfx.FramePacket) {
 		var look gfx.ParticleLook
 		for k, d := range r.quadOrder {
 			q := &p.Billboards[d.index]
+			if len(r.quadLayers) > 0 {
+				r.quadLayers[j*n+k] = quadLayer{d.z, d.layer}
+			}
 			if q.Look != last {
 				last, look = q.Look, lookOf(p, q)
 				if key := r.lookKey(&look); k == 0 || key != r.quadRuns[len(r.quadRuns)-1].key {
@@ -204,7 +219,7 @@ func (quadPass) OwnTargets() bool { return true }
 func (quadPass) Name() string     { return "billboards" }
 func (p quadPass) Encode(ctx *gfx.PassContext) error {
 	n := len(ctx.Packet.Billboards)
-	if n == 0 {
+	if n == 0 || len(p.r.transparent) > 0 {
 		return nil
 	}
 	t := p.r.cur
@@ -218,18 +233,26 @@ func (p quadPass) Encode(ctx *gfx.PassContext) error {
 		if run.view != ctx.ViewIndex {
 			continue
 		}
-		pipe, ok, failed := p.r.ready(run.key)
-		if failed && run.key.Shader == quadShader {
-			return errBuiltinFailed
+		if err := p.r.drawQuads(ctx, run.key, base+int(run.first), run.size); err != nil {
+			return err
 		}
-		if !ok {
-			p.r.stats.SkippedDraws++
-			continue
-		}
-		c.SetPipeline(pipe)
-		c.SetVertexBuffer(0, p.r.instBuf, uint64(base+int(run.first))*instanceStride)
-		c.Draw(6, run.size, 0, 0)
 	}
 	ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
+	return nil
+}
+
+func (r *Renderer) drawQuads(ctx *gfx.PassContext, key gfx.PipelineKey, first int, count uint32) error {
+	pipe, ok, failed := r.ready(key)
+	if failed && key.Shader == quadShader {
+		return errBuiltinFailed
+	}
+	if !ok {
+		r.stats.SkippedDraws++
+		return nil
+	}
+	c := ctx.Cmds
+	c.SetPipeline(pipe)
+	c.SetVertexBuffer(0, r.instBuf, uint64(first)*instanceStride)
+	c.Draw(6, count, 0, 0)
 	return nil
 }

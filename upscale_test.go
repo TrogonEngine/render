@@ -52,9 +52,18 @@ func TestMotionStream(t *testing.T) {
 	if before != dev.Counts().Creates {
 		t.Fatal("motion resources reallocated on warm frames")
 	}
+	p.Instances[0].Transform[14] = -4
 	p.Instances[2].MotionID = p.Instances[0].MotionID
 	if r.Render(p) == nil || len(r.motion.last) != 0 {
 		t.Fatal("ambiguous history survived")
+	}
+	if r.instValid != 0 {
+		t.Fatal("unsubmitted transforms marked as uploaded")
+	}
+	p.Instances[2].MotionID = 10
+	draw()
+	if r.instValid == 0 {
+		t.Fatal("corrected packet was not uploaded")
 	}
 	if err := r.SetAntiAliasing(AAOff); err != nil {
 		t.Fatal(err)

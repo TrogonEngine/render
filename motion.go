@@ -10,20 +10,24 @@ const motionShader = "trogon.motion"
 const motionStride = instanceStride + 64
 
 type motionPose struct {
-	model   mgl32.Mat4
-	mesh    gfx.MeshID
-	submesh uint32
-	lod     uint8
+	model          mgl32.Mat4
+	mesh           gfx.MeshID
+	submesh        uint32
+	lod            uint8
+	palette, morph uint32
 }
 
-// Only tagged rigid parts enter this stream. Keep the main instance stride,
+// Only tagged opaque parts enter this stream. Keep the main instance stride,
 // culling, picking and static scenery uploads unchanged.
 type motionStream struct {
-	last, next map[uint64]motionPose
-	batches    []batch
-	data       []byte
-	buf        gfx.BufferID
-	capacity   int
+	last, next      map[uint64]motionPose
+	batches         []batch
+	data            []byte
+	buf             gfx.BufferID
+	capacity        int
+	joints, weights motionStorage
+	skin            gfx.BindGroupID
+	shapes          map[gfx.MeshID]gfx.BindGroupID
 }
 
 func (s *motionStream) begin() {
@@ -33,6 +37,8 @@ func (s *motionStream) begin() {
 }
 
 func (s *motionStream) finish(ok bool) {
+	s.joints.finish(ok)
+	s.weights.finish(ok)
 	if ok {
 		s.last, s.next = s.next, s.last
 	} else {
@@ -41,40 +47,69 @@ func (s *motionStream) finish(ok bool) {
 }
 
 func (s *motionStream) release(r *Renderer) {
+	s.releaseGroups(r)
+	r.Defer(s.joints.buf.Resource())
+	r.Defer(s.weights.buf.Resource())
 	r.Defer(s.buf.Resource())
 	*s = motionStream{}
 }
 
-func (s *motionStream) add(in *gfx.Instance, lod uint8, current []byte) error {
+func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lod uint8, current []byte, palette, shape uint32) error {
+	mat, ok := r.material(in.Material)
+	if !ok || mat.blend {
+		return nil
+	}
+	m, ok := r.meshes.Get(meshHandle(in.Mesh))
+	if !ok {
+		return nil
+	}
 	if s.next == nil {
 		s.next = make(map[uint64]motionPose)
 	}
 	if _, ok := s.next[in.MotionID]; ok {
 		return fmt.Errorf("render: duplicate motion ID %d", in.MotionID)
 	}
-	s.next[in.MotionID] = motionPose{in.Transform, in.Mesh, in.Submesh, lod}
+	s.next[in.MotionID] = motionPose{model: in.Transform, mesh: in.Mesh, submesh: in.Submesh, lod: lod, palette: palette, morph: shape}
 	prev := s.last[in.MotionID]
-	if prev.mesh != in.Mesh || prev.submesh != in.Submesh || prev.lod != lod {
-		prev.model = mgl32.Mat4{}
+	valid := prev.mesh == in.Mesh && prev.submesh == in.Submesh && prev.lod == lod
+	if !valid {
+		prev = motionPose{}
 	}
 	first := uint32(len(s.data) / motionStride)
 	s.data = append(s.data, current...)
 	s.data = append(s.data, make([]byte, 64)...)
-	putFloats(s.data[len(s.data)-64:], prev.model[:])
+	record := s.data[len(s.data)-motionStride:]
+	if m.joints != 0 {
+		if err := s.joints.skin(p, record, palette, prev, valid); err != nil {
+			return err
+		}
+	} else {
+		putFloats(record[instanceStride:], prev.model[:])
+	}
+	// A return to the base shape still has deformation velocity.
+	morphed := shape != 0 || prev.morph != 0
+	if morphed {
+		if err := s.weights.morph(r.morphs.data, record, shape, prev.morph); err != nil {
+			return err
+		}
+	}
 	if n := len(s.batches); n > 0 {
 		b := &s.batches[n-1]
-		if b.mesh == in.Mesh && b.material == in.Material && b.submesh == in.Submesh && b.lod == lod {
+		if b.mesh == in.Mesh && b.material == in.Material && b.submesh == in.Submesh && b.lod == lod && b.morphed == morphed {
 			b.count++
 			return nil
 		}
 	}
-	s.batches = append(s.batches, batch{mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: lod, first: first, count: 1, job: -1})
+	s.batches = append(s.batches, batch{mesh: in.Mesh, material: in.Material, submesh: in.Submesh, lod: lod, first: first, count: 1, job: -1, morphed: morphed})
 	return nil
 }
 
 func (s *motionStream) upload(r *Renderer) error {
 	if len(s.data) == 0 {
 		return nil
+	}
+	if err := s.uploadAnimation(r); err != nil {
+		return err
 	}
 	if len(s.data) > s.capacity {
 		id, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "motion.parts", Size: uint64(cap(s.data)), Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemInstance})
@@ -95,13 +130,6 @@ func motionKey() gfx.PipelineKey {
 
 func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error) {
 	h := &t.taa
-	pipe, ready, failed := r.ready(motionKey())
-	if failed {
-		return false, errBuiltinFailed
-	}
-	if !ready {
-		return false, nil
-	}
 	if h.velocity == 0 {
 		id, err := r.dev.CreateTexture(&gfx.TextureDesc{Label: "motion.velocity", Width: t.bw, Height: t.bh, Format: hdrFormat, Usage: gfx.TextureRenderTarget | gfx.TextureSampled | gfx.TextureCopySrc, Tag: gfx.MemRenderTarget})
 		if err != nil {
@@ -117,15 +145,32 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 	}
 	c := ctx.Cmds
 	c.BeginPass(gfx.RenderPassDesc{Label: "motion.parts", Width: t.w, Height: t.h, Color: gfx.ColorAttachment{Target: h.velocity, Load: gfx.LoadClear}, HasDepth: true, Depth: gfx.DepthAttachment{Target: t.depth, Load: gfx.LoadKeep}})
-	c.SetPipeline(pipe)
-	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, t.litGroup)
+	var active gfx.PipelineID
 	for _, b := range r.motion.batches {
 		mat, m, ok := r.batchObjects(b)
-		if !ok || m.joints != 0 {
+		if !ok || mat.blend {
 			continue
 		}
+		pipe, ready, failed := r.ready(m.key(motionKey(), b))
+		if !ready {
+			c.EndPass()
+			if failed {
+				return false, errBuiltinFailed
+			}
+			return false, nil
+		}
+		if pipe != active {
+			c.SetPipeline(pipe)
+			c.SetBindGroup(0, ctx.FrameGroup)
+			c.SetBindGroup(1, t.litGroup)
+			active = pipe
+		}
 		c.SetBindGroup(2, mat.group)
+		if b.morphed {
+			c.SetBindGroup(3, r.motion.shapes[b.mesh])
+		} else if m.joints != 0 {
+			c.SetBindGroup(3, r.motion.skin)
+		}
 		c.SetVertexBuffer(0, m.vbuf, 0)
 		c.SetVertexBuffer(1, r.motion.buf, uint64(b.first)*motionStride)
 		c.SetIndexBuffer(m.ibuf, gfx.IndexUint32, 0)

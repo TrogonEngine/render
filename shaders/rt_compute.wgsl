@@ -11,3 +11,4 @@
 // The environment's irradiance, to light what reflections hit.
 @group(1) @binding(6) var rt_irradiance: texture_cube_array<f32>;
 @group(1) @binding(7) var rt_sampler: sampler;
+@group(1) @binding(8) var<storage, read> rt_coverage: array<u32>;

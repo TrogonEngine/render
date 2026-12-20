@@ -13,7 +13,14 @@ import (
 // cluster culling. The same list serves every light and camera.
 func (r *Renderer) prepareDepthBatches(p *gfx.FramePacket) {
 	r.depthBatches = r.depthBatches[:0]
+	r.blended = r.blended[:0]
 	for _, b := range r.batches {
+		if mat, ok := r.material(b.material); ok && mat.blend {
+			if !b.shadowOnly {
+				r.blended = append(r.blended, b)
+			}
+			continue
+		}
 		if n := len(r.depthBatches); n > 0 && r.joinDepth(p, &r.depthBatches[n-1], b) {
 			continue
 		}

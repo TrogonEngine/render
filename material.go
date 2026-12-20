@@ -15,9 +15,11 @@ import (
 // material is a material's GPU side: its uniform and group-2 bind group,
 // and the pipeline keys it draws with.
 type material struct {
+	cutoff  float32
 	maps    materialBindings // borrowed by pre-lighting projections
 	uniform gfx.BufferID
 	group   gfx.BindGroupID
+	blend   bool
 	mask    bool // alpha-tested: the masked depth and shadow programs
 	wind    gfx.WindBend
 	margin  float32
@@ -86,7 +88,7 @@ func (r *Renderer) PrewarmMaterials() error {
 	seen := make(map[gfx.PipelineKey]bool)
 	var keys []gfx.PipelineKey
 	add := func(m *material) {
-		needed := append(m.keys(), m.depthKey(true), shadowKey(true), r.sceneKey(m.lit, true))
+		needed := append(m.keys(), m.depthKey(true), shadowKey(true), r.sceneKey(m.lit, !m.blend))
 		for _, key := range needed {
 			if mirrored := mirrorKey(key); !seen[mirrored] {
 				keys = append(keys, mirrored)
@@ -160,17 +162,27 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		}
 	}
 	p := d.Params
+	for _, strength := range p.Scatter {
+		if !(strength >= 0 && strength <= 1) {
+			return material{}, fmt.Errorf("render: invalid scatter for material %q", d.Label)
+		}
+	}
+	if d.Alpha > gfx.AlphaBlend || !(p.Clearcoat >= 0 && p.Clearcoat <= 1) ||
+		p.GlassIOR != 0 && (d.Alpha != gfx.AlphaBlend || !(p.GlassIOR >= 1 && p.GlassIOR <= 3)) {
+		return material{}, fmt.Errorf("render: invalid alpha mode, clearcoat or glass IOR for material %q", d.Label)
+	}
 	bend := d.Wind
 	margin := bend.Sway + bend.Bend + bend.Flutter
 	if !(bend.Sway >= 0 && bend.Bend >= 0 && bend.Flutter >= 0 && margin <= 10000) {
 		return material{}, fmt.Errorf("render: invalid wind displacement for material %q", d.Label)
 	}
 	u := gpuMaterial{
+		Scatter:   p.Scatter.Vec4(max(p.Scatter[0], p.Scatter[1], p.Scatter[2])),
 		WindBend:  mgl32.Vec4{bend.Sway, bend.Bend, bend.Flutter, margin},
 		BaseColor: p.BaseColor,
-		Emissive:  p.Emissive.Vec4(0),
+		Emissive:  p.Emissive.Vec4(p.Clearcoat),
 		Params:    mgl32.Vec4{p.Metallic, p.Roughness, orOne(p.NormalScale), orOne(p.Occlusion)},
-		Alpha:     mgl32.Vec4{p.AlphaCutoff, 0, 0, 0},
+		Alpha:     mgl32.Vec4{p.AlphaCutoff, 0, 0, p.GlassIOR},
 	}
 	// A BC5 normal has no Z channel, including after software decode.
 	if d.NormalXY {
@@ -183,11 +195,16 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	}
 	if d.Alpha == gfx.AlphaMask {
 		u.Alpha[2] = 1
+	} else if d.Alpha == gfx.AlphaBlend {
+		u.Alpha[2] = -1
 	}
 	var data [gpuMaterialSize]byte
 	u.Encode(data[:])
-	m := material{wind: bend, margin: margin, rigid: shader == LitShader || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness,
+	m := material{cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness,
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
+	if d.Alpha == gfx.AlphaBlend {
+		m.blend, m.noCast, m.lit.Blend = true, true, gfx.BlendAlpha
+	}
 	if d.DoubleSided {
 		m.lit.Cull, m.capture.Cull = gfx.CullNone, gfx.CullNone
 	}
@@ -364,6 +381,7 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 			}
 		}
 		r.textures[id] = t.Format
+		r.rememberAlpha(id, f, w, h, mips[first])
 		return id, len(mips) - first, nil
 	}
 }
@@ -397,6 +415,7 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 		return fmt.Errorf("%w: texture %x", gfx.ErrInvalidHandle, uint64(id))
 	}
 	delete(r.textures, id)
+	delete(r.rt.alpha, id)
 	r.Defer(id.Resource())
 	return nil
 }

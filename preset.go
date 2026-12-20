@@ -234,7 +234,7 @@ func (r *Renderer) anyMSAA() bool {
 
 func multisampled(k gfx.PipelineKey, write bool) gfx.PipelineKey {
 	k.SampleCount = 4
-	k.Depth.Write = write
+	k.Depth.Write = write && k.Blend == gfx.BlendOpaque
 	return k
 }
 func (r *Renderer) sceneKey(k gfx.PipelineKey, write bool) gfx.PipelineKey {

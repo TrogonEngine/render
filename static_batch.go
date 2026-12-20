@@ -145,7 +145,7 @@ func (r *Renderer) appendStatic(p *gfx.FramePacket, b *StaticBatch, q *staticQue
 	}
 	cam := r.instanceCamera(p, len(b.instances))
 	var filter *instanceCamera
-	if cam.enabled && (!cam.shadows || !b.casts) && (r.cfg.DisableRayTracing || !p.Environment.RayTracing && r.stats.Preset != "High") {
+	if cam.enabled && (!cam.shadows || !b.casts) && (r.cfg.DisableRayTracing || !p.Environment.RayTracing && !r.presetRays()) {
 		// Move the planes into batch space once. Avoid copying the entire
 		// packet and allocating translated views at every placement.
 		cam.translate(q.offset)

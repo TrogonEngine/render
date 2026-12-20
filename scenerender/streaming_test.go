@@ -1,0 +1,198 @@
+package scenerender
+
+import (
+	"encoding/binary"
+	"image"
+	"log/slog"
+	"math"
+	"testing"
+	"uuid"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/assets"
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/core/contracts/world"
+	"github.com/trogonengine/render"
+	"github.com/trogonengine/render/null"
+	"github.com/trogonengine/render/virtualtexture"
+)
+
+type streamingAssets struct {
+	roomAssets
+	pending bool
+}
+
+func (r *streamingAssets) Status(h assets.Handle) assets.Status {
+	if h == 3 && r.pending {
+		return assets.Status{State: assets.StatePending}
+	}
+	return r.meshes.Status(h)
+}
+
+func (r *streamingAssets) Texture(h assets.Handle) (*assets.Texture, bool) {
+	if r.pending {
+		return nil, false
+	}
+	return &r.tex, true
+}
+
+func gridAsset(n int) *assets.Mesh {
+	m := &assets.Mesh{Name: "terrain", Layout: assets.StandardLayout, VertexCount: uint32((n + 1) * (n + 1)), IndexFormat: assets.Index32}
+	for y := 0; y <= n; y++ {
+		for x := 0; x <= n; x++ {
+			u, v := float32(x)/float32(n), float32(y)/float32(n)
+			for _, f := range [...]float32{2*u - 1, 2*v - 1, 0, 0, 0, 1, u, v, 1, 0, 0, 1} {
+				m.Vertices = binary.LittleEndian.AppendUint32(m.Vertices, math.Float32bits(f))
+			}
+		}
+	}
+	for y := range n {
+		for x := range n {
+			a := uint32(y*(n+1) + x)
+			b := a + uint32(n+1)
+			for _, i := range [...]uint32{a, a + 1, b + 1, a, b + 1, b} {
+				m.Indices = binary.LittleEndian.AppendUint32(m.Indices, i)
+			}
+		}
+	}
+	return m
+}
+
+func TestVisibleUV(t *testing.T) {
+	for _, size := range []int{1, 64} {
+		m := gridAsset(size)
+		blocks := uvBlocks(m, 0)
+		for _, c := range []struct {
+			model mgl32.Mat4
+			want  image.Rectangle
+		}{
+			{mgl32.Ident4(), image.Rect(0, 0, 2048, 2048)},
+			{mgl32.Translate3D(3, 0, 0), image.Rectangle{}},
+			{mgl32.Translate3D(0, 0, -1), image.Rectangle{}},
+			{mgl32.Scale3D(4, 4, 1), image.Rect(768, 768, 1281, 1281)},
+			{mgl32.Translate3D(-1, 0, 0), image.Rect(1024, 0, 2048, 2048)},
+		} {
+			if got := visibleUV(m, blocks, c.model, 2048); got != c.want {
+				t.Errorf("grid %d, got %v, want %v", size, got, c.want)
+			}
+		}
+	}
+}
+
+func TestSceneStreamingSwitchAndResidency(t *testing.T) {
+	dev := null.New(null.Config{Lag: 2})
+	defer dev.Close()
+	r, err := render.New(dev, render.Config{VirtualTextures: true, ShadowSize: 64, ProbeSize: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	m := gridAsset(80)
+	reg := &streamingAssets{roomAssets: roomAssets{t: t, held: map[assets.Handle]bool{}, meshes: meshes{mesh: m, rev: 1}, mat: assets.DefaultMaterial(), tex: assets.Texture{Name: "ground", Format: assets.TexRGBA8SRGB, Width: 2048, Height: 2048, Mips: [][]byte{make([]byte, 2048*2048*4)}}}, pending: true}
+	texture := assets.GUID{15: 3}
+	reg.mat.Textures[assets.SlotBaseColor].Texture = texture
+	_, _, store := morphScene(t, m)
+	mesh, material := uuid.UUID{15: 1}, uuid.UUID{15: 2}
+	obj := gfx.DefaultMeshInstance()
+	obj.Mesh, obj.Material = mesh, material
+	e := store.at(mgl32.Vec3{}, gfx.MeshInstanceComponentID, &obj)
+	transform := e[world.GlobalTransformComponentID].(*world.GlobalTransform)
+	transform.Scale = mgl32.Vec3{4, 4, 1}
+	p := New(Config{})
+	p.reg, p.log, p.r, p.publishing = reg, slog.New(slog.DiscardHandler), r, 1
+	defer p.Shutdown(nil)
+	packet := &gfx.FramePacket{}
+	draw := func() {
+		packet.Reset()
+		packet.Views = append(packet.Views, gfx.View{Width: 512, Height: 512, Proj: mgl32.Ident4(), View: mgl32.Ident4()})
+		p.draw(nil, r, store, packet)
+		p.sweep(1)
+		if len(packet.Instances) == 0 || packet.Instances[0].Material == 0 || packet.Instances[0].Mesh == 0 {
+			t.Fatal("missing fallback or streamed draw")
+		}
+	}
+	draw()
+	if p.pending == 0 || !p.textures[texture].pagesOnly || p.textures[texture].id != 0 {
+		t.Fatal("load did not defer texture upload")
+	}
+	reg.pending = false
+	draw()
+	mat := p.materials[material]
+	if mat.pages == nil || p.pending == 0 {
+		t.Fatal("ready texture did not start paging")
+	}
+	for range 12 {
+		draw()
+	}
+	st, err := mat.pages.cache.Update(image.Rect(768, 768, 1281, 1281), 0, 0)
+	if err != nil || st.Mip != 0 || st.Resident != 26 || st.Pending != 0 || p.pending != 0 {
+		t.Fatal("visible UVs did not settle", st, p.pending, err)
+	}
+	if err := r.SetGraphicsFeatures(false, true, false); err != nil {
+		t.Fatal(err)
+	}
+	draw()
+	if p.meshes[mesh].stream == nil || mat.pages != nil || p.textures[texture].id == 0 || mat.tex.BaseColor != p.textures[texture].id {
+		t.Fatal("failed switching on mesh streaming or restoring ordinary material")
+	}
+	if p.pending == 0 {
+		t.Error("expected deferred fine pages")
+	}
+	for range 12 {
+		draw()
+	}
+	if p.pending != 0 || len(packet.Instances) < 2 {
+		t.Fatal("mesh pages did not settle", p.pending, len(packet.Instances))
+	}
+	if err := r.SetGraphicsFeatures(false, false, true); err != nil {
+		t.Fatal(err)
+	}
+	draw()
+	if p.meshes[mesh].stream != nil || len(packet.Instances) != 1 || mat.pages == nil || p.textures[texture].id != 0 {
+		t.Fatal("old residency survived live policy change")
+	}
+	p.sweep(2)
+	p.sweep(2)
+	if len(reg.held) != 0 || len(p.materials)+len(p.textures)+len(p.meshes) != 0 {
+		t.Fatal("eviction retained scene assets", reg.held)
+	}
+}
+
+func TestVirtualShaderConflictUsesOrdinaryUpload(t *testing.T) {
+	dev := null.New(null.Config{})
+	defer dev.Close()
+	r, err := render.New(dev, render.Config{VirtualTextures: true, ShadowSize: 64, ProbeSize: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	// The shared shader name is already reserved by another plugin.
+	if err := virtualtexture.Register(r); err != nil {
+		t.Fatal(err)
+	}
+	reg := &roomAssets{t: t, held: map[assets.Handle]bool{}, meshes: meshes{rev: 1}, mat: assets.DefaultMaterial(), tex: assets.Texture{Name: "art", Format: assets.TexRGBA8SRGB, Width: 1024, Height: 1024, Mips: [][]byte{make([]byte, 1024*1024*4)}}}
+	texture := assets.GUID{15: 3}
+	reg.mat.Textures[assets.SlotBaseColor].Texture = texture
+	p := New(Config{})
+	p.reg, p.log, p.r = reg, slog.New(slog.DiscardHandler), r
+	defer p.Shutdown(nil)
+	p.refresh()
+	guid := uuid.UUID{15: 2}
+	id := p.materialFor(guid)
+	mat := p.materials[guid]
+	if id == 0 || mat.tex.BaseColor == 0 || mat.pages != nil || mat.fallback != 1 {
+		t.Fatal("ordinary fallback failed")
+	}
+	if p.refresh() || mat.id != id {
+		t.Fatal("stable fallback was rebuilt")
+	}
+}
+
+func TestRepeatedUV(t *testing.T) {
+	m := gridAsset(1)
+	b := uvBlocks(m, 0)
+	b[0].uv = uvBounds{mgl32.Vec2{-1.25, 1.5}, mgl32.Vec2{-.75, 1.75}}
+	if got := visibleUV(m, b, mgl32.Ident4(), 128); got != image.Rect(0, 64, 128, 97) {
+		t.Fatal(got)
+	}
+}

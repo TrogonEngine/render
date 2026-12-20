@@ -17,6 +17,7 @@ const (
 	sunDepthBias    = 0.0015
 	spotDepthBias   = 0.00002
 	normalOffset    = 1.5
+	cascadeOverlap  = 0.10 // blend over the last tenth of each inner split in game views
 	cascadeLambda   = 0.75 // practical split: log vs uniform
 	shadowBackoff   = 60   // metres of casters behind a cascade, towards the sun
 	defaultShadowTo = 40   // ShadowDistance 0
@@ -85,7 +86,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	t.frustum = cameraFrustum(vp, false)
 	r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
 	f.OutputSize = mgl32.Vec4{float32(t.nativeW), float32(t.nativeH), 1 / float32(t.nativeW), 1 / float32(t.nativeH)}
-	t.history.fill(f, v, r.stats.Frames+1)
+	blurHistory := t.history.fill(f, v, r.stats.Frames+1)
 	t.cascades, t.slots = 0, 0
 	// The AO pass draws ambient occlusion and the sun's contact shadows.
 	contact := f.Soft[1] > 0
@@ -180,6 +181,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	// Packet rendering and probe captures keep the reference samples.
 	if r.stats.Preset != "" {
 		f.ClusterZ[2] = 1
+		f.ClusterZ[3] = cascadeOverlap
 	}
 	f.Counts[0] = uint32(n)
 	r.fillProbes(p)
@@ -188,6 +190,11 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		if len(r.motion.batches) > 0 && f.TemporalWeight > 0 {
 			f.MotionActive = 1
 			f.MotionPrevious = t.taa.last.proj.Mul4(t.taa.last.view)
+			if blurHistory && f.Shutter[0] == 0 {
+				// A stationary camera may still see moving objects.
+				f.PreviousClip = mgl32.Ident4()
+				openShutter(f, v.Lens)
+			}
 		}
 	}
 
@@ -392,7 +399,7 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 	invView := v.View.Inv()
 	dir := p.Sun.Direction.Normalize()
 	size := float32(r.cfg.ShadowSize)
-	prev := near
+	prev, start := near, near
 	for c := range n {
 		x := float32(c+1) / float32(n)
 		uni := near + (far-near)*x
@@ -402,7 +409,7 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 		var corners [8]mgl32.Vec3
 		var center mgl32.Vec3
 		for k := range 8 {
-			d := prev
+			d := start
 			if k >= 4 {
 				d = split
 			}
@@ -424,6 +431,16 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 		f.CascadeSplits[c] = split
 		f.CascadeTexel[c] = 2 * radius / size
 		f.CascadeDepth[c] = 2*radius + shadowBackoff
+		// Include the preceding map's transition in the next map's
+		// caster frustum. The first transition starts relative to zero,
+		// just as in sun_cascade_visibility.
+		start = split
+		if r.stats.Preset != "" {
+			if c == 0 {
+				prev = 0
+			}
+			start -= (split - prev) * cascadeOverlap
+		}
 		prev = split
 	}
 	t.cascades = n

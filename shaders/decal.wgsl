@@ -172,7 +172,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     }
     let cl = clusters[cluster_of(in.clip.xy, view_dist)];
     for (var i = 0u; i < cl.y; i = i + 1u) {
-        color = color + point_light(light_index[cl.x + i], world, n, v, diffuse, f0, rough, spin);
+        color = color + point_light(light_index[cl.x + i], world, n, v, diffuse, f0, rough, spin, vec4<f32>(0.0));
     }
     return vec4<f32>(color, opacity);
 #endif

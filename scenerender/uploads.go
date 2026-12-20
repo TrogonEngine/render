@@ -37,6 +37,8 @@ func (r *uploadRetry) fail() bool {
 // logged keeps a broken asset to one log line.
 
 type meshEntry struct {
+	blocks [][]uvBlock
+	stream *streamedMesh
 	use    uploadUse
 	retry  uploadRetry
 	h      assets.Handle
@@ -56,8 +58,9 @@ type mipUploader interface {
 }
 
 type textureEntry struct {
-	nextLevels     int // zero if no more levels can be restored
-	promotionRetry uploadRetry
+	paged, pagesOnly bool
+	nextLevels       int // zero if no more levels can be restored
+	promotionRetry   uploadRetry
 
 	used   bool
 	retry  uploadRetry
@@ -68,14 +71,16 @@ type textureEntry struct {
 }
 
 type materialEntry struct {
-	use    uploadUse
-	wanted [assets.NumTextureSlots]assets.GUID
-	retry  uploadRetry
-	h      assets.Handle
-	rev    uint32
-	tex    gfx.MaterialTextures // the textures id was built with
-	id     gfx.MaterialID
-	logged bool
+	fallback uint32 // texture revision that failed to page
+	pages    *streamedColor
+	use      uploadUse
+	wanted   [assets.NumTextureSlots]assets.GUID
+	retry    uploadRetry
+	h        assets.Handle
+	rev      uint32
+	tex      gfx.MaterialTextures // the textures id was built with
+	id       gfx.MaterialID
+	logged   bool
 }
 
 // renderer switches to a new renderer: the old one was closed with every
@@ -83,9 +88,11 @@ type materialEntry struct {
 // on r from the loaded assets.
 func (p *Plugin) renderer(r gfx.Renderer) {
 	p.r = r
+	p.geometry, p.virtual = false, false
 	p.mips = mipSchedule{}
 	p.retired = p.retired[:0]
 	for _, e := range p.meshes {
+		e.stream, e.blocks = nil, nil
 		e.retry = uploadRetry{}
 		e.id, e.rev = 0, 0
 	}
@@ -95,6 +102,7 @@ func (p *Plugin) renderer(r gfx.Renderer) {
 		e.id, e.rev = 0, 0
 	}
 	for _, e := range p.materials {
+		e.pages, e.fallback = nil, 0
 		e.retry = uploadRetry{}
 		e.id, e.rev, e.tex = 0, 0, gfx.MaterialTextures{}
 	}
@@ -109,9 +117,11 @@ func (p *Plugin) renderer(r gfx.Renderer) {
 // draws the kept packet with the new pipelines).
 func (p *Plugin) refresh() bool {
 	p.updateShaders()
-	changed := false
+	changed := p.refreshPolicy()
 	for g, e := range p.textures {
-		changed = p.updateTexture(g, e) || changed
+		if !e.pagesOnly {
+			changed = p.updateTexture(g, e) || changed
+		}
 	}
 	for g, e := range p.meshes {
 		changed = p.updateMesh(g, e) || changed
@@ -180,20 +190,28 @@ func (p *Plugin) materialFor(g uuid.UUID) gfx.MaterialID {
 // texture, or 0 until it is uploaded. It requests the texture on first
 // sight.
 func (p *Plugin) uploadedTexture(g assets.GUID) gfx.TextureID {
+	e := p.requestTexture(g)
+	if e.pagesOnly {
+		e.pagesOnly = false
+		p.updateTexture(g, e)
+	}
+	return e.id
+}
+
+func (p *Plugin) requestTexture(g assets.GUID) *textureEntry {
 	e := p.textures[g]
 	if e == nil {
-		e = &textureEntry{}
+		e = &textureEntry{pagesOnly: true}
 		p.textures[g] = e
 		h, err := p.reg.Request(p.scope, g, assets.KindTexture)
 		if err != nil {
 			e.logged = true
 			p.log.Error("scenerender: requesting texture", "guid", uuid.UUID(g), "err", err)
-			return 0
+			return e
 		}
 		e.h = h
-		p.updateTexture(g, e)
 	}
-	return e.id
+	return e
 }
 
 // loadingMesh and loadingMaterial report whether an asset is still
@@ -255,16 +273,19 @@ func (p *Plugin) updateMesh(g uuid.UUID, e *meshEntry) bool {
 		}
 		return false
 	}
-	id, err := p.r.CreateMesh(&data)
+	stream := p.pageMesh(&data)
+	var id gfx.MeshID
+	if stream == nil {
+		id, err = p.r.CreateMesh(&data)
+	}
 	if err != nil {
 		if e.retry.fail() {
 			p.log.Error("scenerender: uploading mesh", "guid", g, "err", err)
 		}
 		return false
 	}
-	if e.id != 0 {
-		_ = p.r.DestroyMesh(e.id)
-	}
+	p.freeMesh(e)
+	e.stream, e.blocks = stream, nil
 	e.id, e.logged, e.rev, e.retry = id, false, rev, uploadRetry{}
 	e.morphs.load(m)
 	e.mats = e.mats[:0]
@@ -327,26 +348,57 @@ func (p *Plugin) updateMaterial(g uuid.UUID, e *materialEntry) bool {
 	}
 	// p.desc, not a local: a local whose address reaches CreateMaterial
 	// would be allocated on every call, and this runs every frame.
-	p.desc = m.MaterialDesc(p.textureID)
+	data, colorRev := p.virtualBase(m)
+	base := m.Textures[assets.SlotBaseColor].Texture
+	if changed || e.wanted[assets.SlotBaseColor] != base {
+		e.fallback = 0
+	}
+	if colorRev != 0 && colorRev == e.fallback {
+		colorRev = 0
+	}
+	// Keep the source CPU-only until its dimensions and format are known.
+	pendingBase := p.virtual && !base.IsZero() && p.textures[base] != nil && p.textures[base].pagesOnly && p.loading(p.textures[base].h)
+	if colorRev != 0 || pendingBase {
+		plain := *m
+		plain.Textures[assets.SlotBaseColor].Texture = assets.GUID{}
+		p.desc = plain.MaterialDesc(p.textureID)
+	} else {
+		p.desc = m.MaterialDesc(p.textureID)
+	}
+	sameColor := colorRev == 0 && e.pages == nil || e.pages != nil && e.pages.guid == base && e.pages.rev == colorRev
 	for i, ref := range m.Textures {
 		e.wanted[i] = ref.Texture
 	}
-	if !changed && p.desc.Textures == e.tex {
+	if !changed && sameColor && p.desc.Textures == e.tex {
 		return false
 	}
 	if e.retry.wait(rev) {
 		return false
 	}
-	id, err := p.r.CreateMaterial(&p.desc)
+	var id gfx.MaterialID
+	var err error
+	var pages *streamedColor
+	if colorRev != 0 {
+		pages, err = p.bindColor(base, &data, colorRev)
+		if err == nil {
+			id = pages.binding.Material()
+		} else {
+			p.log.Warn("scenerender: falling back to a regular base color texture", "guid", g, "err", err)
+			e.fallback = colorRev
+			p.desc = m.MaterialDesc(p.textureID)
+		}
+	}
+	if pages == nil {
+		id, err = p.r.CreateMaterial(&p.desc)
+	}
 	if err != nil {
 		if e.retry.fail() {
 			p.log.Error("scenerender: creating material", "guid", g, "err", err)
 		}
 		return false
 	}
-	if e.id != 0 {
-		_ = p.r.DestroyMaterial(e.id)
-	}
+	p.freeMaterial(e)
+	e.pages = pages
 	e.id, e.tex, e.logged = id, p.desc.Textures, false
 	e.rev, e.retry = rev, uploadRetry{}
 	return true

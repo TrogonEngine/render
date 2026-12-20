@@ -122,6 +122,8 @@ type Config struct {
 // Plugin draws a world through the renderer. It requires the world store,
 // the renderer and the asset registry.
 type Plugin struct {
+	geometry, virtual, streaming bool
+	streams                      []*streamedMesh
 	core.BasePlugin
 	cfg Config
 	log *slog.Logger
@@ -367,14 +369,10 @@ func (p *Plugin) bounds(win platform.Window, ok bool) image.Rectangle {
 func (p *Plugin) Shutdown(*core.App) error {
 	p.reportVRAM(nil)
 	for _, e := range p.materials {
-		if e.id != 0 {
-			_ = p.r.DestroyMaterial(e.id)
-		}
+		p.freeMaterial(e)
 	}
 	for _, e := range p.meshes {
-		if e.id != 0 {
-			_ = p.r.DestroyMesh(e.id)
-		}
+		p.freeMesh(e)
 	}
 	for _, e := range p.textures {
 		if e.id != 0 {
@@ -428,7 +426,7 @@ func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	p.draw(ctx, r, s, pk.Back())
 	pk.Back().Elapsed = float32(ctx.Time().Delta.Seconds())
 	p.extracted++
-	if p.pending != p.last.pending && p.cfg.OnPendingChanged != nil {
+	if (p.pending != p.last.pending || p.streaming) && p.cfg.OnPendingChanged != nil {
 		p.cfg.OnPendingChanged()
 	}
 	p.last = lastFrame{w: w, epoch: w.Epoch(), changes: s.Changes(), pending: p.pending,
@@ -476,6 +474,7 @@ func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *g
 		p.app.MustResource[*gfx.Packets]().Invalidate()
 	}
 	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
+	p.streaming = false
 	p.inst = world.Read[gfx.MeshInstance](ctx, s)
 	p.morphs = world.Read[gfx.MorphWeights](ctx, s)
 	p.lights = world.Read[gfx.SceneLight](ctx, s)
@@ -495,8 +494,10 @@ func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *g
 	s.Each(p.withSun, p.visitSun)
 	s.Each(p.withFog, p.visitFog)
 	s.Each(p.withMesh, p.visitMesh)
+	p.flushMeshes()
 	s.Each(p.withLight, p.visitLight)
 	s.Each(p.withDecal, p.visitDecal)
+	p.flushColors()
 	p.packet, p.store = nil, nil
 	p.morphs = world.View[gfx.MorphWeights, *gfx.MorphWeights]{}
 	p.inst, p.lights, p.cameras = world.View[gfx.MeshInstance, *gfx.MeshInstance]{}, world.View[gfx.SceneLight, *gfx.SceneLight]{}, world.View[gfx.Camera, *gfx.Camera]{}
@@ -648,7 +649,7 @@ func (p *Plugin) drawDecal(e world.Entity) bool {
 func (p *Plugin) drawMesh(e world.Entity) bool {
 	mi := p.inst.Get(e)
 	me := p.meshFor(mi.Mesh)
-	if me == nil || me.id == 0 {
+	if me == nil || me.id == 0 && me.stream == nil {
 		if p.loadingMesh(mi.Mesh) {
 			p.pending++
 		}
@@ -665,19 +666,42 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 	// Every submesh, with the instance's material or else the mesh's own.
 	waiting := false
 	morphs := p.weights(e, &me.morphs)
+	entity := p.store.ID(e)
 	for i, own := range me.mats {
 		g := cmp.Or(mi.Material, own)
 		mat := p.materialFor(g)
 		waiting = waiting || (mat == 0 && p.loadingMaterial(g))
-		p.packet.Instances = append(p.packet.Instances, gfx.Instance{
-			Entity:    p.store.ID(e),
+		in := gfx.Instance{
+			Entity:    entity,
 			Mesh:      me.id,
 			Material:  mat,
 			Submesh:   uint32(i),
 			Transform: m,
 			Color:     mi.Color,
 			Morphs:    morphs,
-		})
+		}
+		// A rest frame still supplies the previous pose for the next blend.
+		if len(me.morphs.defaults) != 0 {
+			in.TrackEntityMotion()
+		}
+		if entry := p.materials[g]; entry != nil {
+			if entry.pages != nil {
+				p.queueColor(me, in, entry.pages)
+			}
+			if p.virtual {
+				for _, guid := range entry.wanted {
+					if tex := p.textures[guid]; tex != nil && p.loading(tex.h) {
+						waiting = true
+						break
+					}
+				}
+			}
+		}
+		if me.stream != nil {
+			p.queueMesh(me.stream, in)
+		} else {
+			p.packet.Instances = append(p.packet.Instances, in)
+		}
 	}
 	if waiting {
 		p.pending++

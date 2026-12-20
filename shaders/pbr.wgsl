@@ -38,6 +38,18 @@ fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse:
     return (diffuse * (vec3<f32>(1.0) - f) + spec) * radiance * nl;
 }
 
+// Normalized wrap approximates diffuse scattering around a terminator.
+// At zero strength the original specular and diffuse terms are unchanged.
+fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, scatter: vec4<f32>) -> vec3<f32> {
+    let surface = shade(n, v, l, radiance, diffuse, f0, rough);
+    if (scatter.w <= 0.0) { return surface; }
+    let nl = dot(n, l);
+    let wrapped = max(0.0, nl + 0.5) / 2.25;
+    let delta = wrapped - max(nl, 0.0);
+    let fresnel = f_schlick(f0, sqrt(clamp(0.5 + 0.5 * dot(v,l), 0.0, 1.0)));
+    return surface + diffuse * (vec3<f32>(1.0) - fresnel) * radiance * scatter.rgb * delta;
+}
+
 // Soft shadows: percentage-closer soft shadows (Fernando, NVIDIA 2005).
 // A blocker search finds the average depth of the casters around the
 // receiver; the penumbra grows with the receiver's distance past them,
@@ -134,20 +146,7 @@ fn soft_radius(penumbra: f32) -> f32 {
 // Reverse-Z shadow maps: the caster nearest the light has the greatest
 // depth, so a receiver is lit when its depth, pushed towards the light by
 // the bias, is at least the stored one.
-fn sun_cascade_visibility(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -> f32 {
-    if (frame.sun_dir.w < 0.5) {
-        return 1.0;
-    }
-    var c = 0u;
-    loop {
-        if (c >= frame.counts.y) {
-            return 1.0;
-        }
-        if (view_dist <= frame.cascade_splits[c]) {
-            break;
-        }
-        c = c + 1u;
-    }
+fn cascade_sample(world: vec3<f32>, n: vec3<f32>, c: u32, spin: vec2<f32>) -> f32 {
     let p = frame.cascades[c] * vec4<f32>(world + n * (frame.shadow.z * frame.cascade_texel[c]), 1.0);
     let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
     let depth = p.z + frame.shadow.y;
@@ -166,15 +165,35 @@ fn sun_cascade_visibility(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: 
         let metres = (b.x - depth) * frame.cascade_depth[c];
         radius = soft_radius(frame.soft.x * metres / texel);
     }
-    let shade = shadow_filter(uv, c, depth, radius, spin);
-    if (c + 1u < frame.counts.y) {
-        return shade;
+    return shadow_filter(uv, c, depth, radius, spin);
+}
+
+fn sun_cascade_visibility(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -> f32 {
+    if (frame.sun_dir.w < 0.5) {
+        return 1.0;
     }
-    // Match the canopy fade over the last 13% of the outer cascade.
-    // Cloud cover is evaluated separately, including beyond the last map.
+    var c = 0u;
+    loop {
+        if (c >= frame.counts.y) {
+            return 1.0;
+        }
+        if (view_dist <= frame.cascade_splits[c]) {
+            break;
+        }
+        c = c + 1u;
+    }
+    let shade = cascade_sample(world, n, c, spin);
     var near = 0.0;
     if (c > 0u) { near = frame.cascade_splits[c - 1u]; }
     let far = frame.cascade_splits[c];
+    if (c + 1u < frame.counts.y) {
+        // Pay for a second PCSS evaluation only inside a shared band.
+        let start = far - (far - near) * frame.cluster_z.w;
+        if (view_dist <= start) { return shade; }
+        let outer = cascade_sample(world, n, c + 1u, spin);
+        return mix(shade, outer, smoothstep(start, far, view_dist));
+    }
+    // Match the canopy fade over the last 13% of the outer cascade.
     return mix(shade, 1.0, smoothstep(mix(near, far, 0.87), far, view_dist));
 }
 
@@ -228,12 +247,12 @@ fn cube_face(d: vec3<f32>) -> u32 {
 // point_light adds the light at index k. It reads each field where it is
 // used: a light behind the surface or out of reach costs one read, and
 // fewer values are held while the shadow is filtered.
-fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>) -> vec3<f32> {
+fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>) -> vec3<f32> {
     let at = lights[k].position_range;
     let d = at.xyz - world;
     let dist2 = max(dot(d, d), 1e-4);
     let f = dist2 / (at.w * at.w);
-    if (dot(n, d) <= 0.0 || f >= 1.0) {
+    if (f >= 1.0 || (scatter.w == 0.0 && dot(n, d) <= 0.0)) {
         return vec3<f32>(0.0);
     }
     let dir = d * inverseSqrt(dist2);
@@ -254,7 +273,7 @@ fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     if (atten <= 0.0) {
         return vec3<f32>(0.0);
     }
-    return shade(n, v, dir, lights[k].color_shadow.rgb * atten, diffuse, f0, rough);
+    return shade_scatter(n, v, dir, lights[k].color_shadow.rgb * atten, diffuse, f0, rough, scatter);
 }
 
 // The light cluster of a pixel at a view distance.

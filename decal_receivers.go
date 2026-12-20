@@ -105,7 +105,7 @@ func (r *Renderer) drawReceivers(ctx *gfx.PassContext) error {
 	// colour batches into runs and preserve packed instance indices.
 	for _, b := range r.batches {
 		m, msh, ok := r.batchObjects(b)
-		if !ok || !r.batchInView(b, t) {
+		if !ok || m.blend || !r.batchInView(b, t) {
 			continue
 		}
 		start, end := b.first, b.first+b.count

@@ -58,3 +58,13 @@ fn cutout_coverage(alpha: f32, cutoff: f32) -> u32 {
     return select(1u, 0u, alpha < cutoff);
 }
 #endif
+
+#ifdef TROGON_SAMPLE_COVERAGE
+fn material_color(rgb: vec3<f32>, opacity: f32, mask: u32) -> CoveredColor {
+    return CoveredColor(vec4<f32>(rgb, opacity), mask);
+}
+#else
+fn material_color(rgb: vec3<f32>, opacity: f32, mask: u32) -> vec4<f32> {
+    return vec4<f32>(rgb, opacity);
+}
+#endif

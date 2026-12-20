@@ -32,12 +32,105 @@ It opens a window with sprites over a 3D scene. Drag a tile with the left button
 | [`scene2d`](scene2d) | Sprites, alone or over a 3D view |
 | [`worldui`](worldui) | Screens on panels in the 3D scene |
 | [`testscene`](testscene) | Shared reference geometry |
+| [`dynamicgi`](dynamicgi) | Moving lights, diffuse probes and a lighting report |
+| [`geometrypages`](geometrypages) | Hierarchical mesh streaming |
+| [`virtualtexture`](virtualtexture) | Tiled textures with an atlas and mip fallback |
+
+## Materials and lighting
+
+Open the [material graph](docs/materialgraph/index.html) in a desktop
+browser. It exports constant PBR graphs as material source files and
+procedural unlit graphs as WGSL. See the [graph guide](docs/materialgraph)
+for registration and preview limits.
+
+After changing to this material layout, **rebake existing material assets
+and packs**, including imported glTF materials. Clear old bake caches first.
+The source file schema stays at 1. For example, save this as `window.material`.
+
+```json
+{
+  "schema_version": 1,
+  "base_color": [0.72, 0.87, 0.94, 0.42],
+  "roughness": 0.1,
+  "metallic": 0,
+  "alpha_mode": "blend",
+  "glass_ior": 1.5,
+  "clearcoat": 0.15
+}
+```
+
+Use `gfx.AlphaBlend` for straight alpha in custom packets. A blended mesh
+tests opaque depth and skips depth writes, raster shadow maps, motion
+vectors and probe capture. [Ray tracing](docs/animated-rays.md) uses
+opacity for shadows, occlusion and reflected layers. The renderer sorts visible meshes and
+billboards back to front per camera. Explicit billboard layers still take
+priority. Sorting uses bounding sphere centres, so intersecting surfaces
+may need separate parts. Custom shaders supply their own output alpha.
+
+`GlassIOR` from 1 to 3 refracts the sky or a box-projected room probe.
+Zero disables refraction. Opaque geometry behind the pane contributes via
+alpha compositing. Glass cannot bend the current screen image.
+`Clearcoat` controls smooth environment reflection. For skin, try
+`"scatter": [0.7, 0.25, 0.12]` to soften the light boundary more in red.
+Each strength runs from zero to one. This approximates diffuse scattering.
+
+To follow moving objects in a mirror, set
+`gfx.ProbePlacement.RefreshFrames` to the minimum refresh interval.
+Zero keeps explicit captures. Requested captures take priority, then the
+most overdue room refreshes. Each frame can capture one room plus the sky.
+
+See [animated motion](docs/animated-motion.md) and
+[animated ray tracing](docs/animated-rays.md) for tracking and budgets.
+To profile command preparation install
+`r.SetPassProfiler(func(s render.PassSample) { samples = append(samples, s) })`
+between frames. Reset the sample slice before each render. Pass nil to
+disable the callback. The numbers measure CPU encoding and recorded
+draw and dispatch counts. GPU execution and queue submission are excluded.
+
+For a single capture, call `samples, err := r.ProfileFrame(packet)` in
+place of `r.Render(packet)`. This waits for GPU timestamps on supported
+devices. Each sample's `GPU` duration sums the `GPUIntervals` render and
+compute passes recorded inside that sample. Zero intervals means timing
+was unavailable. A measured interval can round to zero on short passes.
+Devices without timestamps and frames with over 1,024 native passes
+return CPU samples only. A readback error can accompany valid CPU samples
+after submission. Do not resubmit that frame.
+
+The sum of these samples excludes work outside the listed passes,
+including acceleration structure builds, submission and readback.
+Use captures for diagnosis and keep the synchronous wait out of the
+normal render loop.
+
+## Scene lighting and streaming
+
+The [room demo](dynamicgi/README.md) traces diffuse paths from a probe grid
+through indexed meshes. Call `UpdateSceneGI` just before `Render` to spend
+a fixed number of probes per frame on the GPU. The CPU path uses the same
+geometry and lights. It is also useful for offline captures.
+
+In Studio, choose the graphics features in project settings. The game video
+menu exposes the same options. A host can call `SetGraphicsFeatures` between
+frames. Hardware traversal requires a Vulkan build with
+`-tags trogon_rayquery`. The Default preset enables rays when requested.
+High enables rays even when native queries are off. Low skips them.
+
+The scene plugin partitions single-part rigid meshes with at least 2,048
+triangles. Each draw can upload another 256 KiB per mesh, keeping a complete
+coarser surface until its children are ready. Captures without a camera
+request full detail. The plugin retains selected pages until it releases
+the asset so previously published packets remain valid.
+
+Virtual textures apply to square, power-of-two sRGB base colors of at least
+1,024 texels on opaque standard materials with no metallic-roughness map.
+The plugin streams up to four 128-pixel tiles per material per draw. Each
+visible region can fall back to a coarser mip to fit the atlas. Other
+materials keep their ordinary texture uploads.
 
 ## Shadow filtering
 
 With no preset, the renderer uses a Vogel disk for soft shadows and 12 samples per pixel for ambient occlusion. Use this path for reproducible packet captures and asset previews. Probe captures also use the reference shadow disk.
 
-Call `r.SetPreset("Default")` between frames to smooth shadow edges during play. Game presets use concentric rings for soft shadows and combine all 16 rotation phases of the screen-space filter with eight occlusion samples per pixel. Low disables ambient occlusion. High can replace the screen-space pass with ray tracing. An explicit `render.AAOff` keeps geometry single-sampled when comparing shadow filters.
+Call `r.SetPreset("Default")` between frames to smooth shadow edges during play. Game presets use concentric rings for soft shadows and combine all 16 rotation phases of the screen-space filter with eight occlusion samples per pixel. Adjacent sun maps overlap and blend over the last tenth of each inner cascade. Low disables ambient occlusion. High can replace the screen-space pass with ray tracing. An explicit `render.AAOff` keeps geometry single-sampled when comparing shadow filters.
 
 ## Sun shadow range
 
@@ -81,7 +174,7 @@ Each view starts with a centred spatially filtered frame. The renderer then
 cycles through eight subpixel positions. It accumulates display-linear
 colour after atmosphere, bloom, lens effects and grading. Two additional
 RGBA16F surfaces per view store colour and depth, adding 16 bytes per
-allocated output pixel over spatial AA. The optional rigid motion pass adds one RGBA16F target at scene resolution.
+allocated output pixel over spatial AA. The optional object motion pass adds one RGBA16F target at scene resolution.
 
 Keep each camera in a stable view slot. Set `View.Lens.Cut` on the first
 frame of each new shot. For a floating world, supply the absolute
@@ -93,11 +186,10 @@ Picking and shadow fitting use the stable camera.
 
 The resolve projects scene depth into the previous camera, rejects depths
 that disagree and limits old colour to the local 3×3 neighbourhood. It
-reconstructs uncovered pixels from the current frame. Set a stable, nonzero `gfx.Instance.MotionID` on each moving rigid
+reconstructs uncovered pixels from the current frame. Set a stable, nonzero `gfx.Instance.MotionID` on each moving opaque or masked
 part. Each ID must be unique for the frame. The depth-tested motion pass
-tracks those parts even if the instances are reordered. It skips untagged
-scenery, skins and morphs. For a teleport, change the ID. Wind, particles
-and skeletal deformation can still leave short trails. Use
+tracks those parts even if the instances are reordered. This includes skinning, morphs and their combination. For a teleport, change the ID. Wind, particles
+and translucent surfaces can still leave short trails. Use
 `SetAntiAliasing(render.AAQuality)` to compare with spatial AA at 4× MSAA.
 
 ### Foliage and capture settings

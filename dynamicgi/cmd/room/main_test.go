@@ -1,0 +1,67 @@
+package main
+
+import (
+	"image"
+	"image/color"
+	"os"
+	"testing"
+)
+
+func TestSweepLighting(t *testing.T) {
+	for i := -4; i <= 4; i++ {
+		lamp := lampAt(float32(i) * .475)
+		if lamp.Position.Sub(vec{0, 1.36, 0}).Len() <= 1+lamp.Radius {
+			t.Fatalf("lamp intersects sphere at %v", lamp.Position)
+		}
+	}
+	if testing.Short() {
+		return
+	}
+	var report lightingReport
+	pixels := make(map[string]color.NRGBA)
+	err := capture(96, true, "off", "proxy", 1, &report, func(name string, img *image.NRGBA) error {
+		pixels[name] = img.NRGBAAt(48, 36)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"direct", "indirect", "combined"} {
+		if len(report.Shots[mode]) != 10 {
+			t.Fatalf("missing captures for %s", mode)
+		}
+	}
+	for _, shot := range report.Shots["combined"] {
+		c, d, b := pixels[shot.Name], pixels["direct-"+shot.Name], pixels["indirect-"+shot.Name]
+		if shot.Name == "blocked" {
+			if c.R > 2 || c.G > 2 || c.B > 2 {
+				t.Fatalf("light leaked through partition: %v", c)
+			}
+			continue
+		}
+		if b.R < 10 || b.B < 10 || c.R+2 < d.R || c.B+2 < d.B {
+			t.Fatalf("%s: combined %v, direct %v, bounce %v", shot.Name, c, d, b)
+		}
+	}
+	left, right := pixels["indirect-left"], pixels["indirect-right"]
+	if left.R <= left.B || right.B <= right.R {
+		t.Fatalf("wall colors lost: %v %v", left, right)
+	}
+}
+
+func TestVulkanMeshLighting(t *testing.T) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	pixels := make(map[string]color.NRGBA)
+	if err := capture(96, false, "off", "auto", 3, nil, func(name string, img *image.NRGBA) error {
+		pixels[name] = img.NRGBAAt(48, 36)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	left, right, blocked := pixels["left"], pixels["right"], pixels["blocked"]
+	if left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
+		t.Fatalf("wrong mesh bounce, left %v right %v blocked %v", left, right, blocked)
+	}
+}

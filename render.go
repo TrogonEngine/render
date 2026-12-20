@@ -124,9 +124,18 @@ type Config struct {
 	// GPUShadowCulling compacts large caster batches on the GPU before each
 	// shadow layer. Unsupported devices and small draws use CPU culling.
 	GPUShadowCulling bool
+	// Preset selects the initial quality policy (Low, Default or High).
+	// Leave it empty to use the environment's per-frame lighting policy.
+	Preset string
 	// DisableRayTracing skips building mesh acceleration structures and
 	// ignores ray tracing requests, including those from quality presets.
 	DisableRayTracing bool
+	// HardwareRayQueries opts into native traversal when the device
+	// supports it. Scene updates are queued ahead of the tracing pass.
+	// Ray tracing must also be enabled on the packet or quality preset.
+	HardwareRayQueries bool
+	// GeometryStreaming and VirtualTextures opt scene assets into paged uploads.
+	GeometryStreaming, VirtualTextures bool
 	// AutoInstanceIndex builds a background spatial index for large,
 	// mostly off-camera packets with stable instance ordering.
 	AutoInstanceIndex bool
@@ -184,33 +193,37 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
-	gpuCasters      gpuCasterStream
-	motion          motionStream
-	oceanRegistered bool
-	shadowOnly      []bool
-	autoScale       bool
-	allSettings     bool // PrewarmSettings was called
-	opts            playerOptions
-	post            postSettings
-	aa              AntiAliasing
-	jointData       []byte
-	morphs          morphs
-	cull            cullState // cluster culling
-	quadOrder       []quadDepth
-	quadRuns        []quadRun                     // this frame's draws, view by view
-	particles       map[gfx.ParticleShader]string // particle shader to program
-	instLOD         []uint8                       // each instance's level this frame
-	mirror          []bool                        // each instance's transform mirrors (negative determinant) this frame
-	spheres         []mgl32.Vec4                  // each instance's world bounding sphere this frame
-	rt              rtScene                       // ray tracing
-	gi              giState                       // the irradiance volume
-	decals          decalState
-	dev             gfx.Device
-	limits          gfx.Limits
-	cfg             Config
-	log             *slog.Logger
-	cache           *pipelineCache
-	builtins        bool
+	virtualTexturesRegistered bool
+	profile                   func(PassSample)
+	captureProfile            *frameProfile
+	gpuCasters                gpuCasterStream
+	motion                    motionStream
+	oceanRegistered           bool
+	shadowOnly                []bool
+	autoScale                 bool
+	allSettings               bool // PrewarmSettings was called
+	opts                      playerOptions
+	post                      postSettings
+	aa                        AntiAliasing
+	jointData                 []byte
+	morphs                    morphs
+	cull                      cullState   // cluster culling
+	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
+	quadOrder                 []quadDepth
+	quadRuns                  []quadRun                     // this frame's draws, view by view
+	particles                 map[gfx.ParticleShader]string // particle shader to program
+	instLOD                   []uint8                       // each instance's level this frame
+	mirror                    []bool                        // each instance's transform mirrors (negative determinant) this frame
+	spheres                   []mgl32.Vec4                  // each instance's world bounding sphere this frame
+	rt                        rtScene                       // ray tracing
+	gi                        giState                       // the irradiance volume
+	decals                    decalState
+	dev                       gfx.Device
+	limits                    gfx.Limits
+	cfg                       Config
+	log                       *slog.Logger
+	cache                     *pipelineCache
+	builtins                  bool
 
 	passes   passList
 	deletion deletionQueue
@@ -245,6 +258,8 @@ type Renderer struct {
 	order                      []int32
 	draws                      drawGroups // groups r.order by draw state, rebuilt each frame
 	batches                    []batch
+	blended                    []batch
+	transparent                []transparentDraw
 	depthBatches               []batch
 	casters                    casterStream
 
@@ -329,6 +344,11 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	if err := r.init(); err != nil {
 		return nil, errors.Join(err, r.Close())
 	}
+	if cfg.Preset != "" {
+		if err := r.SetPreset(cfg.Preset); err != nil {
+			return nil, errors.Join(err, r.Close())
+		}
+	}
 	if r.builtins && !cfg.NoBackgroundPrewarm {
 		r.cache.Request(r.BuiltinKeys()...)
 	}
@@ -355,7 +375,7 @@ func (r *Renderer) init() error {
 		} else if b.name == decalShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
 		}
-		if b.mesh && b.name != errorShader && b.name != motionShader {
+		if b.mesh && b.name != errorShader {
 			if err := r.registerSkin(*p); err != nil {
 				return err
 			}
@@ -381,6 +401,7 @@ func (r *Renderer) init() error {
 			{passDecals, decalPass{r}},
 			{gfx.PassSky, skyPass{r}},
 			{passFog, fogPass{r}},
+			{gfx.PassTransparent, transparentPass{r}},
 			{gfx.PassTransparent, quadPass{r}},
 			{gfx.PassPost, lensPass{r}},
 			{gfx.PassPost, bloomPass{r}},
@@ -471,7 +492,7 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		}
 	}
 	if r.temporal() {
-		keys = append(keys, temporalKey(), motionKey())
+		keys = append(keys, temporalKey(), motionKey(), skinKey(motionKey()))
 	}
 	if r.cfg.TemporalAtmosphere {
 		keys = append(keys, airFilterKey())
@@ -584,8 +605,12 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload) error {
 	}
 	msh.levels = levels
 	msh.center, msh.radius = boundingSphere(m)
+	usage := gfx.BufferVertex | gfx.BufferCopyDst
+	if _, ok := r.dev.(rayVertexDevice); ok && (len(m.Skin) != 0 || len(deltas) != 0) {
+		usage |= gfx.BufferStorage
+	}
 	if msh.vbuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)),
-		Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemMesh}); err != nil {
+		Usage: usage, Tag: gfx.MemMesh}); err != nil {
 		return err
 	}
 	if msh.ibuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".indices", Size: uint64(len(ib)),
@@ -608,11 +633,11 @@ func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 		}
 	}
 	id := gfx.MeshID(r.meshes.Insert(msh))
-	if staticGeometry && r.builtins && msh.joints == 0 {
+	if staticGeometry && r.builtins {
 		if !r.cfg.DisableRayTracing {
-			r.rt.addMesh(id, m, r.log)
+			r.rt.addMesh(id, m, u.deltas, r.log)
 		}
-		if len(m.Meshlets) > 0 || slices.ContainsFunc(m.LODs, func(l gfx.MeshLOD) bool { return len(l.Meshlets) > 0 }) {
+		if msh.joints == 0 && (len(m.Meshlets) > 0 || slices.ContainsFunc(m.LODs, func(l gfx.MeshLOD) bool { return len(l.Meshlets) > 0 })) {
 			r.cull.addMesh(id, m)
 		}
 	}
@@ -652,7 +677,9 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	}
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
 	r.meshes.Remove(meshHandle(id))
+	r.rt.native.removeMesh(r, id)
 	r.rt.removeMesh(id)
+	r.motion.removeMesh(r, id)
 	r.cull.removeMesh(id)
 	r.Defer(vb.Resource())
 	r.Defer(ib.Resource())
@@ -857,7 +884,7 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 			return fmt.Errorf("render: compact shadow instances: %w", err)
 		}
 	}
-	idx, err := r.dev.Submit(&r.cmds)
+	idx, err := r.submitFrame()
 	if err != nil {
 		r.ctx.Packet = nil
 		return fmt.Errorf("render: submit frame %d: %w", p.Frame, err)
@@ -1108,6 +1135,10 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	r.instData = r.instData[:need]
 	// Compare the packed records while building batches, then upload
 	// bounded ranges that cover all changes, including billboard data.
+	// The CPU mirror stops representing the GPU as soon as packing starts.
+	// Publish its valid extent only after every upload succeeds.
+	oldValid := r.instValid
+	r.instValid = 0
 	var uploads instanceUploads
 	var packed [instanceStride]byte
 	batchEnd := 0
@@ -1119,7 +1150,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		// the full byte comparison to catch changes in every field.
 		offset := j * instanceStride
 		dst := (*[instanceStride]byte)(r.instData[offset:])
-		changed := offset >= r.instValid || binary.LittleEndian.Uint32(dst[56:]) != math.Float32bits(in.Transform[14])
+		changed := offset >= oldValid || binary.LittleEndian.Uint32(dst[56:]) != math.Float32bits(in.Transform[14])
 		record := &packed
 		if changed {
 			record = dst
@@ -1161,8 +1192,8 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		if in.Fade != 0 {
 			current.fading = true
 		}
-		if in.MotionID != 0 && !current.shadowOnly && shape == 0 && in.Palette == 0 && r.temporal() {
-			if err := r.motion.add(in, current.lod, dst[:]); err != nil {
+		if in.MotionID != 0 && !current.shadowOnly && r.temporal() {
+			if err := r.motion.add(r, p, in, current.lod, dst[:], palette, shape); err != nil {
 				return err
 			}
 		}
@@ -1175,7 +1206,6 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		return err
 	}
 	if err := uploads.write(r.dev, r.instBuf, r.instData); err != nil {
-		r.instValid = 0 // retry the entire upload after a failed write
 		return err
 	}
 	r.instValid = need
@@ -1459,16 +1489,21 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 			ctx.Width, ctx.Height = t.nativeW, t.nativeH
 			ctx.Color, ctx.ColorFormat, ctx.ColorLoad = t.out, t.outFormat, gfx.LoadClear
 		}
-		if e.own {
-			if err := e.pass.Encode(ctx); err != nil {
-				return fmt.Errorf("render: pass %q, view %d: %w", e.pass.Name(), i, err)
-			}
-			continue
+		var timer passTimer
+		if r.profile != nil || r.captureProfile != nil {
+			timer.start(r)
 		}
-		r.cmds.BeginPass(r.viewPass(ctx))
+		if !e.own {
+			r.cmds.BeginPass(r.viewPass(ctx))
+		}
 		err := e.pass.Encode(ctx)
-		r.cmds.EndPass()
-		ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
+		if !e.own {
+			r.cmds.EndPass()
+			ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
+		}
+		if r.profile != nil || r.captureProfile != nil {
+			timer.finish(r, e.pass.Name(), i)
+		}
 		if err != nil {
 			return fmt.Errorf("render: pass %q, view %d: %w", e.pass.Name(), i, err)
 		}

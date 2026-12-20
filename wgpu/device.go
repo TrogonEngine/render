@@ -99,7 +99,10 @@ type (
 		cp     *gw.ComputePipeline // a compute pipeline
 		layout *gw.PipelineLayout
 	}
-	bindGroupObj struct{ g *gw.BindGroup }
+	bindGroupObj struct {
+		g    *gw.BindGroup
+		rays raySceneRef
+	}
 )
 
 type inflightCB struct {
@@ -260,7 +263,9 @@ func open(cfg Config) (*Device, error) {
 		RequiredFeatures: features,
 		RequiredLimits:   toLimits(limits),
 	}
-	dev, err := ad.RequestDevice(&desc)
+	base := desc
+	requestRayQueries(&desc, cfg.Backend, ad)
+	dev, err := requestWithFallback(ad.RequestDevice, &desc, base)
 	if err != nil {
 		ad.Release()
 		inst.Release()
@@ -286,6 +291,20 @@ func open(cfg Config) (*Device, error) {
 func crossSPIRVEnabled(backend gfx.Backend) bool {
 	return os.Getenv("TROGON_CROSS_SPIRV") == "1" &&
 		(backend == gfx.BackendMetal || backend == gfx.BackendDX12 && os.Getenv("GOGPU_DX12_DXIL") != "1")
+}
+
+// A driver can advertise ray queries but still reject the extra limits.
+// Remember which descriptor actually worked, including for rebuilds.
+func requestWithFallback(request func(*gw.DeviceDescriptor) (*gw.Device, error), desc *gw.DeviceDescriptor, base gw.DeviceDescriptor) (*gw.Device, error) {
+	dev, err := request(desc)
+	if err == nil || desc.RequiredFeatures == base.RequiredFeatures {
+		return dev, err
+	}
+	dev, err = request(&base)
+	if err == nil {
+		*desc = base
+	}
+	return dev, err
 }
 
 // adapterCaps is the part of Caps the adapter alone describes.
@@ -497,10 +516,14 @@ func (d *Device) invalid(r gfx.Resource) error {
 
 // CreateBuffer implements [gfx.Device].
 func (d *Device) CreateBuffer(desc *gfx.BufferDesc) (gfx.BufferID, error) {
+	return d.createBuffer(desc, 0)
+}
+
+func (d *Device) createBuffer(desc *gfx.BufferDesc, extra gputypes.BufferUsage) (gfx.BufferID, error) {
 	if desc.Size > d.caps.Limits.MaxBufferSize {
 		return 0, over(desc.Label, "MaxBufferSize", desc.Size, d.caps.Limits.MaxBufferSize)
 	}
-	b, err := d.dev.CreateBuffer(&gw.BufferDescriptor{Label: desc.Label, Size: desc.Size, Usage: bufferUsage(desc.Usage)})
+	b, err := d.dev.CreateBuffer(&gw.BufferDescriptor{Label: desc.Label, Size: desc.Size, Usage: bufferUsage(desc.Usage) | extra})
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: buffer %q: %w", desc.Label, err)
 	}
@@ -895,7 +918,7 @@ func (d *Device) CreateBindGroup(desc *gfx.BindGroupDesc) (gfx.BindGroupID, erro
 		g.Release()
 		return 0, gfx.ErrClosed
 	}
-	return gfx.BindGroupID(d.bindGroups.Insert(bindGroupObj{g})), nil
+	return gfx.BindGroupID(d.bindGroups.Insert(bindGroupObj{g: g})), nil
 }
 
 // Bytes implements [gfx.Device].
@@ -968,6 +991,7 @@ func (d *Device) releaseLocked(r gfx.Resource) bool {
 		h := core.Handle[bindGroupObj](r.ID)
 		if o, ok := d.bindGroups.Get(h); ok {
 			o.g.Release()
+			o.rays.release()
 			return d.bindGroups.Remove(h)
 		}
 	case gfx.KindSampler:
