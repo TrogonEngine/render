@@ -117,9 +117,11 @@ func TestMotionAnimationLifetime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for range 4 {
-		draw()
-	}
+	// The combined skin/morph variant is built asynchronously on first
+	// use. Establish one complete frame before inspecting history.
+	settle(t, r, p)
+	draw()
+	draw()
 	if len(r.motion.last) != 1 || r.motion.shapes[id] == 0 {
 		t.Fatal("wrong animated motion set")
 	}
