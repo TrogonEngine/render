@@ -1,7 +1,7 @@
 // The built-in surface shader (god3.pbr): metallic-roughness PBR with one
-// sun (cascaded soft shadows and contact shadows), up to 256 clustered
-// point and spot lights (soft shadows from 12 slots: a spot takes one, a
-// point light six cube faces), image-based lighting from the sky or a box-projected room
+// sun (cascaded soft shadows and contact shadows), up to 1,024 clustered
+// point and spot lights with fixed or paged shadows,
+// image-based lighting from the sky or a box-projected room
 // probe, emission, and screen-space ambient occlusion. It writes linear
 // HDR.
 //

@@ -677,10 +677,11 @@ func (s *gpuCasterBlock) Encode(b []byte) {
 type gpuShadowPass struct {
 	ViewProj mgl32.Mat4
 	Reach    mgl32.Vec4
+	Tile     mgl32.Vec4
 }
 
 // gpuShadowPassSize is the size of ShadowPass in bytes.
-const gpuShadowPassSize = 80
+const gpuShadowPassSize = 96
 
 // Encode writes s into b at the WGSL offsets. b has at least gpuShadowPassSize bytes; padding is left as it is.
 func (s *gpuShadowPass) Encode(b []byte) {
@@ -693,9 +694,12 @@ func (s *gpuShadowPass) Encode(b []byte) {
 	for i := range 4 {
 		putF32(b[64+i*4:], (s.Reach[i]))
 	}
+	for i := range 4 {
+		putF32(b[80+i*4:], (s.Tile[i]))
+	}
 }
 
-// gpuEnvPass is WGSL struct EnvPass (types.wgsl:178).
+// gpuEnvPass is WGSL struct EnvPass (types.wgsl:179).
 type gpuEnvPass struct {
 	SkyZenith  mgl32.Vec4
 	SkyHorizon mgl32.Vec4
@@ -729,7 +733,7 @@ func (s *gpuEnvPass) Encode(b []byte) {
 	}
 }
 
-// gpuBlitPass is WGSL struct BlitPass (types.wgsl:187).
+// gpuBlitPass is WGSL struct BlitPass (types.wgsl:188).
 type gpuBlitPass struct {
 	Origin mgl32.Vec4
 }
@@ -745,7 +749,7 @@ func (s *gpuBlitPass) Encode(b []byte) {
 	}
 }
 
-// gpuSurfaceBox is WGSL struct SurfaceBox (types.wgsl:193).
+// gpuSurfaceBox is WGSL struct SurfaceBox (types.wgsl:194).
 type gpuSurfaceBox struct {
 	Inv0   mgl32.Vec4
 	Inv1   mgl32.Vec4
@@ -777,7 +781,7 @@ func (s *gpuSurfaceBox) Encode(b []byte) {
 	}
 }
 
-// gpuSurfaceDecals is WGSL struct SurfaceDecals (types.wgsl:201).
+// gpuSurfaceDecals is WGSL struct SurfaceDecals (types.wgsl:202).
 type gpuSurfaceDecals struct {
 	Boxes [8]gpuSurfaceBox
 	Count uint32
@@ -793,6 +797,48 @@ func (s *gpuSurfaceDecals) Encode(b []byte) {
 		s.Boxes[i1].Encode(b[0+i1*80:])
 	}
 	putU32(b[640:], s.Count)
+}
+
+// gpuShadowFace is WGSL struct ShadowFace (types.wgsl:210).
+type gpuShadowFace struct {
+	Matrix mgl32.Mat4
+	Params mgl32.Vec4
+	Pages  [4]uint32
+}
+
+// gpuShadowFaceSize is the size of ShadowFace in bytes.
+const gpuShadowFaceSize = 96
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuShadowFaceSize bytes; padding is left as it is.
+func (s *gpuShadowFace) Encode(b []byte) {
+	_ = b[gpuShadowFaceSize-1]
+	for c := range 4 {
+		for r := range 4 {
+			putF32(b[0+c*16+r*4:], s.Matrix[c*4+r])
+		}
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Params[i]))
+	}
+	for i := range 4 {
+		putU32(b[80+i*4:], (s.Pages[i]))
+	}
+}
+
+// gpuShadowTable is WGSL struct ShadowTable (types.wgsl:215).
+type gpuShadowTable struct {
+	Faces [96]gpuShadowFace
+}
+
+// gpuShadowTableSize is the size of ShadowTable in bytes.
+const gpuShadowTableSize = 9216
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuShadowTableSize bytes; padding is left as it is.
+func (s *gpuShadowTable) Encode(b []byte) {
+	_ = b[gpuShadowTableSize-1]
+	for i1 := range 96 {
+		s.Faces[i1].Encode(b[0+i1*96:])
+	}
 }
 
 // gpuStructLayouts is the WGSL layout of every generated struct.
@@ -943,9 +989,10 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "span", Offset: 0, Size: 16},
 			{Name: "draw", Offset: 16, Size: 16},
 		}},
-		{Name: "ShadowPass", Size: 80, Align: 16, Fields: []wgsl.FieldLayout{
+		{Name: "ShadowPass", Size: 96, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "view_proj", Offset: 0, Size: 64},
 			{Name: "reach", Offset: 64, Size: 16},
+			{Name: "tile", Offset: 80, Size: 16},
 		}},
 		{Name: "EnvPass", Size: 320, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "sky_zenith", Offset: 0, Size: 16},
@@ -967,6 +1014,14 @@ func gpuStructLayouts() []wgsl.StructLayout {
 		{Name: "SurfaceDecals", Size: 656, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "boxes", Offset: 0, Size: 640},
 			{Name: "count", Offset: 640, Size: 4},
+		}},
+		{Name: "ShadowFace", Size: 96, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "matrix", Offset: 0, Size: 64},
+			{Name: "params", Offset: 64, Size: 16},
+			{Name: "pages", Offset: 80, Size: 16},
+		}},
+		{Name: "ShadowTable", Size: 9216, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "faces", Offset: 0, Size: 9216},
 		}},
 	}
 }
@@ -1108,7 +1163,7 @@ const groupCasterCompute = 0
 // layoutCasterCompute is the layout of the bindings declared in caster_compute.wgsl.
 func layoutCasterCompute() gfx.BindGroupLayoutDesc {
 	return gfx.BindGroupLayoutDesc{Label: "caster_compute", Entries: []gfx.BindingLayout{
-		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 80},
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 96},
 		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
 		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
 		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
@@ -1130,7 +1185,7 @@ type casterComputeBindings struct {
 // entries returns the bind-group entries, in binding order.
 func (r *casterComputeBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
-		{Binding: 0, Buffer: r.CasterView, Size: 80},
+		{Binding: 0, Buffer: r.CasterView, Size: 96},
 		{Binding: 1, Buffer: r.CasterBlocks, Size: 0},
 		{Binding: 2, Buffer: r.CasterBounds, Size: 0},
 		{Binding: 3, Buffer: r.CasterSource, Size: 0},
@@ -1356,6 +1411,7 @@ func layoutLitPass() gfx.BindGroupLayoutDesc {
 		{Binding: 9, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
 		{Binding: 10, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 		{Binding: 11, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 12, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 9216},
 	}}
 }
 
@@ -1373,6 +1429,7 @@ type litPassBindings struct {
 	LightIndex    gfx.BufferID  // @binding(9) light_index: array<u32, 0>
 	RtReflections gfx.TextureID // @binding(10) rt_reflections: texture_2d<f32>
 	GiProbes      gfx.BufferID  // @binding(11) gi_probes: array<vec4<f32>, 0>
+	ShadowTable   gfx.BufferID  // @binding(12) shadow_table: ShadowTable
 }
 
 // entries returns the bind-group entries, in binding order.
@@ -1390,6 +1447,7 @@ func (r *litPassBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 9, Buffer: r.LightIndex, Size: 0},
 		{Binding: 10, Texture: r.RtReflections},
 		{Binding: 11, Buffer: r.GiProbes, Size: 0},
+		{Binding: 12, Buffer: r.ShadowTable, Size: 9216},
 	}
 }
 
@@ -1640,7 +1698,7 @@ const groupShadowPass = 1
 // layoutShadowPass is the layout of the bindings declared in shadow_pass.wgsl.
 func layoutShadowPass() gfx.BindGroupLayoutDesc {
 	return gfx.BindGroupLayoutDesc{Label: "shadow_pass", Entries: []gfx.BindingLayout{
-		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 80},
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 96},
 	}}
 }
 
@@ -1652,7 +1710,7 @@ type shadowPassBindings struct {
 // entries returns the bind-group entries, in binding order.
 func (r *shadowPassBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
-		{Binding: 0, Buffer: r.Shadow, Size: 80},
+		{Binding: 0, Buffer: r.Shadow, Size: 96},
 	}
 }
 

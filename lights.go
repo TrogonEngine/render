@@ -88,6 +88,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	f.OutputSize = mgl32.Vec4{float32(t.nativeW), float32(t.nativeH), 1 / float32(t.nativeW), 1 / float32(t.nativeH)}
 	blurHistory := t.history.fill(f, v, r.stats.Frames+1)
 	t.cascades, t.slots = 0, 0
+	r.virtual.faces, r.virtual.reserved, r.virtual.collected = 0, 0, false
 	// The AO pass draws ambient occlusion and the sun's contact shadows.
 	contact := f.Soft[1] > 0
 	t.aoOn = r.builtins && (r.ambientOcclusion(p) || contact)
@@ -165,7 +166,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		t.picked[i] = t.frames
 		slot := float32(-1)
 		if l.Shadows && !r.opts.noShadows {
-			if need := slotsOf(l); t.slots+need <= r.shadowSlots() {
+			if r.cfg.VirtualShadows {
+				slot = r.requestShadow(p, t, l)
+			} else if need := slotsOf(l); t.slots+need <= r.shadowSlots() {
 				slot = float32(t.slots)
 				r.lightSlots(l, t)
 				r.stats.Lights.Shadowed++
@@ -180,6 +183,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		lb.fill()
 	}
 	f.Cluster, f.ClusterZ = clusterGrid()
+	if r.cfg.VirtualShadows {
+		r.mapShadowPages(t)
+	}
 	// Game presets smooth specular highlights, soft shadows and AO.
 	// Packet rendering and probe captures keep the reference samples.
 	if r.stats.Preset != "" {
@@ -336,18 +342,23 @@ func cubeDirs() [6]mgl32.Vec3 {
 // lightSlots fills the next shadow slots of the view with a light's
 // shadow projections: one for a spot, six cube faces for a point light.
 func (r *Renderer) lightSlots(l *gfx.Light, t *viewTargets) {
-	f := &r.frame
+	eachLightFace(l, func(vp mgl32.Mat4, params mgl32.Vec4) {
+		t.shadowVP[r.cascades()+t.slots] = vp
+		t.shadowReach[r.cascades()+t.slots] = l.Position.Vec4(effectiveRange(l))
+		r.frame.Slots[t.slots] = vp
+		r.frame.SlotParams[t.slots] = params
+		t.slots++
+	})
+}
+
+func eachLightFace(l *gfx.Light, emit func(mgl32.Mat4, mgl32.Vec4)) {
 	radius := l.Radius
 	if radius == 0 {
 		radius = gfx.DefaultLightRadius
 	}
 	add := func(dir mgl32.Vec3, fov float32) {
 		vp, a, b, fl := perspectiveShadow(l, dir, fov)
-		t.shadowVP[r.cascades()+t.slots] = vp
-		t.shadowReach[r.cascades()+t.slots] = l.Position.Vec4(effectiveRange(l))
-		f.Slots[t.slots] = vp
-		f.SlotParams[t.slots] = mgl32.Vec4{a, b, fl / 2, max(radius, 0)}
-		t.slots++
+		emit(vp, mgl32.Vec4{a, b, fl / 2, max(radius, 0)})
 	}
 	if l.Type == gfx.LightSpot {
 		_, outer := spotCone(l)

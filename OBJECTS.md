@@ -210,7 +210,27 @@ Set `Config.LocalLights` to choose how many point and spot lights each
 camera or reflection capture can select. Zero uses 256. The renderer
 accepts budgets from 1 to 1,024. The CPU selects the brightest lights
 in range. Every cluster can hold every selected light. `Stats().Lights.Overflow`
-counts lights beyond the camera budget. The shadow budget stays at 12 slots.
+counts lights beyond the camera budget. By default, 12 full-size
+shadow maps are available to local lights (four on Low). A spot takes one
+map and a point light takes six.
+
+Enable `Config.VirtualShadows` for scenes with many shadowed local lights.
+Each layer holds four half-width pages, giving 48 pages per view or 16 on
+Low with the same depth storage. Sun cascades keep their full resolution.
+A 9 KiB uniform table per view maps up to 96 logical faces to the atlas.
+A spot reserves one face and a point light reserves six consecutive faces.
+
+The renderer reserves one page per face with visible receivers, in light
+priority order. If a light cannot fit, it still illuminates the scene
+without casting shadows. Spare pages provide finer detail in visible
+quadrants. Deforming receivers, lit particles and scenes exceeding 512
+visible receiver bounds conservatively request all quadrants.
+`VirtualShadowStats()` counts pages, fine and coarse faces, skipped faces
+and lights that overflowed. `ShadowCacheStats()` counts each local page
+separately. Replacing a page redraws its active neighbors on that layer.
+Each page costs a pass and uses fragment clipping, so check GPU time on
+moving scenes. Custom shadow shaders must honor the tile in `ShadowPass`
+when paging is enabled.
 
 Set `Config.GPUClusters` to bin lights on supported Vulkan devices for
 perspective views with at least 64 local lights in the packet. It defaults

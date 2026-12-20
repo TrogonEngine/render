@@ -107,7 +107,7 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, gpu bool) {
 		if !ok || m.noCast {
 			continue
 		}
-		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading), b))
+		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading || (r.cfg.VirtualShadows && reach[3] > 0)), b))
 		if !ok {
 			r.stats.SkippedDraws++
 			continue
@@ -267,6 +267,19 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 	if len(r.batches) == 0 && r.frame.FogColor[3] <= 0 {
 		return nil
 	}
+	// A depth clear affects all four pages on a layer. Mark dirty layers
+	// before encoding any cache hits, including pages unused by this view.
+	base := r.cfg.Cascades
+	if r.cfg.VirtualShadows {
+		for _, layer := range t.pages[:t.slots] {
+			entry := r.shadowCache.layers[layer]
+			if !entry.valid || entry.vp != t.shadowVP[layer] || entry.reach != t.shadowReach[layer] {
+				first := base + (layer-base)/4*4
+				clear(r.shadowCache.layers[first : first+4])
+			}
+		}
+	}
+	var cleared uint32
 	write := func(layer int) error {
 		cache := &r.shadowCache
 		entry := &cache.layers[layer]
@@ -278,14 +291,24 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		var sp gpuShadowPass
 		sp.ViewProj = t.shadowVP[layer]
 		sp.Reach = t.shadowReach[layer]
+		depth := gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}
+		if r.cfg.VirtualShadows && layer >= base {
+			page, size := uint32(layer-base), r.localPageSize()
+			depth.Layer = uint32(base) + page/4
+			bit := uint32(1) << depth.Layer
+			if cleared&bit != 0 {
+				depth.Load = gfx.LoadKeep
+			}
+			cleared |= bit
+			sp.Tile = mgl32.Vec4{float32((page & 1) * size), float32((page >> 1 & 1) * size), float32(size), float32(r.cfg.ShadowSize)}
+		}
 		sp.Encode(r.smallData[:gpuShadowPassSize])
 		if err := r.dev.WriteBuffer(t.shadowU[layer], 0, r.smallData[:gpuShadowPassSize]); err != nil {
 			return err
 		}
 		c := ctx.Cmds
 		gpu := r.dispatchCasters(ctx, t, layer)
-		c.BeginPass(gfx.RenderPassDesc{HasDepth: true,
-			Depth: gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}})
+		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: depth})
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, t.shadowG[layer])
 		skipped := r.stats.SkippedDraws
@@ -300,7 +323,11 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	for k := range t.slots {
-		if err := write(r.cascades() + k); err != nil {
+		layer := r.cascades() + k
+		if r.cfg.VirtualShadows {
+			layer = t.pages[k]
+		}
+		if err := write(layer); err != nil {
 			return err
 		}
 	}

@@ -10,7 +10,9 @@ import (
 
 // shadowLayers is the number of layers of the shadow atlas: the sun's
 // cascades, then the shadowed spot lights.
-func (r *Renderer) shadowLayers() uint32 { return uint32(r.cfg.Cascades) + MaxShadowSlots }
+func (r *Renderer) shadowLayers() uint32 {
+	return uint32(r.cfg.Cascades) + MaxShadowSlots
+}
 
 // Render targets are sized in buckets (§15.11, edge case 129: a resize
 // storm or a dock splitter dragged). A view's targets (its output, HDR
@@ -159,11 +161,12 @@ type viewTargets struct {
 
 	// This frame's shadow casters.
 	cascades int
-	slots    int // shadow slots of point and spot lights
-	shadowVP [maxCascades + MaxShadowSlots]mgl32.Mat4
+	slots    int                 // local layers used in this view
+	pages    [maxShadowPages]int // physical layer per request in virtual mode
+	shadowVP [maxCascades + maxShadowPages]mgl32.Mat4
 	// shadowReach is each light layer's light position and range (zero
 	// for a cascade): a caster beyond it cannot shade what the light lights.
-	shadowReach [maxCascades + MaxShadowSlots]mgl32.Vec4
+	shadowReach [maxCascades + maxShadowPages]mgl32.Vec4
 	// Shared by the depth, opaque and decal passes for this view.
 	frustum instanceCamera
 	aoOn    bool
@@ -501,6 +504,9 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	}
 	if len(t.shadowU) == 0 {
 		n := r.shadowLayers()
+		if r.cfg.VirtualShadows {
+			n = uint32(r.cfg.Cascades) + maxShadowPages
+		}
 		t.shadowU = make([]gfx.BufferID, n)
 		t.shadowG = make([]gfx.BindGroupID, n)
 		for k := range n {
@@ -533,7 +539,8 @@ func (r *Renderer) shadowUniform(label string) (gfx.BufferID, gfx.BindGroupID, e
 func (r *Renderer) litGroup(label string, ao gfx.TextureID, lights *lightBuffers, refl gfx.TextureID) (gfx.BindGroupID, error) {
 	s := &r.shared
 	lb := litPassBindings{
-		ShadowMap: s.shadowMap, ShadowSampler: s.shadowSampler,
+		ShadowTable: lights.shadowTable,
+		ShadowMap:   s.shadowMap, ShadowSampler: s.shadowSampler,
 		EnvSpecular: s.envSpec, EnvIrradiance: s.envIrr, BrdfLut: s.brdf,
 		AoMap: ao, ClampSampler: s.clampSampler,
 		Lights: lights.lights, Clusters: lights.clusters, LightIndex: lights.indices,

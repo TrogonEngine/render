@@ -22,6 +22,8 @@ func (r *Renderer) checkSharedLimits() error {
 		{"environment", "MaxTextureArrayLayers", 6 * (1 + MaxProbes), l.MaxTextureArrayLayers},
 		{"frame", "MaxUniformBufferBindingSize", gpuFrameSize, l.MaxUniformBufferBindingSize},
 		{"frame", "MaxBufferSize", gpuFrameSize, l.MaxBufferSize},
+		{"shadow table", "MaxUniformBufferBindingSize", gpuShadowTableSize, l.MaxUniformBufferBindingSize},
+		{"shadow table", "MaxBufferSize", gpuShadowTableSize, l.MaxBufferSize},
 		{"view bucket", "MaxTextureDimension2D", uint64(r.cfg.TargetBucket), l.MaxTextureDimension2D},
 	} {
 		if c.need > c.have {

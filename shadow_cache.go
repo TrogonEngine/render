@@ -15,7 +15,7 @@ type ShadowCacheStats struct {
 	Rendered, Reused int
 }
 
-// ShadowCacheStats reports layers redrawn and reused in the last frame.
+// ShadowCacheStats reports maps (or pages) redrawn and reused in the last frame.
 func (r *Renderer) ShadowCacheStats() ShadowCacheStats { return r.shadowCache.stats }
 
 type shadowLayer struct {
@@ -24,10 +24,10 @@ type shadowLayer struct {
 	valid bool
 }
 
-// One record per physical layer, not per view. The last view to write a
-// layer owns it. Queue ordering lets a later frame read it without waiting.
+// One record per physical map or page. The last view to write it
+// owns it. Queue ordering lets a later frame read it without waiting.
 type shadowCache struct {
-	layers                [maxCascades + MaxShadowSlots]shadowLayer
+	layers                [maxCascades + maxShadowPages]shadowLayer
 	batches               []batch
 	joints                []byte // owned copy of matrices used by skinned casters
 	stats                 ShadowCacheStats

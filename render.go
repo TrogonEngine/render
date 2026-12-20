@@ -56,9 +56,9 @@ const (
 	// MaxLights is the largest local light budget. Each cluster's u32
 	// presence mask selects up to 32 words of 32 lights each.
 	MaxLights = 1024
-	// MaxShadowSlots is how many shadow maps a view has for its point and
-	// spot lights: a shadowed spot takes one, a shadowed point light six
-	// (one per cube face). A light that does not fit is drawn unshadowed.
+	// MaxShadowSlots is the local shadow layer budget. A spot uses one
+	// layer and a point light uses six. VirtualShadows subdivides each
+	// layer into four pages shared across lights.
 	MaxShadowSlots = 12
 	maxCascades    = 4
 )
@@ -126,6 +126,9 @@ type Config struct {
 	// batches for single-camera views. It reduces vertex work in mixed
 	// batches at the cost of extra shadow draws and less stable uploads.
 	SeparateShadowCasters bool
+	// VirtualShadows pages local light shadows on demand. Sun cascades
+	// keep their usual resolution. The default uses fixed full-size maps.
+	VirtualShadows bool
 	// GPUShadowCulling compacts large caster batches on the GPU before each
 	// shadow layer. Unsupported devices and small draws use CPU culling.
 	GPUShadowCulling bool
@@ -211,6 +214,7 @@ type batch struct {
 type Renderer struct {
 	clusterCompute            clusterPipeline
 	shadowCache               shadowCache
+	virtual                   virtualShadow
 	autoGI                    automaticGI
 	virtualTexturesRegistered bool
 	profile                   func(PassSample)
@@ -329,6 +333,8 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	}
 	if cfg.ShadowSize == 0 {
 		cfg.ShadowSize = DefaultShadowSize
+	} else if cfg.ShadowSize < 2 {
+		cfg.VirtualShadows = false // A single texel cannot be subdivided.
 	}
 	if cfg.Cascades <= 0 {
 		cfg.Cascades = DefaultCascades
@@ -861,6 +867,7 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 
 	r.clusterCompute.stats = GPUClusterStats{}
 	r.shadowCache.stats = ShadowCacheStats{}
+	r.virtual.stats = VirtualShadowStats{}
 	r.inFrame = true
 	r.cache.inFrame.Store(true)
 	var captures environmentCaptures
@@ -1519,6 +1526,11 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	if r.builtins {
+		if r.cfg.VirtualShadows {
+			if err := r.uploadShadowPages(t); err != nil {
+				return err
+			}
+		}
 		if err := t.lb.dispatch(r); err != nil {
 			return err
 		}

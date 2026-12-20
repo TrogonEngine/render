@@ -18,3 +18,5 @@
 // The irradiance volume's probes (frame.gi_*): three vec4s each, for red,
 // green and blue, the L1 spherical harmonics coefficients c0..c3 of E(n)/pi.
 @group(1) @binding(11) var<storage, read> gi_probes: array<vec4<f32>>;
+// Local faces address quadrants of the existing depth atlas.
+@group(1) @binding(12) var<uniform> shadow_table: ShadowTable;
