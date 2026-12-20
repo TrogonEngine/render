@@ -72,13 +72,15 @@ lighting. The second pair uses a different tilt to sample between the
 first pair's latitudes. A large color or blocker change discards old
 samples. A converged scene stops submitting probe work until an input changes.
 
-For each updated probe, six axis rays and eight diagonal rays measure
-visibility. The renderer keeps the axis distances and the nearest two
-distinct angled planes confirmed by at least two rays each within one
-cell diagonal. Receivers across either plane get less weight from that
-probe. Each normal uses two 12-bit octahedral coordinates so both planes
-fit in the existing history buffer. Small blockers between rays and
-additional angled walls in the same cell can still leak light.
+For each updated probe, 26 visibility rays point along the six axes,
+twelve edge diagonals and eight corner diagonals. Edge rays help detect
+short partitions missed by the corner rays. The renderer keeps the six
+axis distances and up to four nearest angled planes confirmed by at least
+two rays each within one cell diagonal. A probe contributes less light
+across any of its planes. Each blocker uses a 20-bit octahedral normal
+and a 10-bit distance relative to the cell diagonal, so the history
+remains 48 bytes per probe. Small blockers between rays and additional
+angled walls in the same cell can still leak light.
 
 Room bounds come from `Environment.Irradiance`. Baked light fills unvisited
 cells, then computed light replaces it. Otherwise the grid covers a snapped

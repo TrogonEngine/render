@@ -298,11 +298,11 @@ fn box_project(world: vec3<f32>, dir: vec3<f32>, p: Probe) -> vec3<f32> {
 }
 #include "screen_shadows.wgsl"
 
-// Decode one of the two angled blockers stored by dynamicgi.packPlane.
-fn gi_wall_weight(wall: vec2<f32>, delta: vec3<f32>, cell: vec3<f32>) -> f32 {
-    if (wall.y<=0.0) { return 1.0; }
-    let bits = u32(wall.x);
-    let e = vec2<f32>(f32(bits&4095u),f32(bits>>12u))*(2.0/4095.0)-1.0;
+// The four angled blockers use the encoding in dynamicgi.packPlane.
+fn gi_wall_weight(wall: f32, delta: vec3<f32>, cell: vec3<f32>, radius: f32) -> f32 {
+    let bits = bitcast<u32>(wall)-0x00800000u;
+    let distance = f32(bits>>20u)*(radius/1023.0);
+    let e = vec2<f32>(f32(bits&1023u),f32((bits>>10u)&1023u))*(2.0/1023.0)-1.0;
     var n = vec3<f32>(e,1.0-abs(e.x)-abs(e.y));
     if (n.z<0.0) {
         let signXY = select(vec2<f32>(-1.0),vec2<f32>(1.0),e>=vec2<f32>(0.0));
@@ -310,7 +310,7 @@ fn gi_wall_weight(wall: vec2<f32>, delta: vec3<f32>, cell: vec3<f32>) -> f32 {
     }
     n = normalize(n);
     let thickness = max(length(cell*n),0.001);
-    let crossed = dot(delta,n)-wall.y;
+    let crossed = dot(delta,n)-distance;
     return 1.0-smoothstep(0.005,0.12,crossed/thickness);
 }
 
@@ -321,6 +321,7 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let ext = frame.gi_max.xyz - frame.gi_min.xyz;
     let top = vec3<f32>(max(res - vec3<i32>(1), vec3<i32>(0)));
     let cell = ext/max(top,vec3<f32>(1.0));
+    let radius = length(cell);
     // Sample on the lit side. Probes behind a curved receiver can sit
     // inside the object and see none of the surrounding illumination.
     let samplePos = select(p,p+n*cell*0.45,frame.gi_res.w!=0u);
@@ -353,8 +354,10 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
                 // A diagonal wall can cut a cell before any single
                 // coordinate of the receiver exceeds the axial reach.
                 let walls = gi_probes[hist+2u];
-                weight *= gi_wall_weight(walls.xy,delta,cell);
-                weight *= gi_wall_weight(walls.zw,delta,cell);
+                for (var i=0u;i<4u;i++) {
+                    if (walls[i]==0.0 || weight==0.0) { break; }
+                    weight *= gi_wall_weight(walls[i],delta,cell,radius);
+                }
             }
             total += weight;
         }

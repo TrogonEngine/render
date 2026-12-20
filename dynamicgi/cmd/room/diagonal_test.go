@@ -79,13 +79,13 @@ func TestVulkanDiagonalPartition(t *testing.T) {
 	corner := gfx.Instance{Mesh: cube, Color: white, Transform: mgl32.Translate3D(.35, 2, -.35).
 		Mul4(mgl32.HomogRotate3DY(-math.Pi / 4)).Mul4(mgl32.Scale3D(7, 3, .01))}
 
-	check := func(t *testing.T, extraWall bool) {
+	check := func(t *testing.T, sides ...float32) {
 		t.Helper()
 		p.Instances = append(p.Instances, partition)
 		near, far := sample(t, .25, .25), sample(t, .58, .58)
-		if extraWall {
-			if side := sample(t, .53, -.53); side > 2 {
-				t.Errorf("light leaked through nearer wall: %d", side)
+		for _, x := range sides {
+			if side := sample(t, x, -x); side > 2 {
+				t.Errorf("light leaked through side wall at x=%g: %d", x, side)
 			}
 		}
 		p.Instances = p.Instances[:len(p.Instances)-1]
@@ -95,11 +95,22 @@ func TestVulkanDiagonalPartition(t *testing.T) {
 			t.Fatal("unexpected illumination at partition")
 		}
 	}
-	t.Run("single", func(t *testing.T) { check(t, false) })
+	t.Run("single", func(t *testing.T) { check(t) })
 	t.Run("corner", func(t *testing.T) {
 		// Keep the entire emitter on the lit side of both walls.
 		p.Instances[1].Transform = mgl32.Translate3D(-1.2, 2, -.55).Mul4(mgl32.Scale3D(.65, .65, .65))
 		p.Instances = append(p.Instances[:2], corner)
-		check(t, true)
+		check(t, .53)
+	})
+
+	t.Run("alcove", func(t *testing.T) {
+		// The lamp is centered between two side walls at x-z=±0.7.
+		// Both are nearer to the origin probe than the end wall at
+		// x+z=0.8. Removing only the end wall should relight the floor.
+		opposite := corner
+		opposite.Transform = mgl32.Translate3D(-.7, 0, .7).Mul4(corner.Transform)
+		p.Instances[1].Transform = mgl32.Translate3D(-.65, 2, -.65).Mul4(mgl32.Scale3D(.32, .65, .32))
+		p.Instances = append(p.Instances[:2], corner, opposite)
+		check(t, .53, -.53)
 	})
 }
