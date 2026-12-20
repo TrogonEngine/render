@@ -22,6 +22,7 @@ const (
 )
 
 type compute struct {
+	builder              *treeBuilder
 	dev                  gfx.Device
 	layout               gfx.BindGroupLayoutID
 	pipe                 gfx.PipelineID
@@ -39,7 +40,7 @@ type compute struct {
 
 func newCompute(dev gfx.Device) (*compute, error) {
 	c := &compute{dev: dev, dirty: true}
-	shader, err := dev.CreateShader(&gfx.ShaderDesc{Label: "dynamicgi.paths", WGSL: probeShader})
+	shader, err := dev.CreateShader(&gfx.ShaderDesc{Label: "dynamicgi.paths", WGSL: geometryShader + probeShader})
 	if err != nil {
 		return nil, err
 	}
@@ -56,6 +57,15 @@ func newCompute(dev gfx.Device) (*compute, error) {
 	c.pipe, err = dev.CreateComputePipeline(&gfx.ComputePipelineDesc{Label: "dynamicgi.probes", Shader: shader, Entry: "main", BindGroupLayouts: []gfx.BindGroupLayoutID{c.layout}})
 	if err != nil {
 		return nil, errors.Join(err, c.close())
+	}
+	// Probe shading uses 64 lanes. Devices without 128-lane workgroups
+	// can still trace the tree built by the CPU.
+	lim := dev.Caps().Limits
+	if lim.MaxComputeInvocationsPerWorkgroup >= 128 && lim.MaxComputeWorkgroupSizeX >= 128 && lim.MaxComputeWorkgroupStorageSize >= 5120 {
+		c.builder = &treeBuilder{}
+		if err := c.builder.init(dev); err != nil {
+			return nil, errors.Join(err, c.close())
+		}
 	}
 	return c, nil
 }
@@ -76,6 +86,9 @@ func (c *compute) close() error {
 		return err
 	}
 	var err error
+	if c.builder != nil {
+		err = c.builder.close(c.dev)
+	}
 	for _, r := range []gfx.Resource{c.group.Resource(), c.pipe.Resource(), c.layout.Resource()} {
 		if r.ID != 0 {
 			err = errors.Join(err, c.dev.Release(r))
@@ -92,13 +105,16 @@ func (c *compute) close() error {
 func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 	sizes := [6]uint64{
 		80 + 64*uint64(max(1, len(s.world.lamps))),
-		nodeStride * uint64(max(1, len(s.world.nodes))),
+		nodeStride * uint64(max(1, c.nodeCount(&s.world))),
 		triangleStride * uint64(max(1, len(s.world.tris))),
 		16 * uint64(len(s.grid.dirs)),
 		48 * uint64(len(s.grid.base)),
 		4 * uint64(max(1, len(s.world.textures))),
 	}
-	if sizes == c.sizes && out == c.out && c.group != 0 {
+	// An empty scene and a single triangle share minimum buffer sizes,
+	// but only the latter needs build passes and sort storage.
+	replan := c.builder != nil && (c.builder.count != len(s.world.tris) || sizes[1] != c.sizes[1] || sizes[2] != c.sizes[2])
+	if sizes == c.sizes && out == c.out && c.group != 0 && !replan {
 		return nil
 	}
 	lim := c.dev.Caps().Limits
@@ -115,6 +131,12 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 			return err
 		}
 		c.group = 0
+	}
+	if replan {
+		if err := c.builder.freeBuffers(c.dev); err != nil {
+			return err
+		}
+		c.dirty = true
 	}
 	var entries [7]gfx.BindGroupEntry
 	for i, size := range sizes {
@@ -142,6 +164,11 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 			}
 		}
 		entries[i] = gfx.BindGroupEntry{Binding: uint32(i), Buffer: c.input[i]}
+	}
+	if b := c.builder; b != nil {
+		if err := b.configure(c.dev, len(s.world.tris), c.input[1], c.input[2]); err != nil {
+			return err
+		}
 	}
 	entries[6] = gfx.BindGroupEntry{Binding: 6, Buffer: out, Size: sizes[4]}
 	group, err := c.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "dynamicgi.scene", Layout: c.layout, Entries: entries[:]})
@@ -225,7 +252,7 @@ func (c *compute) upload(s *Scene, budget int) error {
 	}
 	c.word(uint32(len(g.dirs)))
 	c.row(w.sun.Direction.Mul(-1), uint32(s.bounces))
-	c.row(w.sun.Color, uint32(len(w.nodes)))
+	c.row(w.sun.Color, uint32(c.nodeCount(w)))
 	for _, l := range w.lamps {
 		c.row(l.Position, math.Float32bits(l.range2))
 		c.row(l.Color, math.Float32bits(l.Intensity))
@@ -241,11 +268,10 @@ func (c *compute) upload(s *Scene, budget int) error {
 	if err := c.records(1, nodeStride, len(w.nodes), c.nodes, func(first, end int) {
 		for _, n := range w.nodes[first:end] {
 			c.row(n.lo, uint32(n.escape))
-			c.row(n.hi, uint32(n.first))
-			c.word(uint32(n.count))
-			c.word(0)
-			c.word(0)
-			c.word(0)
+			c.row(n.hi, uint32(n.count))
+			for j := range 4 {
+				c.word(uint32(n.first + j))
+			}
 		}
 	}); err != nil {
 		return err
@@ -300,14 +326,11 @@ func (c *compute) upload(s *Scene, budget int) error {
 // returned fence is zero on unchanged frames. Keep out alive until it passes.
 func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, src Sources, budget int, reset bool) (int, gfx.SubmissionIndex, error) {
 	g := s.grid
-	if dev == nil || out == 0 {
-		return g.pending, 0, fmt.Errorf("dynamicgi: expected device and output buffer")
+	if dev == nil || out == 0 || p == nil || budget < 1 {
+		return g.pending, 0, fmt.Errorf("dynamicgi: expected device, output buffer, packet and positive probe budget")
 	}
 	if reset {
 		g.pending = len(g.base)
-	}
-	if err := s.prepare(p, src, budget); err != nil {
-		return g.pending, 0, err
 	}
 	if s.gpu == nil {
 		c, err := newCompute(dev)
@@ -315,8 +338,14 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 			return g.pending, 0, err
 		}
 		s.gpu = c
+		if c.builder != nil {
+			s.discardGeometry()
+		}
 	} else if s.gpu.dev != dev {
 		return g.pending, 0, fmt.Errorf("dynamicgi: close scene before changing device")
+	}
+	if err := s.prepare(p, src, budget); err != nil {
+		return g.pending, 0, err
 	}
 	c := s.gpu
 	if c.out != out {
@@ -333,6 +362,14 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 		return g.pending, 0, err
 	}
 	var cmd gfx.CommandList
+	sorted := false
+	if c.builder != nil {
+		var err error
+		sorted, err = c.builder.encode(&cmd, c)
+		if err != nil {
+			return g.pending, 0, err
+		}
+	}
 	cmd.BeginCompute()
 	cmd.SetPipeline(c.pipe)
 	cmd.SetBindGroup(0, c.group)
@@ -343,6 +380,9 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 		return g.pending, 0, err
 	}
 	c.submitted = idx
+	if c.builder != nil {
+		c.builder.submitted(sorted)
+	}
 	c.dirty, c.dirsDirty, c.baseDirty, c.texturesDirty = false, false, false, false
 	c.nodes, c.tris = c.nodes[:0], c.tris[:0]
 	g.next = (g.next + n) % len(g.base)

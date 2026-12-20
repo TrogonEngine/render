@@ -1,14 +1,5 @@
 // Each workgroup integrates one probe. A depth-first tree can be walked
 // without per-ray stack memory by jumping to escape on a box miss.
-struct Node {
-    lo: vec3<f32>, escape: u32,
-    hi: vec3<f32>, first: u32,
-    count: u32, pad0: u32, pad1: u32, pad2: u32,
-};
-struct Triangle {
-    a: vec3<f32>, source: u32, e1: vec3<f32>, material: u32, e2: vec3<f32>, uv: u32,
-    albedo: vec3<f32>, opacity: f32, emission: vec3<f32>, cutoff: f32,
-};
 struct Lamp {
     position_range2: vec4<f32>,
     color_intensity: vec4<f32>,
@@ -107,7 +98,8 @@ fn closest(o: vec3<f32>, d: vec3<f32>, near: f32, limit: f32, skip: u32, shadow:
             continue;
         }
         i++;
-        for (var j = n.first; j < n.first+n.count; j++) {
+        for (var k = 0u; k < n.count; k++) {
+            let j = n.ids[k];
             if (j == skip) { continue; }
             let t = triangles[j];
             if (shadow && (t.material & NO_SHADOW)!=0u) { continue; }

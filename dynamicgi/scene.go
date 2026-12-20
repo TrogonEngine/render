@@ -88,12 +88,28 @@ func NewScene(volume gfx.IrradianceVolume, rays, bounces int) (*Scene, error) {
 // resident grid and its initial coefficients. Updated SH stays on the GPU.
 func (s *Scene) Volume() *gfx.IrradianceVolume { return s.grid.Volume() }
 
+// CPU trees permute triangles into traversal order. GPU trees retain packet
+// order. Never reuse one representation when switching between backends.
+func (s *Scene) discardGeometry() {
+	s.parts, s.staging, s.offsets = nil, nil, nil
+	s.world = world{}
+	s.grid.pending = len(s.grid.base)
+}
+
 // Close waits only for the last compute dispatch that reads the scene.
 func (s *Scene) Close() error {
 	if s.gpu == nil {
 		return nil
 	}
 	err := s.gpu.close()
+	if err != nil && s.gpu.submitted != 0 {
+		// Waiting failed before any resources were released. Keep them
+		// attached so the caller can retry shutdown.
+		return err
+	}
+	if s.gpu.builder != nil {
+		s.discardGeometry()
+	}
 	s.gpu = nil
 	s.grid.pending = len(s.grid.base)
 	return err

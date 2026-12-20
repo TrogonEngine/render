@@ -118,16 +118,28 @@ if _, err := scene.Update(&packet, src, 32); err != nil { return err }
 packet.Environment.Irradiance = scene.Volume()
 ```
 
-Include off-camera blockers in the packet. The CPU builds a stackless
-BVH from full-resolution indexed submeshes, applying morphs, skinning
-and model transforms. Lighting changes reuse the BVH. With stable packet
-order, moving or deforming a mesh updates its triangles and refits only
-the affected branches. Shared palettes and morph weights update every
-instance that uses them. Material edits with unchanged geometry leave
-bounds alone. Changes to the instance count or the number of contributing
-triangles per instance rebuild the tree. Large movements also trigger a
-rebuild when the sum of node surface areas exceeds twice its value at the last build. At equal distances,
-rays prefer the first triangle in packet order.
+Include off-camera blockers in the packet. The CPU applies morphs, skinning
+and model transforms to full-resolution indexed submeshes. At equal hit
+distances both backends prefer the first triangle in packet order.
+
+On devices supporting 128-lane workgroups and 5 KiB of shared memory,
+`Compute` constructs a stackless bounding volume hierarchy (BVH) on the GPU.
+A parallel reduction finds the centroid range. The GPU sorts triangle IDs
+by Morton code with packet order as the tie breaker, then builds nodes from
+the leaves up. Each leaf references up to four triangles. The passes share a
+queue submission with the probe update and require no CPU readback.
+
+Triangles stay in packet order for partial uploads. With stable topology,
+moving up to 64 triangles updates only their branches in one workgroup.
+Larger edits recompute all bounds using the existing sort order. The next
+movement after 32 refits refreshes spatial ordering. A change to the number
+of instances or contributing triangles per instance rebuilds the tree.
+Light and material changes alone reuse it.
+
+CPU snapshots and smaller compute devices use a CPU-built BVH. This path
+refits affected branches and rebuilds when total node surface area exceeds
+twice its value at the last build. Both paths track shared joint palettes
+and morph weights across instances.
 
 The GPU keeps its sampling directions, baked coefficients, textures and
 mesh UVs resident. Moving a mesh leaves the texture buffer untouched.
@@ -139,6 +151,15 @@ refreshes the full grid over the configured probe budget.
 Run `go test -run '^$' -bench BenchmarkScenePrepare -benchmem ./dynamicgi`
 to measure CPU scene preparation for 1,024 cubes with one moving object,
 one changing pose or no motion. This excludes tracing and GPU uploads.
+
+To compare tree construction and one moving cube on the same Vulkan device,
+run the benchmark below. Both modes trace one eight-ray probe on the GPU.
+Timing includes frame preparation, uploads and waiting for the submitted
+work. Buffers and pipelines are already allocated.
+
+```sh
+GOD3_GFX_BACKEND=vulkan go test -run '^$' -bench BenchmarkVulkanProbeTree ./dynamicgi
+```
 
 Two-sided triangles use instance tint and material factors. The CPU and
 GPU interpolate UVs at each hit, decode sRGB before bilinear filtering

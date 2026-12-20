@@ -58,6 +58,24 @@ func (s *Scene) updateGeometry(p *gfx.FramePacket) (bool, error) {
 		}
 	}
 	w := &s.world
+	if s.gpu != nil && s.gpu.builder != nil {
+		// Staging follows packet order, so changed indices are already sorted.
+		// Bounds depend on positions alone, not color or texture changes.
+		w.changedTris = w.changedTris[:0]
+		for _, t := range s.scratch {
+			old := &w.tris[t.source]
+			if *old == t {
+				continue
+			}
+			if old.a != t.a || old.e1 != t.e1 || old.e2 != t.e2 {
+				s.gpu.builder.moved = true
+			}
+			*old = t
+			w.changedTris = append(w.changedTris, t.source)
+		}
+		s.gpu.refit(nil, w.changedTris)
+		return len(w.changedTris) > 0, nil
+	}
 	w.refit(s.scratch)
 	if len(w.changedTris) == 0 {
 		return false, nil
@@ -89,7 +107,9 @@ func (s *Scene) rebuild(p *gfx.FramePacket) (bool, error) {
 		s.scratch[i].source = i
 	}
 	s.world.tris, s.scratch = s.scratch, s.world.tris
-	s.world.rebuild()
+	if s.gpu == nil || s.gpu.builder == nil {
+		s.world.rebuild()
+	}
 	if s.gpu != nil {
 		s.gpu.dirty = true
 	}
