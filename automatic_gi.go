@@ -55,6 +55,7 @@ func (g *automaticGI) init() {
 	if g.src.Meshes != nil {
 		return
 	}
+	g.src.SkipStale = true
 	g.src.Meshes = make(map[gfx.MeshID]*gfx.MeshData)
 	g.src.Materials = make(map[gfx.MaterialID]*gfx.MaterialDesc)
 	g.src.Textures = make(map[gfx.TextureID]*gfx.TextureData)

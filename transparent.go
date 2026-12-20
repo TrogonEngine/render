@@ -52,7 +52,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			}
 			for j := range q.size {
 				at := q.first + j
-				pos := r.quadLayers[ctx.ViewIndex*n+int(at)]
+				pos := r.quadLayers[at]
 				draws = append(draws, transparentDraw{pos.layer, pos.z, len(ctx.Packet.Instances) + int(at), -1 - run, at})
 			}
 		}
@@ -76,7 +76,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		}
 		if d.group < 0 {
 			run := r.quadRuns[-1-d.group]
-			base := len(r.order) + ctx.ViewIndex*n + int(d.first)
+			base := len(r.order) + int(d.first)
 			if err := r.drawQuads(ctx, run.key, base, count); err != nil {
 				c.EndPass()
 				return err

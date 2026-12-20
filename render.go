@@ -117,8 +117,8 @@ type Config struct {
 	// NoOcclusionCulling turns off occlusion culling of meshlets against
 	// the view's depth pyramid; frustum and normal-cone culling stay.
 	NoOcclusionCulling bool
-	// NoInstanceCulling disables early camera rejection of rigid mesh
-	// instances. Batch, shadow and meshlet culling are independent.
+	// NoInstanceCulling disables early camera rejection of rigid meshes
+	// and billboards. Batch, shadow and meshlet culling are independent.
 	NoInstanceCulling bool
 	// SeparateShadowCasters keeps offscreen rigid casters in their own
 	// batches for single-camera views. It reduces vertex work in mixed
@@ -127,6 +127,9 @@ type Config struct {
 	// GPUShadowCulling compacts large caster batches on the GPU before each
 	// shadow layer. Unsupported devices and small draws use CPU culling.
 	GPUShadowCulling bool
+	// NoShadowCache forces a redraw of every shadow layer, including
+	// unchanged rigid scenes with identical light projections.
+	NoShadowCache bool
 	// Preset selects the initial quality policy (Low, Default or High).
 	// Leave it empty to use the environment's per-frame lighting policy.
 	Preset string
@@ -160,6 +163,7 @@ type Config struct {
 }
 
 type mesh struct {
+	dynamic    bool // vertex buffer can change after upload
 	joints     uint32
 	morphs     *meshMorphs // nil without morph targets
 	vbuf, ibuf gfx.BufferID
@@ -196,6 +200,7 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
+	shadowCache               shadowCache
 	autoGI                    automaticGI
 	virtualTexturesRegistered bool
 	profile                   func(PassSample)
@@ -644,6 +649,7 @@ func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 			return 0, err
 		}
 	}
+	msh.dynamic = !staticGeometry
 	id := gfx.MeshID(r.meshes.Insert(msh))
 	r.autoGI.mesh(id, m)
 	if staticGeometry && r.builtins {
@@ -753,6 +759,7 @@ func (r *Renderer) ReloadShader(name, wgsl string) error {
 		r.log.Error("render: shader reload failed; keeping the last good shader", "shader", name, "err", err)
 		return err
 	}
+	r.shadowCache.reloaded(name)
 	r.stats.Shaders.Reloads++
 	return nil
 }
@@ -799,6 +806,7 @@ func (r *Renderer) applyReloads() {
 			r.log.Error("render: shader reload failed; keeping the last good shader", "shader", st.job.name, "err", err)
 		default:
 			r.stats.Shaders.Reloads++
+			r.shadowCache.reloaded(st.job.name)
 			r.stats.Shaders.BackgroundReloads++
 		}
 		r.cache.finishReload(st.job, err)
@@ -835,10 +843,15 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		}
 	}
 
+	r.shadowCache.stats = ShadowCacheStats{}
 	r.inFrame = true
 	r.cache.inFrame.Store(true)
 	var captures environmentCaptures
 	defer func() {
+		// Encoded layers may never have reached the device.
+		if err != nil {
+			r.shadowCache.invalidate()
+		}
 		captures.finish(r, err)
 		if r.cfg.TemporalAtmosphere || r.temporal() {
 			for i := range r.views {
@@ -880,6 +893,7 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 	}
 	if r.builtins {
 		r.prepareDepthBatches(p)
+		r.shadowCache.prepare(r, p)
 		if err := r.prepareGPUCasters(p); err != nil {
 			return fmt.Errorf("render: shadow culling: %w", err)
 		}
@@ -941,6 +955,9 @@ func (r *Renderer) Settled(revision uint64) gfx.Settle {
 		PendingPipelines: r.cache.pendingCount(),
 		PendingProbes:    r.pendingProbes(),
 		GPUBusy:          r.last != 0 && r.dev.Completed() < r.last,
+	}
+	if remaining, active := r.GIProgress(); active {
+		s.PendingProbes += remaining
 	}
 	s.Settled = r.drawn && r.revision >= revision && !s.Incomplete &&
 		s.PendingPipelines == 0 && s.PendingProbes == 0 && !s.GPUBusy
@@ -1227,9 +1244,12 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			}
 		}
 	}
+	if uploads.count != 0 {
+		r.shadowCache.invalidate()
+	}
 	if len(p.Billboards) != 0 && len(p.Views) != 0 {
-		r.packQuads(p)
-		uploads.add(len(r.order)*instanceStride, need)
+		need = r.packQuads(p, &uploads, oldValid)
+		r.instData = r.instData[:need]
 	}
 	if err := r.uploadMorphs(); err != nil {
 		return err

@@ -62,7 +62,10 @@ r, err := render.New(dev, cfg)
 ```
 
 Use the normal `r.Render(packet)` loop. `r.GIProgress()` reports remaining
-probe visits and whether automatic updates ran on the last frame. On Vulkan
+probe visits and whether automatic updates ran on the last frame.
+`r.Settled(revision)` includes those visits in `PendingProbes`. Hold a
+scene still while waiting for a converged capture. Automatic GI skips
+meshes and materials destroyed after the packet was extracted. On Vulkan
 with built-in passes, each changed scene schedules four sweeps with rotated
 samples. Stable history is averaged. A large color or blocker change
 discards old samples. Six axial blocker distances reduce interpolation

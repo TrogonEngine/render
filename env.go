@@ -405,6 +405,8 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		if err := r.dev.WriteBuffer(s.capShadowU, 0, r.smallData[:gpuShadowPassSize]); err != nil {
 			return false, err
 		}
+		// The capture borrows the first sun cascade of the shared atlas.
+		r.shadowCache.layers[0].valid = false
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: gfx.DepthAttachment{Target: s.shadowMap, Layer: 0}})
 		c.SetBindGroup(0, s.capFrameG[0])
 		c.SetBindGroup(1, s.capShadowG)

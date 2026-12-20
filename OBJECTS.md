@@ -170,6 +170,41 @@ CGO_ENABLED=0 GOD3_GFX_BACKEND=vulkan go test -count=1 -run '^TestPropVisibility
 
 Use a target GPU to measure actual frame time. Check moving cameras, shadowed interiors, the busiest outdoor view and transitions between areas. Compare the slowest frames as well as the average. The image test compares rendered pixels against the same packet with early rejection disabled.
 
+## Reusing shadow maps
+
+The renderer reuses a sun cascade, spot map or point-light face when its
+projection, reach and rigid casters match the layer already in the atlas.
+Light color and brightness can change independently. Camera movement can
+invalidate sun cascades while local maps stay valid. Each view checks the
+last writer of the shared layer. A room capture borrows the first cascade.
+
+Changes to packed mesh instances or depth batches invalidate all layers.
+A scene with skinned, actively morphed, wind-deformed, alpha-tested or
+dynamically updated casters redraws every layer. Reloading a shadow program
+also disables reuse because a replacement can read arbitrary frame fields.
+
+Use `Renderer.ShadowCacheStats()` to inspect `Rendered` and `Reused` for
+the last frame. Set `Config.NoShadowCache` to force fresh maps for comparison.
+
+## Particle visibility and lighting
+
+The renderer rejects offscreen billboards before sorting them in each
+view. It packs the visible runs together and skips writes for unchanged
+instance records. `Config.NoInstanceCulling` disables this early rejection.
+Instance storage still reserves enough space for every view to see every
+particle.
+
+The light grid retains each selected light's intersecting clusters. It
+reuses packed cluster indices when only the light color, intensity or
+shadow slot changes and the effective range stays constant.
+
+To measure CPU preparation on the null device, run the following command
+in the render module.
+
+```sh
+go test -run '^$' -bench 'Benchmark(ShadowCache|ParticleVisibility|ClusterBinning|ClusterMovingView)$' -benchmem .
+```
+
 ## GPU shadow culling
 
 Enable `render.Config.GPUShadowCulling` for scenes where many objects share a mesh and only scattered groups cast into each shadow map. The renderer keeps sorted bounding spheres and workgroup descriptions on the GPU. When batch membership stays stable it uploads only the ranges that changed. For each sun cascade and local shadow map, compute shaders compact the survivors and issue one indirect draw per eligible batch. The same instance data drives masked, skinned and morphed shadows.

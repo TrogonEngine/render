@@ -14,6 +14,9 @@ import (
 // CreateMaterial. An instance with material zero uses the white default.
 // Supply all visible handles, including off-camera shadow casters.
 type Sources struct {
+	// SkipStale discards instances whose mesh or material has already
+	// been destroyed after packet extraction, matching raster submission.
+	SkipStale bool
 	// Specular includes reflected and refracted secondary light from
 	// explicit materials. The output remains diffuse irradiance.
 	Specular  bool
@@ -182,16 +185,22 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		sun.Color = mgl32.Vec3{}
 	}
 	s.staging = s.staging[:0]
-	repack := len(s.parts) != len(p.Instances) && len(s.world.textures) > 0
+	repack := false
 	for i, in := range p.Instances {
 		m := src.Meshes[in.Mesh]
 		if m == nil {
+			if src.SkipStale {
+				continue
+			}
 			return fmt.Errorf("dynamicgi: instance %d: missing mesh %d", i, in.Mesh)
 		}
 		item := part{Instance: in, mesh: m, params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}}}
 		if in.Material != 0 {
 			d := src.Materials[in.Material]
 			if d == nil {
+				if src.SkipStale {
+					continue
+				}
 				return fmt.Errorf("dynamicgi: instance %d: missing material %d", i, in.Material)
 			}
 			item.alpha, item.params, item.noShadow = d.Alpha, d.Params, d.NoCastShadows
@@ -201,8 +210,8 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 				return fmt.Errorf("dynamicgi: instance %d: %w", i, err)
 			}
 		}
-		if i < len(s.parts) {
-			prev := &s.parts[i]
+		if slot := len(s.staging); slot < len(s.parts) {
+			prev := &s.parts[slot]
 			if item.maps != prev.maps || item.maps != (textureSet{}) && (item.mesh != prev.mesh || item.Submesh != prev.Submesh) {
 				repack = true
 			} else {
@@ -214,6 +223,9 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		s.staging = append(s.staging, item)
 	}
 	w := &s.world
+	if len(s.parts) != len(s.staging) && len(w.textures) > 0 {
+		repack = true
+	}
 	geometryChanged := !slices.Equal(s.parts, s.staging) || !slices.Equal(s.morphs, p.Morphs) || !slices.Equal(s.palettes, p.Palettes) || !slices.Equal(s.joints, p.Joints)
 	lightsChanged := sun != w.sun || len(p.Lights) != len(w.lamps)
 	if !lightsChanged {

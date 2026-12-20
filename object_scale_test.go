@@ -132,8 +132,10 @@ func TestInstanceSpanUpdates(t *testing.T) {
 	}
 	w.fail = nil
 	check(0, 128)
-	p.Billboards = []gfx.Billboard{{}}
+	p.Billboards = []gfx.Billboard{{Position: mgl32.Vec3{0, 0, -2}}}
 	check(0, 129) // new allocation
+	check(0, 0)   // stationary billboard
+	p.Billboards[0].Spin = 1
 	check(128, 1)
 	p.Billboards = nil
 	check(0, 0)

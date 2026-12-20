@@ -294,6 +294,11 @@ func TestUnmorphedIsUntouched(t *testing.T) {
 		ops = append(ops, c.Op)
 	}
 	s.p.Instances[0].Mesh = s.mesh(ball())
+	// A new handle redraws the atlas once. Compare like-for-like warm
+	// frames below, and require identical pixels on the cold draw too.
+	if img := s.draw(); !bytes.Equal(img.Pix, want.Pix) || s.r.ShadowCacheStats().Rendered != s.r.cascades() {
+		t.Fatal("replacement mesh did not rebuild identical shadows")
+	}
 	for name, weights := range map[string][]gfx.MorphWeight{
 		"none": nil, "zero": {{Target: 0}}, "no such target": {{Target: 4, Weight: 1}, {Target: math.MaxUint32, Weight: 1}},
 		"not finite": {{Target: 0, Weight: nan}, {Target: 1, Weight: float32(math.Inf(1))}},

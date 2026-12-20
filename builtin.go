@@ -268,6 +268,13 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		return nil
 	}
 	write := func(layer int) error {
+		cache := &r.shadowCache
+		entry := &cache.layers[layer]
+		if entry.valid && entry.vp == t.shadowVP[layer] && entry.reach == t.shadowReach[layer] {
+			cache.stats.Reused++
+			return nil
+		}
+		cache.stats.Rendered++
 		var sp gpuShadowPass
 		sp.ViewProj = t.shadowVP[layer]
 		sp.Reach = t.shadowReach[layer]
@@ -281,7 +288,9 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 			Depth: gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}})
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, t.shadowG[layer])
+		skipped := r.stats.SkippedDraws
 		r.drawCasters(t.shadowVP[layer], t.shadowReach[layer], gpu)
+		*entry = shadowLayer{vp: sp.ViewProj, reach: sp.Reach, valid: cache.enabled && skipped == r.stats.SkippedDraws}
 		c.EndPass()
 		return nil
 	}

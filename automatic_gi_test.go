@@ -2,6 +2,7 @@ package render
 
 import (
 	"math"
+	"os"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -130,5 +131,61 @@ func TestAutomaticGIGrid(t *testing.T) {
 	last := v.Res[0]*v.Res[1]*v.Res[2] - 1
 	if seedProbe(&v, baked, last)[0][0] != 9 || seedProbe(&v, baked, 0)[0][0] != 0 {
 		t.Fatal("seed mapping")
+	}
+}
+
+func TestAutomaticGISettleAndUnload(t *testing.T) {
+	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	r := cloudRenderer(t)
+	if err := r.SetDynamicGI(GIConfig{Enabled: true, Rays: 8, ProbeBudget: 1}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := r.CreateMesh(cube())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := r.CreateMesh(cube())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := defaultMaterialDesc()
+	material, err := r.CreateMaterial(&d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := packet([]gfx.MeshID{stale, id, id}, 3)
+	p.Instances[1].Material = material
+	room := &gfx.IrradianceVolume{Res: [3]int{1, 1, 1}, SH: make([][4][3]float32, 1)}
+	p.Environment.Irradiance = room
+	if err := r.DestroyMesh(stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DestroyMaterial(material); err != nil {
+		t.Fatal(err)
+	}
+	for left := 3; left >= 0; left-- {
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Environment.Irradiance != room || len(p.Instances) != 3 {
+			t.Fatal("renderer changed packet")
+		}
+		if n, active := r.GIProgress(); !active || n != left {
+			t.Fatal("unexpected progress", n, active)
+		}
+		if s := r.Settled(0); s.PendingProbes != left || left > 0 && s.Settled {
+			t.Fatal("wrong probe count", s)
+		}
+	}
+	if err := r.SetDynamicGI(GIConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, active := r.GIProgress(); active || r.gi.vol != room || r.gi.filtered {
+		t.Fatal("did not return to room lighting")
 	}
 }

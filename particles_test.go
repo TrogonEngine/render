@@ -29,11 +29,11 @@ func TestParticleRuns(t *testing.T) {
 		{Light: .5, Scatter: 1, Round: 0}, {Shader: gfx.ParticleShaderOf("never added")},
 	}
 	for i, look := range []uint32{1, 2, 3, 4, 5, 0, 99} { // back to front
-		p.Billboards = append(p.Billboards, gfx.Billboard{Look: look, Center: mgl32.Vec3{0, 0, float32(i)}, Age: .25, Seconds: 2, Seed: .5, Spin: 1})
+		p.Billboards = append(p.Billboards, gfx.Billboard{Position: mgl32.Vec3{0, 0, -2}, Look: look, Center: mgl32.Vec3{0, 0, float32(i)}, Age: .25, Seconds: 2, Seed: .5, Spin: 1})
 	}
 	r.instData = make([]byte, len(p.Billboards)*instanceStride)
 	r.order = r.order[:0]
-	r.packQuads(p)
+	r.packQuads(p, &instanceUploads{}, 0)
 	mine := particlePrefix + "mine"
 	want := []quadRun{
 		{particleKey(mine, false, false), 0, 0, 2}, {particleKey(mine, false, true), 0, 2, 1},

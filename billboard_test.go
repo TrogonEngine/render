@@ -31,7 +31,7 @@ func TestBillboardBatch(t *testing.T) {
 	draw()
 	baseline := draw()
 	for i := range 900 {
-		p.Billboards = append(p.Billboards, gfx.Billboard{Emitter: uint32(i / 150), Position: mgl32.Vec3{0, 0, -float32(i)}})
+		p.Billboards = append(p.Billboards, gfx.Billboard{Emitter: uint32(i / 150), Position: mgl32.Vec3{0, 0, -float32(i + 1)}})
 	}
 	draw()
 	now := draw()
@@ -62,7 +62,7 @@ func TestQuadOrder(t *testing.T) {
 	}
 	r := Renderer{instData: make([]byte, len(p.Billboards)*instanceStride)}
 	for _, want := range [][5]int{{4, 3, 2, 1, 0}, {2, 3, 1, 4, 0}} {
-		r.packQuads(p)
+		r.packQuads(p, &instanceUploads{}, 0)
 		for i, d := range r.quadOrder {
 			if d.index != want[i] {
 				t.Fatal(r.quadOrder, want)
@@ -84,7 +84,7 @@ func TestGlassLayerPerView(t *testing.T) {
 		{Emitter: 2, Layer: 1, Right: mgl32.Vec3{1, 0, 0}, Up: mgl32.Vec3{0, 1, 0}},
 	}
 	r := Renderer{instData: make([]byte, 4*instanceStride)}
-	r.packQuads(p)
+	r.packQuads(p, &instanceUploads{}, 0)
 	for i, want := range []float32{1, 0, 0, 1} {
 		if got := math.Float32frombits(binary.LittleEndian.Uint32(r.instData[i*instanceStride+20:])); got != want {
 			t.Fatal("red channel", i, got)
