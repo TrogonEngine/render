@@ -342,22 +342,45 @@ fn support(o: vec3<f32>, lane: u32, radius: f32) {
     }
 }
 
-// Extend a local plane only when two rays agree. A lone triangle on a
-// curved receiver or a small prop should not block the entire grid cell.
-fn blockerPlane() -> vec4<f32> {
-    var wall = vec4<f32>(0.0);
+// Two octahedral coordinates of 12 bits each fit exactly into one f32.
+// Keep the distance in full precision so even very thin gaps stay distinct.
+fn packPlane(wall: vec4<f32>) -> vec2<f32> {
+    if (wall.w==0.0) { return vec2<f32>(0.0); }
+    let n = wall.xyz;
+    var e = n.xy/(abs(n.x)+abs(n.y)+abs(n.z));
+    if (n.z<0.0) {
+        e = (1.0-abs(e.yx))*select(vec2<f32>(-1.0),vec2<f32>(1.0),e>=vec2<f32>(0.0));
+    }
+    let q = round(clamp(e*0.5+0.5,vec2<f32>(0.0),vec2<f32>(1.0))*4095.0);
+    return vec2<f32>(q.x+4096.0*q.y,wall.w);
+}
+
+fn samePlane(a: vec4<f32>, b: vec4<f32>) -> bool {
+    return dot(a.xyz,b.xyz)>0.99999 && abs(a.w-b.w)<0.0001*max(1.0,a.w);
+}
+
+// Extend a local plane only when two rays agree. Keep two distinct
+// blockers at a corner even when many rays hit the nearer one.
+fn blockerPlanes() -> vec4<f32> {
+    var first = vec4<f32>(0.0);
+    var second = vec4<f32>(0.0);
     for (var i=0u;i<13u;i++) {
         let a = planes[i];
-        if (a.w==0.0 || (wall.w>0.0 && a.w>=wall.w)) { continue; }
+        if (a.w==0.0 || (second.w>0.0 && a.w>=second.w) ||
+            samePlane(a,first) || samePlane(a,second)) { continue; }
         for (var j=i+1u;j<14u;j++) {
-            let b = planes[j];
-            if (dot(a.xyz,b.xyz)>0.99999 && abs(a.w-b.w)<0.0001*max(1.0,a.w)) {
-                wall = a;
+            if (samePlane(a,planes[j])) {
+                if (first.w==0.0 || a.w<first.w) {
+                    second = first;
+                    first = a;
+                } else {
+                    second = a;
+                }
                 break;
             }
         }
     }
-    return wall;
+    return vec4<f32>(packPlane(first),packPlane(second));
 }
 
 var<workgroup> partial: array<SH,64>;
@@ -437,9 +460,10 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         if (filtered) {
             let pos = vec3<f32>(reach[0],reach[1],reach[2]);
             let neg = vec3<f32>(reach[3],reach[4],reach[5]);
-            let wall = blockerPlane();
+            let walls = blockerPlanes();
             var samples = 1.0;
-            if (prev.red.w>0.0 && all(abs(wall-prev.blue)<vec4<f32>(0.01)) &&
+            if (prev.red.w>0.0 && all(walls.xz==prev.blue.xz) &&
+                all(abs(walls.yw-prev.blue.yw)<vec2<f32>(0.01)) &&
                 all(abs(pos-prev.red.xyz)<vec3<f32>(0.01)) &&
                 all(abs(neg-prev.green.xyz)<vec3<f32>(0.01))) {
                 let old = probes[k];
@@ -453,7 +477,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                     result.blue = mix(old.blue,result.blue,1.0/samples);
                 }
             }
-            probes[k+count] = SH(vec4<f32>(pos,samples),vec4<f32>(neg,f32((phase+1u)%4u)),wall);
+            probes[k+count] = SH(vec4<f32>(pos,samples),vec4<f32>(neg,f32((phase+1u)%4u)),walls);
         }
         probes[k] = result;
     }

@@ -51,12 +51,11 @@ func TestVulkanDiagonalPartition(t *testing.T) {
 		Instances: []gfx.Instance{
 			{Mesh: cube, Color: white, Transform: mgl32.Translate3D(0, -.1, 0).Mul4(mgl32.Scale3D(5, .1, 5))},
 			{Mesh: cube, Color: white, Material: lamp, Transform: mgl32.Translate3D(-.8, 2, -.8).Mul4(mgl32.Scale3D(.65, .65, .65))},
-			{Mesh: cube, Color: white, Transform: mgl32.Translate3D(.4, 2, .4).Mul4(mgl32.HomogRotate3DY(math.Pi / 4)).Mul4(mgl32.Scale3D(7, 3, .01))},
 		},
 	}
-	sample := func(x float32) int {
+	sample := func(t *testing.T, x, z float32) int {
 		t.Helper()
-		p.Views[0].View = mgl32.LookAtV(vec{x, 3, x}, vec{x, 0, x}, vec{0, 0, -1})
+		p.Views[0].View = mgl32.LookAtV(vec{x, 3, z}, vec{x, 0, z}, vec{0, 0, -1})
 		for range 4 {
 			if err := r.Render(&p); err != nil {
 				t.Fatal(err)
@@ -71,11 +70,36 @@ func TestVulkanDiagonalPartition(t *testing.T) {
 		}
 		return int(img.NRGBAAt(32, 32).R)
 	}
-	near, far := sample(.25), sample(.58)
-	p.Instances = p.Instances[:2]
-	open := sample(.58)
-	t.Logf("diagonal partition: bright %d, dark %d, reopened %d", near, far, open)
-	if near < 40 || far > 2 || open < 40 {
-		t.Fatal("unexpected illumination at partition")
+
+	partition := gfx.Instance{Mesh: cube, Color: white, Transform: mgl32.Translate3D(.4, 2, .4).
+		Mul4(mgl32.HomogRotate3DY(math.Pi / 4)).Mul4(mgl32.Scale3D(7, 3, .01))}
+	// The nearer perpendicular wall at x-z=0.7 stays in place even
+	// when the original partition is removed. Keeping only the closest
+	// plane allows light to leak through the farther wall at x+z=0.8.
+	corner := gfx.Instance{Mesh: cube, Color: white, Transform: mgl32.Translate3D(.35, 2, -.35).
+		Mul4(mgl32.HomogRotate3DY(-math.Pi / 4)).Mul4(mgl32.Scale3D(7, 3, .01))}
+
+	check := func(t *testing.T, extraWall bool) {
+		t.Helper()
+		p.Instances = append(p.Instances, partition)
+		near, far := sample(t, .25, .25), sample(t, .58, .58)
+		if extraWall {
+			if side := sample(t, .53, -.53); side > 2 {
+				t.Errorf("light leaked through nearer wall: %d", side)
+			}
+		}
+		p.Instances = p.Instances[:len(p.Instances)-1]
+		open := sample(t, .58, .58)
+		t.Logf("diagonal partition: bright %d, dark %d, reopened %d", near, far, open)
+		if near < 40 || far > 2 || open < 40 {
+			t.Fatal("unexpected illumination at partition")
+		}
 	}
+	t.Run("single", func(t *testing.T) { check(t, false) })
+	t.Run("corner", func(t *testing.T) {
+		// Keep the entire emitter on the lit side of both walls.
+		p.Instances[1].Transform = mgl32.Translate3D(-1.2, 2, -.55).Mul4(mgl32.Scale3D(.65, .65, .65))
+		p.Instances = append(p.Instances[:2], corner)
+		check(t, true)
+	})
 }

@@ -73,11 +73,12 @@ first pair's latitudes. A large color or blocker change discards old
 samples. A converged scene stops submitting probe work until an input changes.
 
 For each updated probe, six axis rays and eight diagonal rays measure
-visibility. The renderer keeps the axis distances and the nearest angled
-plane confirmed by at least two rays within one cell diagonal. Receivers
-across that plane get less weight from the probe. This uses the existing
-history buffer. Small blockers that fall between rays and corners with
-multiple angled partitions can still leak light.
+visibility. The renderer keeps the axis distances and the nearest two
+distinct angled planes confirmed by at least two rays each within one
+cell diagonal. Receivers across either plane get less weight from that
+probe. Each normal uses two 12-bit octahedral coordinates so both planes
+fit in the existing history buffer. Small blockers between rays and
+additional angled walls in the same cell can still leak light.
 
 Room bounds come from `Environment.Irradiance`. Baked light fills unvisited
 cells, then computed light replaces it. Otherwise the grid covers a snapped

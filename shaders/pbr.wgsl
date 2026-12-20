@@ -298,6 +298,22 @@ fn box_project(world: vec3<f32>, dir: vec3<f32>, p: Probe) -> vec3<f32> {
 }
 #include "screen_shadows.wgsl"
 
+// Decode one of the two angled blockers stored by dynamicgi.packPlane.
+fn gi_wall_weight(wall: vec2<f32>, delta: vec3<f32>, cell: vec3<f32>) -> f32 {
+    if (wall.y<=0.0) { return 1.0; }
+    let bits = u32(wall.x);
+    let e = vec2<f32>(f32(bits&4095u),f32(bits>>12u))*(2.0/4095.0)-1.0;
+    var n = vec3<f32>(e,1.0-abs(e.x)-abs(e.y));
+    if (n.z<0.0) {
+        let signXY = select(vec2<f32>(-1.0),vec2<f32>(1.0),e>=vec2<f32>(0.0));
+        n = vec3<f32>((1.0-abs(e.yx))*signXY,n.z);
+    }
+    n = normalize(n);
+    let thickness = max(length(cell*n),0.001);
+    let crossed = dot(delta,n)-wall.y;
+    return 1.0-smoothstep(0.005,0.12,crossed/thickness);
+}
+
 // E(n)/pi from the irradiance volume at p: its probes' coefficients
 // interpolated trilinearly (clamped to the box), evaluated at n.
 fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -336,12 +352,9 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
                 weight *= 1.0-smoothstep(0.01,0.23,max(beyond.x,max(beyond.y,beyond.z)));
                 // A diagonal wall can cut a cell before any single
                 // coordinate of the receiver exceeds the axial reach.
-                let wall = gi_probes[hist+2u];
-                if (wall.w>0.0) {
-                    let thickness = max(length(cell*wall.xyz),0.001);
-                    let crossed = dot(delta,wall.xyz)-wall.w;
-                    weight *= 1.0-smoothstep(0.005,0.12,crossed/thickness);
-                }
+                let walls = gi_probes[hist+2u];
+                weight *= gi_wall_weight(walls.xy,delta,cell);
+                weight *= gi_wall_weight(walls.zw,delta,cell);
             }
             total += weight;
         }
