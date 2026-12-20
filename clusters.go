@@ -28,16 +28,19 @@ const (
 	// clusterLogRange is ln(clusterFar/clusterNear), checked by
 	// TestClusterLogRange (math.Log is not a constant).
 	clusterLogRange = 8.517193191416238
-	// One bit per selected light. Each cell header holds the word offset
-	// and a mask of the words with at least one light.
-	clusterWords      = (MaxLights + 31) / 32
-	clusterIndexBytes = clusterCount * clusterWords * 4
 )
+
+// Each word holds 32 lights. A power-of-two stride keeps a cell in a
+// single 64-lane compute group, even for a nonstandard light budget.
+func clusterWords(budget int) int {
+	return 1 << bits.Len(uint((budget-1)/32))
+}
 
 // lightBuffers are the lights of a view or of the probe captures and
 // their clusters: storage buffers of the lit pass's bind group, and the
 // CPU-side arrays that fill them, reused every frame.
 type lightBuffers struct {
+	words                     int // u32 masks per cluster
 	gpu                       *viewClusterGPU
 	onGPU                     bool
 	lights, clusters, indices gfx.BufferID
@@ -83,7 +86,8 @@ func noClusters() clusterSpan { return clusterSpan{x0: 1} }
 
 func (s clusterSpan) empty() bool { return s.x1 < s.x0 || s.y1 < s.y0 || s.z1 < s.z0 }
 
-func (lb *lightBuffers) create(dev gfx.Device, label string) error {
+func (lb *lightBuffers) create(dev gfx.Device, label string, budget int) error {
+	lb.words = clusterWords(budget)
 	lb.pending = true
 	var err error
 	for _, b := range []struct {
@@ -91,9 +95,9 @@ func (lb *lightBuffers) create(dev gfx.Device, label string) error {
 		name string
 		size uint64
 	}{
-		{&lb.lights, ".lights", MaxLights * gpuLightSize},
+		{&lb.lights, ".lights", uint64(budget) * gpuLightSize},
 		{&lb.clusters, ".clusters", clusterCount * 8},
-		{&lb.indices, ".light_index", clusterIndexBytes},
+		{&lb.indices, ".light_index", uint64(clusterCount * lb.words * 4)},
 	} {
 		if *b.dst, err = dev.CreateBuffer(&gfx.BufferDesc{Label: label + b.name, Size: b.size,
 			Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
@@ -317,9 +321,12 @@ func clusterGrid() (grid, z mgl32.Vec4) {
 func (lb *lightBuffers) fill() {
 	n := lb.len()
 	if lb.indexData == nil {
+		if lb.words == 0 {
+			lb.words = clusterWords(DefaultLocalLights)
+		}
 		lb.indexData = []byte{} // headers initialized, no light storage yet
 		for c := range clusterCount {
-			binary.LittleEndian.PutUint32(lb.clusterData[c*8:], uint32(c*clusterWords))
+			binary.LittleEndian.PutUint32(lb.clusterData[c*8:], uint32(c*lb.words))
 		}
 	} else if !lb.dirty && lb.filled == n {
 		return
@@ -327,26 +334,26 @@ func (lb *lightBuffers) fill() {
 	// The tail after the previous upload already contains zeros.
 	clear(lb.indexData)
 	if n > 0 && cap(lb.indexData) == 0 {
-		lb.indexData = make([]byte, clusterIndexBytes)
+		lb.indexData = make([]byte, clusterCount*lb.words*4)
 	}
 	lb.indexData = lb.indexData[:cap(lb.indexData)]
 	for c := range clusterCount {
-		lb.clusterData[c*8+4] = 0
+		binary.LittleEndian.PutUint32(lb.clusterData[c*8+4:], 0)
 	}
 	for k := range lb.bins[:n] {
 		// The buffers are little-endian. Set the bit in its byte directly.
-		light, word := byte(1<<(k%8)), byte(1<<(k/32))
+		light, word := byte(1<<(k%8)), byte(1<<((k/32)%8))
 		for _, c := range lb.bins[k].hits {
-			lb.indexData[int(c)*clusterWords*4+k/8] |= light
-			lb.clusterData[int(c)*8+4] |= word
+			lb.indexData[int(c)*lb.words*4+k/8] |= light
+			lb.clusterData[int(c)*8+4+k/256] |= word
 		}
 	}
 	// The shader never reads words absent from the header mask. A probe
 	// capture, for instance, uses only cell zero.
 	end := 0
 	for c := clusterCount - 1; c >= 0; c-- {
-		if mask := lb.clusterData[c*8+4]; mask != 0 {
-			end = (c*clusterWords + bits.Len8(mask)) * 4
+		if mask := binary.LittleEndian.Uint32(lb.clusterData[c*8+4:]); mask != 0 {
+			end = (c*lb.words + bits.Len32(mask)) * 4
 			break
 		}
 	}

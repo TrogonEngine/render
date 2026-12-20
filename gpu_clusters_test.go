@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -36,11 +37,11 @@ func (d *readableClusterDevice) Submit(l *gfx.CommandList) (gfx.SubmissionIndex,
 	return d.Device.Submit(l)
 }
 
-func clusterPacket() *gfx.FramePacket {
+func clusterPacketForBudget(budget int) *gfx.FramePacket {
 	p := packet(nil, 0)
 	p.Views[0].Proj = gfx.PerspectiveReverseZ(1, 16./9, .1)
-	for i := range MaxLights {
-		p.Lights = append(p.Lights, gfx.Light{Type: gfx.LightType(i % 2), Position: mgl32.Vec3{float32(i%16) - 8, 2, -float32(i/16) - 1}, Intensity: 1, Range: 5, Direction: mgl32.Vec3{0, -1, -1}, Color: mgl32.Vec3{1, 1, 1}})
+	for i := range budget {
+		p.Lights = append(p.Lights, gfx.Light{Type: gfx.LightType(i % 2), Position: mgl32.Vec3{float32(i%16) - 8, 2, -float32(i/16%16) - 1}, Intensity: 1, Range: 5, Direction: mgl32.Vec3{0, -1, -1}, Color: mgl32.Vec3{1, 1, 1}})
 	}
 	return p
 }
@@ -48,7 +49,7 @@ func clusterPacket() *gfx.FramePacket {
 func TestClusterComputeFallback(t *testing.T) {
 	r, d := newRenderer(t, null.Config{}, Config{GPUClusters: true})
 	defer closeAll(t, r, d)
-	if err := r.Render(clusterPacket()); err != nil {
+	if err := r.Render(clusterPacketForBudget(DefaultLocalLights)); err != nil {
 		t.Fatal(err)
 	}
 	if r.GPUClusterStats() != (GPUClusterStats{}) || r.views[0].lb.gpu != nil || len(r.views[0].lb.indexData) == 0 {
@@ -69,8 +70,16 @@ func TestVulkanClusterLists(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	for _, budget := range []int{DefaultLocalLights, 333, 512, MaxLights} {
+		t.Run(strconv.Itoa(budget), func(t *testing.T) {
+			testVulkanClusterBudget(t, dev, budget)
+		})
+	}
+}
+
+func testVulkanClusterBudget(t *testing.T, dev *wgpu.Device, budget int) {
 	d := &readableClusterDevice{Device: dev}
-	r, err := New(d, Config{GPUClusters: true, ShadowSize: 64, ProbeSize: 16, NoBackgroundPrewarm: true})
+	r, err := New(d, Config{LocalLights: budget, GPUClusters: true, ShadowSize: 64, ProbeSize: 16, NoBackgroundPrewarm: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,9 +91,9 @@ func TestVulkanClusterLists(t *testing.T) {
 	if err := r.PrewarmBuiltins(); err != nil {
 		t.Fatal(err)
 	}
-	p := clusterPacket()
+	p := clusterPacketForBudget(budget)
 	headers := make([]byte, clusterCount*8)
-	ids := make([]byte, clusterIndexBytes)
+	ids := make([]byte, clusterCount*clusterWords(budget)*4)
 	draw := func(want GPUClusterStats) {
 		t.Helper()
 		if err := r.Render(p); err != nil {
@@ -107,11 +116,11 @@ func TestVulkanClusterLists(t *testing.T) {
 		for i := range clusterCount {
 			start := int(binary.LittleEndian.Uint32(headers[i*8:]))
 			words := binary.LittleEndian.Uint32(headers[i*8+4:])
-			if start != clusterWords*i {
+			if start != lb.words*i {
 				t.Fatalf("%s: cluster %d starts at word %d", stage, i, start)
 			}
 			x, y, z := int32(i%clusterTilesX), int32(i/clusterTilesX%clusterTilesY), int32(i/(clusterTilesX*clusterTilesY))
-			var want [clusterWords]uint32
+			var want [MaxLights / 32]uint32
 			var present uint32
 			for j := range lb.len() {
 				b := &lb.bins[j]
@@ -126,7 +135,7 @@ func TestVulkanClusterLists(t *testing.T) {
 			if words != present {
 				t.Fatalf("%s: cluster %d active words %08b want %08b", stage, i, words, present)
 			}
-			for j, mask := range want {
+			for j, mask := range want[:lb.words] {
 				if got := binary.LittleEndian.Uint32(ids[(start+j)*4:]); got != mask {
 					t.Fatalf("%s: cluster %d word %d got %08x want %08x", stage, i, j, got, mask)
 				}
@@ -220,17 +229,17 @@ func TestVulkanClusterLists(t *testing.T) {
 
 	// View 1 took the CPU fallback during allocation. Fill all cells in
 	// both views. The old shared index limit starved the triangle's depth
-	// slice. Only the last light contributes blue, testing bit 31 of word 7.
+	// slice. Only the last light contributes blue, testing the last selected slot.
 	p.Views = append(p.Views, p.Views[0])
 	l.Position[2] = -2.4
 	l.Range = 1000
 	l.Color = mgl32.Vec3{1, 0, 0}
 	p.Lights = p.Lights[:0]
-	for range MaxLights {
+	for range budget {
 		p.Lights = append(p.Lights, l)
 	}
 	red := pixels(fresh)
-	p.Lights[MaxLights-1].Color = mgl32.Vec3{0, 0, 1}
+	p.Lights[budget-1].Color = mgl32.Vec3{0, 0, 1}
 	gpu := pixels(cached)
 	other := make([]byte, len(gpu))
 	if err := r.ReadView(1, other); err != nil {
@@ -244,5 +253,118 @@ func TestVulkanClusterLists(t *testing.T) {
 			return
 		}
 	}
-	t.Fatal("light 255 did not illuminate the surface")
+	t.Fatalf("light %d did not illuminate the surface", budget-1)
+}
+
+func TestClusterLocalLightBudgets(t *testing.T) {
+	for _, budget := range []int{-1, MaxLights + 1} {
+		d := null.New(null.Config{})
+		if r, err := New(d, Config{LocalLights: budget}); err == nil {
+			r.Close()
+			t.Errorf("accepted invalid light budget %d", budget)
+		}
+		d.Close()
+	}
+	for _, budget := range []int{0, 1, 31, 32, 33, 255, 257, 512, 769, MaxLights} {
+		t.Run(strconv.Itoa(budget), func(t *testing.T) {
+			r, d := newRenderer(t, null.Config{}, Config{LocalLights: budget, ProbeSize: 16})
+			defer closeAll(t, r, d)
+			want := budget
+			if want == 0 {
+				want = DefaultLocalLights
+			}
+			probe, err := r.CreateProbe("room")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := packet(nil, 0)
+			p.Probes = []gfx.ProbePlacement{{Probe: probe, BoxMin: mgl32.Vec3{-1, -1, -1}, BoxMax: mgl32.Vec3{1, 1, 1}}}
+			for range want + 3 {
+				p.Lights = append(p.Lights, gfx.Light{Type: gfx.LightPoint, Position: mgl32.Vec3{0, 0, -2}, Range: 1000, Color: mgl32.Vec3{1, 1, 1}, Intensity: 1})
+			}
+			// Admit the brightest late arrival before the dimmer ties.
+			p.Lights[want+2].Intensity = 10
+			if err := r.Render(p); err != nil {
+				t.Fatal(err)
+			}
+			if stats := r.Stats().Lights; stats.Lights != want || stats.Overflow != 3 || stats.ClusterOverflow != 0 {
+				t.Fatal(stats)
+			}
+			v := &r.views[0]
+			if v.picked[want+2] != v.frames || v.picked[want-1] == v.frames {
+				t.Fatal("budget ignored light priority")
+			}
+			for _, lb := range []*lightBuffers{&v.lb, &r.shared.capLights} {
+				ids := clusterList(t, lb, 0)
+				if len(ids) != want || int(ids[want-1]) != want-1 {
+					t.Fatalf("wrong cluster: %d lights, want %d", len(ids), want)
+				}
+			}
+			// Returning to a tiny packet must clear the high occupancy bits.
+			p.Lights = p.Lights[:1]
+			if err := r.Render(p); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(clusterList(t, &r.views[0].lb, 0)); n != 1 {
+				t.Fatalf("stale lights: %d", n)
+			}
+		})
+	}
+}
+
+// Measure moving-camera clustering and submission without mesh shading.
+// Wait for the last submission so the benchmark includes queued GPU work.
+func BenchmarkVulkanLightBudget(b *testing.B) {
+	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		b.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan, NoFallback: true})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer dev.Close()
+	for _, budget := range []int{DefaultLocalLights, 512, MaxLights} {
+		for _, gpu := range []bool{false, true} {
+			name := "CPU"
+			if gpu {
+				name = "GPU"
+			}
+			b.Run(strconv.Itoa(budget)+"/"+name, func(b *testing.B) {
+				r, err := New(dev, Config{LocalLights: budget, GPUClusters: gpu, ShadowSize: 64, ProbeSize: 16, NoBackgroundPrewarm: true})
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer r.Close()
+				if err := r.PrewarmBuiltins(); err != nil {
+					b.Fatal(err)
+				}
+				p := clusterPacketForBudget(budget)
+				draw := func() {
+					p.Frame++
+					p.Views[0].View = mgl32.Translate3D(float32(p.Frame%100)*.01, 0, 0)
+					if err := r.Render(p); err != nil {
+						b.Fatal(err)
+					}
+				}
+				for range 30 {
+					draw()
+				}
+				if err := dev.Wait(r.last); err != nil {
+					b.Fatal(err)
+				}
+				if gpu && r.GPUClusterStats().Dispatched != 1 {
+					b.Fatal("GPU clustering unavailable")
+				}
+				b.ResetTimer()
+				for range b.N {
+					draw()
+				}
+				if err := dev.Wait(r.last); err != nil {
+					b.Fatal(err)
+				}
+				b.StopTimer()
+				b.ReportMetric(float64(r.Stats().Lights.Lights), "lights/frame")
+			})
+		}
+	}
 }

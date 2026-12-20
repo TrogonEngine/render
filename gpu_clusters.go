@@ -2,6 +2,7 @@ package render
 
 import (
 	"errors"
+	"math/bits"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
@@ -16,10 +17,11 @@ type GPUClusterStats struct {
 // GPUClusterStats returns the last frame's dispatch and reuse counts.
 func (r *Renderer) GPUClusterStats() GPUClusterStats { return r.clusterCompute.stats }
 
-const (
-	gpuClusterGroups    = clusterCount / 8
-	gpuClusterThreshold = 64
-)
+const gpuClusterThreshold = 64
+
+func (lb *lightBuffers) clusterGroups() uint32 {
+	return uint32(clusterCount * lb.words / 64)
+}
 
 type clusterPipeline struct {
 	layout gfx.BindGroupLayoutID
@@ -48,17 +50,17 @@ func (s *clusterPipeline) free(r *Renderer) {
 	*s = clusterPipeline{}
 }
 
-func (r *Renderer) clusterSupported() bool {
+func (lb *lightBuffers) clusterSupported(r *Renderer) bool {
 	return r.cfg.GPUClusters && !r.clusterCompute.failed && r.dev.Caps().Backend == gfx.BackendVulkan &&
 		r.limits.MaxStorageBuffersPerShaderStage >= 4 && r.cullLimit() >= clusterCount*gpuClusterBoxSize &&
-		r.limits.MaxComputeWorkgroupsPerDimension >= gpuClusterGroups && r.limits.MaxComputeWorkgroupStorageSize >= 256 &&
+		r.limits.MaxComputeWorkgroupsPerDimension >= uint64(lb.clusterGroups()) && r.limits.MaxComputeWorkgroupStorageSize >= 256 &&
 		r.checkWorkgroup("light clusters", 64, 1) == nil
 }
 
 // Both paths write the same masks. Failed compute setup leaves the CPU
 // buffers ready for use without rebuilding the lit bind group.
 func (lb *lightBuffers) enableGPU(r *Renderer) error {
-	if !r.clusterSupported() {
+	if !lb.clusterSupported(r) {
 		return nil
 	}
 	s := &r.clusterCompute
@@ -94,7 +96,7 @@ func (lb *lightBuffers) enableGPU(r *Renderer) error {
 		size uint64
 	}{
 		{&g.boxes, "cluster.boxes", clusterCount * gpuClusterBoxSize},
-		{&g.lights, "cluster.lights", MaxLights * gpuClusterLightSize},
+		{&g.lights, "cluster.lights", uint64(r.cfg.LocalLights) * gpuClusterLightSize},
 	} {
 		id, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: buf.name, Size: buf.size, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemUniform})
 		if err != nil {
@@ -109,7 +111,7 @@ func (lb *lightBuffers) enableGPU(r *Renderer) error {
 	}
 	g.group = group
 	g.boxData = make([]byte, clusterCount*gpuClusterBoxSize)
-	g.lightData = make([]byte, MaxLights*gpuClusterLightSize)
+	g.lightData = make([]byte, r.cfg.LocalLights*gpuClusterLightSize)
 	lb.gpu = g
 	return nil
 }
@@ -172,6 +174,7 @@ func (lb *lightBuffers) dispatch(r *Renderer) error {
 			light.SpanMin[3] = clusterTilesX
 			light.SpanMax[3] = clusterTilesY
 			light.Cone[2] = float32(n)
+			light.Cone[3] = float32(bits.TrailingZeros(uint(lb.words)))
 		}
 		light.Encode(g.lightData[i*gpuClusterLightSize:])
 	}
@@ -181,7 +184,7 @@ func (lb *lightBuffers) dispatch(r *Renderer) error {
 	r.cmds.BeginCompute()
 	r.cmds.SetPipeline(s.pipe)
 	r.cmds.SetBindGroup(0, g.group)
-	r.cmds.Dispatch(gpuClusterGroups, 1, 1)
+	r.cmds.Dispatch(lb.clusterGroups(), 1, 1)
 	r.cmds.EndPass()
 	g.valid = true
 	lb.dirty = false

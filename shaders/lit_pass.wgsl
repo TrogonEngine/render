@@ -7,8 +7,8 @@
 @group(1) @binding(4) var brdf_lut: texture_2d<f32>;
 @group(1) @binding(5) var ao_map: texture_2d<f32>;
 @group(1) @binding(6) var clamp_sampler: sampler;
-// Each cluster holds the offset and presence mask of eight u32 words.
-// A set bit in a word selects one of up to 256 lights, brightest first.
+// Each cluster holds the offset and presence mask of up to 32 u32 words.
+// A set bit in a word selects one of up to 1,024 lights, brightest first.
 @group(1) @binding(7) var<storage, read> lights: array<Light>;
 @group(1) @binding(8) var<storage, read> clusters: array<vec2<u32>>;
 @group(1) @binding(9) var<storage, read> light_index: array<u32>;

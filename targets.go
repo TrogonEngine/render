@@ -468,7 +468,7 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		return err
 	}
 	if t.lb.lights == 0 {
-		if err := t.lb.create(r.dev, label); err != nil {
+		if err := t.lb.create(r.dev, label, r.cfg.LocalLights); err != nil {
 			return err
 		}
 		if err := t.lb.enableGPU(r); err != nil {

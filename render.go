@@ -50,10 +50,12 @@ const (
 	// MaxProbes is how many room probes can exist at once; a packet
 	// places at most this many.
 	MaxProbes = 8
-	// MaxLights is how many point and spot lights a view shades: the
-	// brightest at the camera, binned into clusters so each pixel shades
-	// only the lights that reach it (decision 0006, option A).
-	MaxLights = 256
+	// DefaultLocalLights is the camera and reflection capture budget
+	// when Config.LocalLights is zero.
+	DefaultLocalLights = 256
+	// MaxLights is the largest local light budget. Each cluster's u32
+	// presence mask selects up to 32 words of 32 lights each.
+	MaxLights = 1024
 	// MaxShadowSlots is how many shadow maps a view has for its point and
 	// spot lights: a shadowed spot takes one, a shadowed point light six
 	// (one per cube face). A light that does not fit is drawn unshadowed.
@@ -127,6 +129,10 @@ type Config struct {
 	// GPUShadowCulling compacts large caster batches on the GPU before each
 	// shadow layer. Unsupported devices and small draws use CPU culling.
 	GPUShadowCulling bool
+	// LocalLights limits point and spot lights per view and reflection
+	// capture. Zero uses DefaultLocalLights. Values 1 to MaxLights select
+	// the brightest lights in range. Shadow slots have a separate budget.
+	LocalLights int
 	// GPUClusters bins lights in compute on supported Vulkan devices for
 	// perspective views of packets with at least 64 local lights.
 	GPUClusters bool
@@ -303,6 +309,12 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 		return nil, err
 	}
 	cfg.DynamicGI = giConfig
+	if cfg.LocalLights < 0 || cfg.LocalLights > MaxLights {
+		return nil, fmt.Errorf("render: LocalLights must be between 0 and %d, got %d", MaxLights, cfg.LocalLights)
+	}
+	if cfg.LocalLights == 0 {
+		cfg.LocalLights = DefaultLocalLights
+	}
 	if cfg.DeferredBytes == 0 {
 		cfg.DeferredBytes = DefaultDeferredBytes
 	}

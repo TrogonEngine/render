@@ -1,4 +1,4 @@
-// Eight lanes per cell, in brightest-first order. Each lane handles a
+// One to 32 lanes per cell, in brightest-first order. Each lane handles a
 // contiguous group of 32 lights. Fixed capacity keeps all selected lights
 // even if every cell is lit, without a global allocator or CPU readback.
 struct ClusterBox {
@@ -37,8 +37,10 @@ var<workgroup> present: array<u32,64>;
 @compute @workgroup_size(64)
 fn cs_clusters(@builtin(global_invocation_id) id: vec3<u32>,
                @builtin(local_invocation_index) lane: u32) {
-    let cell = id.x/8u;
-    let chunk = lane%8u;
+    let shift = u32(cell_lights[0].cone.w);
+    let stride = 1u<<shift;
+    let cell = id.x>>shift;
+    let chunk = lane & (stride-1u);
 
     let width = cell_lights[0].span_min.w;
     let height = cell_lights[0].span_max.w;
@@ -56,7 +58,7 @@ fn cs_clusters(@builtin(global_invocation_id) id: vec3<u32>,
     workgroupBarrier();
     if (chunk==0u) {
         var words = 0u;
-        for (var i=0u; i<8u; i++) { words |= present[lane+i]; }
+        for (var i=0u; i<stride; i++) { words |= present[lane+i]; }
         cell_ranges[cell] = vec2<u32>(id.x,words);
     }
 }

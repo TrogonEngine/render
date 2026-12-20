@@ -32,7 +32,7 @@ func clusterList(t *testing.T, lb *lightBuffers, cell int) []uint32 {
 	header := lb.clusterData[cell*8:]
 	start := binary.LittleEndian.Uint32(header)
 	mask := binary.LittleEndian.Uint32(header[4:])
-	if int(start) != cell*clusterWords || mask >= 1<<clusterWords {
+	if int(start) != cell*lb.words || mask>>lb.words != 0 {
 		t.Fatalf("cell %d: invalid header %d %#x", cell, start, mask)
 	}
 	var ids []uint32
@@ -70,7 +70,7 @@ func TestClustersCoverLights(t *testing.T) {
 	inv := proj.Mul4(view).Inv()
 	var lights []gfx.Light
 	const spots = 100
-	for range MaxLights - spots - 1 {
+	for range DefaultLocalLights - spots - 1 {
 		lights = append(lights, gfx.Light{Type: gfx.LightPoint, Intensity: 1,
 			Position: mgl32.Vec3{rng.Float32()*30 - 15, rng.Float32()*6 - 1, rng.Float32()*40 - 35},
 			Range:    0.2 + rng.Float32()*rng.Float32()*8})
@@ -159,7 +159,7 @@ func TestClustersHoldLightsAroundCamera(t *testing.T) {
 		if exact {
 			lb.setView(view, proj)
 		}
-		for range MaxLights {
+		for range DefaultLocalLights {
 			p := mgl32.Vec3{rng.Float32()*6 - 3, rng.Float32()*3 - 1.5, rng.Float32()*-6 + 0.5}
 			l := gfx.Light{Intensity: 1, Range: 0.6, Position: p}
 			if rng.IntN(6) == 0 {
@@ -220,7 +220,7 @@ func BenchmarkClusterMovingView(b *testing.B) { benchmarkClusters(b, true) }
 func benchmarkClusters(b *testing.B, move bool) {
 	view := mgl32.LookAtV(mgl32.Vec3{0, 3, 6}, mgl32.Vec3{}, mgl32.Vec3{0, 1, 0})
 	proj := gfx.PerspectiveReverseZ(1, 16.0/9, 0.1)
-	lights := make([]gfx.Light, MaxLights)
+	lights := make([]gfx.Light, DefaultLocalLights)
 	for i := range lights {
 		lights[i] = gfx.Light{Type: gfx.LightType(i % 2), Position: mgl32.Vec3{float32(i%16) - 8, 2, -float32(i / 16)}, Range: 5, Intensity: 1}
 	}
@@ -260,7 +260,7 @@ func scalarClusterHit(v volume, b *clusterBounds) bool {
 // all entries beyond the old list capacity. Reuse the same view across frames.
 func TestClusterBinEquivalence(t *testing.T) {
 	rng := rand.New(rand.NewPCG(15, 6))
-	lights := make([]gfx.Light, MaxLights)
+	lights := make([]gfx.Light, DefaultLocalLights)
 	for i := range lights {
 		lights[i] = gfx.Light{
 			Type:     gfx.LightType(i % 2),
@@ -309,7 +309,7 @@ func TestClusterBinEquivalence(t *testing.T) {
 			}
 			total += len(list)
 		}
-		if n == 0 && len(lb.indexData) != 0 || capture && len(lb.indexData) > clusterWords*4 {
+		if n == 0 && len(lb.indexData) != 0 || capture && len(lb.indexData) > lb.words*4 {
 			t.Fatalf("%s: unexpected %d uploaded bytes", stage, len(lb.indexData))
 		}
 		return total
@@ -318,20 +318,20 @@ func TestClusterBinEquivalence(t *testing.T) {
 	if cap(lb.indexData) != 0 {
 		t.Fatal("allocated masks for empty view")
 	}
-	check("initial", MaxLights, false)
-	check("static", MaxLights, false)
+	check("initial", DefaultLocalLights, false)
+	check("static", DefaultLocalLights, false)
 	lights[4].Position[2] -= 1
 	lights[7].Outer = .25
-	check("move and narrow", MaxLights, false)
+	check("move and narrow", DefaultLocalLights, false)
 	lights[4], lights[7] = lights[7], lights[4]
-	check("reorder", MaxLights, false)
+	check("reorder", DefaultLocalLights, false)
 	view[12] = 1
-	check("view", MaxLights, false)
+	check("view", DefaultLocalLights, false)
 	proj[8], proj[9] = .1, -.1
 	check("off-centre", 5, false)
-	check("restore slots", MaxLights, false)
+	check("restore slots", DefaultLocalLights, false)
 	check("no lights", 0, false)
-	check("capture", MaxLights, true)
+	check("capture", DefaultLocalLights, true)
 	proj = mgl32.Ident4()
 	check("orthographic", 16, false)
 	proj = gfx.PerspectiveReverseZ(1, 16.0/9, .1)
@@ -339,12 +339,12 @@ func TestClusterBinEquivalence(t *testing.T) {
 		lights[i] = gfx.Light{Range: 1000}
 	}
 	for _, stage := range []string{"dense", "repeat dense"} {
-		if got := check(stage, MaxLights, false); got != clusterCount*MaxLights {
+		if got := check(stage, DefaultLocalLights, false); got != clusterCount*DefaultLocalLights {
 			t.Fatalf("%s: %d references, want every light in every cluster", stage, got)
 		}
 	}
 	check("shrink to one word", 1, true)
-	check("grow after capture", MaxLights, false)
+	check("grow after capture", DefaultLocalLights, false)
 }
 
 type clusterRecorder struct {

@@ -425,7 +425,10 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			min(max(l.Position[1], pl.BoxMin[1]), pl.BoxMax[1]),
 			min(max(l.Position[2], pl.BoxMin[2]), pl.BoxMax[2]),
 		}
-		if n == MaxLights || near.Sub(l.Position).Len() > effectiveRange(l) {
+		if n == r.cfg.LocalLights {
+			break
+		}
+		if near.Sub(l.Position).Len() > effectiveRange(l) {
 			continue
 		}
 		lb.add(l, -1, clusterSpan{})

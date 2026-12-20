@@ -46,7 +46,7 @@ func effectiveRange(l *gfx.Light) float32 {
 // brightest there first, with a bonus for those picked last frame (picked
 // holds the frame each was last picked; frame is now), ties broken by
 // index; lights with no light are left out. The caller takes the first
-// MaxLights that reach its view.
+// lights that reach its view, up to the configured budget.
 func (r *Renderer) selectLights(lights []gfx.Light, eye mgl32.Vec3, picked []uint64, frame uint64) []int32 {
 	s := &r.lightSel
 	s.order = s.order[:0]
@@ -143,7 +143,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	if len(t.picked) < len(p.Lights) {
 		t.picked = append(t.picked, make([]uint64, len(p.Lights)-len(t.picked))...)
 	}
-	// The brightest lights that reach the view, up to MaxLights.
+	// The brightest lights that reach the view, up to the view budget.
 	order := r.selectLights(p.Lights, f.CameraPos.Vec3(), t.picked, t.frames)
 	near := projNear(v.Proj)
 	lb := &t.lb
@@ -157,7 +157,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		if span.empty() {
 			continue
 		}
-		if n == MaxLights {
+		if n == r.cfg.LocalLights {
 			r.stats.Lights.Overflow++
 			continue
 		}

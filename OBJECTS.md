@@ -206,15 +206,29 @@ The light grid retains each selected light's intersecting clusters. It
 reuses light masks when only the light color, intensity or
 shadow slot changes and the effective range stays constant.
 
+Set `Config.LocalLights` to choose how many point and spot lights each
+camera or reflection capture can select. Zero uses 256. The renderer
+accepts budgets from 1 to 1,024. The CPU selects the brightest lights
+in range. Every cluster can hold every selected light. `Stats().Lights.Overflow`
+counts lights beyond the camera budget. The shadow budget stays at 12 slots.
+
 Set `Config.GPUClusters` to bin lights on supported Vulkan devices for
-perspective views with at least 64 local lights in the packet. The CPU
-still selects the brightest lights. Both paths use 256 bits per cell
-so even if every selected light reaches every cell, no light is lost.
-The masks take 108 KiB per view. The compute path needs an additional
-182 KiB per enabled view for bounds and light records. The option defaults
+perspective views with at least 64 local lights in the packet. It defaults
 to off. Small packets, probe captures, unsupported devices and failed
 optional allocations use CPU binning. `Renderer.GPUClusterStats()` reports
 how many views dispatched compute or reused existing GPU lists last frame.
+
+| Local light budget | Masks per view | Light records per view | Extra compute buffers per enabled view |
+| --- | --- | --- | --- |
+| 256 | 108 KiB | 16 KiB | 182 KiB |
+| 512 | 216 KiB | 32 KiB | 202 KiB |
+| 1,024 | 432 KiB | 64 KiB | 242 KiB |
+
+Each view also uses 27 KiB for cell headers. For custom budgets the number
+of 32-bit words per cell rounds up to a power of two. Measure clustering
+and submission on a moving camera with no mesh draws using
+`GOD3_GFX_BACKEND=vulkan go test -run '^$' -bench '^BenchmarkVulkanLightBudget$' -benchtime=300x .`.
+Scenes with many overlapping lights can spend more time shading each pixel.
 
 To measure CPU preparation on the null device, run the following command
 in the render module.
