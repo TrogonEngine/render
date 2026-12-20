@@ -284,8 +284,8 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 		return 0, 0, fmt.Errorf("render: texture %q: format %s cannot be uploaded", t.Label, f)
 	case len(t.Mips) > int(gfx.MipCount(t.Width, t.Height)):
 		return 0, 0, fmt.Errorf("render: texture %q: %d levels for %dx%d", t.Label, len(t.Mips), t.Width, t.Height)
-	case f.IsCompressed() && (t.Width%4 != 0 || t.Height%4 != 0):
-		return 0, 0, fmt.Errorf("render: texture %q: %s needs a size in whole 4x4 blocks, not %dx%d", t.Label, f, t.Width, t.Height)
+	case t.Width%f.BlockSize() != 0 || t.Height%f.BlockSize() != 0:
+		return 0, 0, fmt.Errorf("render: texture %q: %s needs a size in whole %dx%d blocks, not %dx%d", t.Label, f, f.BlockSize(), f.BlockSize(), t.Width, t.Height)
 	}
 	for i, m := range t.Mips {
 		if want := gfx.LevelBytes(f, t.Width, t.Height, uint32(i)); uint64(len(m)) != want {
@@ -307,9 +307,9 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 		}
 		format := f
 		if f.IsCompressed() {
-			if !caps.Features.Has(gfx.FeatureTextureCompressionBC) {
+			if !caps.Features.Samples(f) {
 				format = bc.DecodedFormat(f)
-			} else if w%4 != 0 || h%4 != 0 {
+			} else if w%f.BlockSize() != 0 || h%f.BlockSize() != 0 {
 				return 0, 0, nil
 			}
 		}
@@ -318,8 +318,9 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 			return 0, 0, nil
 		}
 	}
+	// A device without the format's compression gets RGBA8 decoded here.
 	mips := t.Mips
-	if f.IsCompressed() && !r.dev.Caps().Features.Has(gfx.FeatureTextureCompressionBC) {
+	if !r.dev.Caps().Features.Samples(f) {
 		mips = make([][]byte, len(t.Mips))
 		for i := first; i < len(t.Mips); i++ {
 			m := t.Mips[i]
@@ -339,7 +340,7 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 			return false
 		}
 		w, h := gfx.MipSize(t.Width, t.Height, uint32(first+1))
-		return !f.IsCompressed() || (w%4 == 0 && h%4 == 0)
+		return w%f.BlockSize() == 0 && h%f.BlockSize() == 0
 	}
 	if limit := r.dev.Caps().Limits.MaxTextureDimension2D; levels == 0 && limit > 0 {
 		for w, h := t.Width, t.Height; uint64(max(w, h)) > limit; w, h = gfx.MipSize(t.Width, t.Height, uint32(first)) {

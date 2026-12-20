@@ -14,6 +14,12 @@ func fromFeatures(f gputypes.Features) gfx.Features {
 	if f.Contains(gputypes.FeatureTextureCompressionBC) {
 		out |= gfx.FeatureTextureCompressionBC
 	}
+	if f.Contains(gputypes.FeatureTextureCompressionETC2) {
+		out |= gfx.FeatureTextureCompressionETC2
+	}
+	if f.Contains(gputypes.FeatureTextureCompressionASTC) {
+		out |= gfx.FeatureTextureCompressionASTC
+	}
 	if f.Contains(gputypes.FeatureFloat32Filterable) {
 		out |= gfx.FeatureFloat32Filterable
 	}
@@ -106,6 +112,18 @@ func formatPairs() [gfx.NumTextureFormats]gputypes.TextureFormat {
 	t[gfx.FormatBC5RGUnorm] = gputypes.TextureFormatBC5RGUnorm
 	t[gfx.FormatBC7RGBAUnorm] = gputypes.TextureFormatBC7RGBAUnorm
 	t[gfx.FormatBC7RGBAUnormSRGB] = gputypes.TextureFormatBC7RGBAUnormSrgb
+	t[gfx.FormatETC2RGB8Unorm] = gputypes.TextureFormatETC2RGB8Unorm
+	t[gfx.FormatETC2RGB8UnormSRGB] = gputypes.TextureFormatETC2RGB8UnormSrgb
+	t[gfx.FormatETC2RGBA8Unorm] = gputypes.TextureFormatETC2RGBA8Unorm
+	t[gfx.FormatETC2RGBA8UnormSRGB] = gputypes.TextureFormatETC2RGBA8UnormSrgb
+	t[gfx.FormatEACR11Unorm] = gputypes.TextureFormatEACR11Unorm
+	t[gfx.FormatEACRG11Unorm] = gputypes.TextureFormatEACRG11Unorm
+	t[gfx.FormatASTC4x4Unorm] = gputypes.TextureFormatASTC4x4Unorm
+	t[gfx.FormatASTC4x4UnormSRGB] = gputypes.TextureFormatASTC4x4UnormSrgb
+	t[gfx.FormatASTC6x6Unorm] = gputypes.TextureFormatASTC6x6Unorm
+	t[gfx.FormatASTC6x6UnormSRGB] = gputypes.TextureFormatASTC6x6UnormSrgb
+	t[gfx.FormatASTC8x8Unorm] = gputypes.TextureFormatASTC8x8Unorm
+	t[gfx.FormatASTC8x8UnormSRGB] = gputypes.TextureFormatASTC8x8UnormSrgb
 	return t
 }
 
