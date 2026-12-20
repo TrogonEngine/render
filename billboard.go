@@ -3,8 +3,10 @@ package render
 import (
 	"cmp"
 	"errors"
+	"math"
 	"slices"
 
+	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
@@ -149,48 +151,88 @@ func compareQuads(a, b quadDepth) int {
 	return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.center, b.center), cmp.Compare(a.emitter, b.emitter), cmp.Compare(a.z, b.z), cmp.Compare(a.index, b.index))
 }
 
-// Append one sorted range per view after the opaque instances. Sorting
-// indices leaves the shared frame packet untouched for other consumers.
-func (r *Renderer) packQuads(p *gfx.FramePacket) {
+// Measure the particle_3d.wgsl vertex offsets in eye space. A spinning
+// sprite has a fixed diagonal. A card can be angled and a streak's side
+// vector can fall back to +X, so use the sum of their axis lengths.
+func quadRadius(q *gfx.Billboard, view *mgl32.Mat4) float32 {
+	if q.Right.LenSqr() == 0 && q.Up.LenSqr() == 0 {
+		return q.HalfSize.Len()
+	}
+	x := float32(math.Abs(float64(q.HalfSize[0])))
+	y := float32(math.Abs(float64(q.HalfSize[1])))
+	if q.Right.LenSqr() > 0 {
+		x *= view.Mul4x1(q.Right.Vec4(0)).Vec3().Len()
+	}
+	return x + y*view.Mul4x1(q.Up.Vec4(0)).Vec3().Len()
+}
+
+// Previous output dimensions bound temporal jitter. A first frame or
+// a resized target uses an unjittered projection.
+func (r *Renderer) quadCamera(j int, v *gfx.View) instanceCamera {
+	if !r.builtins || r.cfg.NoInstanceCulling {
+		return instanceCamera{}
+	}
+	proj := v.Proj
+	if r.temporal() && j < len(r.views) {
+		t := &r.views[j]
+		if t.nativeW > 0 && t.nativeH > 0 {
+			x, y := float32(t.nativeW), float32(t.nativeH)
+			proj = mgl32.Scale3D(x/(x+1), y/(y+1), 1).Mul4(proj)
+		}
+	}
+	return cameraFrustum(proj, false)
+}
+
+// Pack visible particles contiguously after the meshes. Runs use offsets
+// relative to the start of this shared particle stream across all views.
+func (r *Renderer) packQuads(p *gfx.FramePacket, uploads *instanceUploads, oldValid int) int {
 	n := len(p.Billboards)
 	r.quadRuns = r.quadRuns[:0]
-	if n == 0 {
-		return
-	}
 	r.quadLayers = r.quadLayers[:0]
+	layers := false
 	for _, b := range r.batches {
 		if mat, ok := r.material(b.material); ok && mat.blend && !b.shadowOnly {
-			r.quadLayers = slices.Grow(r.quadLayers, n*len(p.Views))[:n*len(p.Views)]
+			layers = true
 			break
 		}
 	}
-	r.quadOrder = slices.Grow(r.quadOrder[:0], n)[:n]
-	for j, v := range p.Views {
+	r.quadOrder = slices.Grow(r.quadOrder[:0], n)
+	count := 0
+	var record [instanceStride]byte
+	for j := range p.Views {
+		v := &p.Views[j]
+		camera := r.quadCamera(j, v)
 		z := v.View.Row(2)
 		eye := v.View.Inv().Col(3).Vec3()
-		for i, q := range p.Billboards {
+		r.quadOrder = r.quadOrder[:0]
+		for i := range p.Billboards {
+			q := &p.Billboards[i]
+			at := v.View.Mul4x1(q.Position.Vec4(1))
+			if camera.enabled && !camera.contains(at.Vec3().Vec4(quadRadius(q, &v.View))) {
+				continue
+			}
 			layer := q.Layer
 			if layer != 0 && q.Right.Cross(q.Up).Dot(eye.Sub(q.Position)) < 0 {
 				layer = -layer
 			}
-			r.quadOrder[i] = quadDepth{i, layer, q.Emitter, z.Dot(q.Center.Vec4(1)), z.Dot(q.Position.Vec4(1))}
+			r.quadOrder = append(r.quadOrder, quadDepth{i, layer, q.Emitter, z.Dot(q.Center.Vec4(1)), at[2]})
 		}
 		slices.SortFunc(r.quadOrder, compareQuads)
-		last := ^uint32(0) // the previous billboard's look; none yet
+		var last uint32
 		var look gfx.ParticleLook
 		for k, d := range r.quadOrder {
 			q := &p.Billboards[d.index]
-			if len(r.quadLayers) > 0 {
-				r.quadLayers[j*n+k] = quadLayer{d.z, d.layer}
+			if layers {
+				r.quadLayers = append(r.quadLayers, quadLayer{d.z, d.layer})
 			}
-			if q.Look != last {
+			if k == 0 || q.Look != last {
 				last, look = q.Look, lookOf(p, q)
 				if key := r.lookKey(&look); k == 0 || key != r.quadRuns[len(r.quadRuns)-1].key {
-					r.quadRuns = append(r.quadRuns, quadRun{key: key, view: j, first: uint32(k)})
+					r.quadRuns = append(r.quadRuns, quadRun{key: key, view: j, first: uint32(count)})
 				}
 			}
 			r.quadRuns[len(r.quadRuns)-1].size++
-			out := r.instData[(len(r.order)+j*n+k)*instanceStride:]
+			out := record[:]
 			putFloats(out, q.Position[:])
 			putFloats(out[12:], q.HalfSize[:])
 			putFloats(out[20:], q.Color[:])
@@ -209,8 +251,16 @@ func (r *Renderer) packQuads(p *gfx.FramePacket) {
 				shading |= 1 << 31
 			}
 			putU32(out[92:], shading)
+			offset := (len(r.order) + count) * instanceStride
+			dst := (*[instanceStride]byte)(r.instData[offset:])
+			if offset >= oldValid || *dst != record {
+				*dst = record
+				uploads.add(offset, offset+instanceStride)
+			}
+			count++
 		}
 	}
+	return (len(r.order) + count) * instanceStride
 }
 
 type quadPass struct{ r *Renderer }
@@ -219,7 +269,7 @@ func (quadPass) OwnTargets() bool { return true }
 func (quadPass) Name() string     { return "billboards" }
 func (p quadPass) Encode(ctx *gfx.PassContext) error {
 	n := len(ctx.Packet.Billboards)
-	if n == 0 || len(p.r.transparent) > 0 {
+	if n == 0 || len(p.r.transparent) > 0 || !slices.ContainsFunc(p.r.quadRuns, func(q quadRun) bool { return q.view == ctx.ViewIndex }) {
 		return nil
 	}
 	t := p.r.cur
@@ -228,7 +278,7 @@ func (p quadPass) Encode(ctx *gfx.PassContext) error {
 	defer c.EndPass()
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, t.litGroup)
-	base := len(p.r.order) + ctx.ViewIndex*n
+	base := len(p.r.order)
 	for _, run := range p.r.quadRuns {
 		if run.view != ctx.ViewIndex {
 			continue

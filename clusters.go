@@ -43,13 +43,25 @@ type lightBuffers struct {
 	counts      []uint32               // lights per cluster, then the write cursor
 	clusterData [clusterCount * 8]byte // offset and count per cluster
 	indexData   []byte                 // light indices, by cluster
-	hits        []uint16               // the clusters of every light, light by light
-	ends        []int                  // where each light's clusters end in hits
+	bins        []lightBin             // intersections by selected light slot
+	filled      int                    // number of lights in the packed clusters
+	overflow    int                    // dropped entries in the packed clusters
+	dirty       bool                   // packed offsets and indices need rebuilding
+	pending     bool                   // a cluster buffer write is still needed
 
 	// The clusters' bounds in view space, for the view set by setView.
 	bounded    bool
 	view, proj mgl32.Mat4
 	bounds     []clusterBounds
+}
+
+// The shader indexes lights by slot. A slot's intersections depend only
+// on its volume in view space, tile span and the current cluster bounds.
+type lightBin struct {
+	span           clusterSpan
+	reach          volume
+	hits           []uint16
+	valid, bounded bool
 }
 
 // clusterBounds is a cluster's box in view space. The last slice has no
@@ -71,6 +83,7 @@ func noClusters() clusterSpan { return clusterSpan{x0: 1} }
 func (s clusterSpan) empty() bool { return s.x1 < s.x0 || s.y1 < s.y0 || s.z1 < s.z0 }
 
 func (lb *lightBuffers) create(dev gfx.Device, label string) error {
+	lb.pending = true
 	var err error
 	for _, b := range []struct {
 		dst  *gfx.BufferID
@@ -101,7 +114,6 @@ func (lb *lightBuffers) free(r *Renderer) {
 // reset empties the lights.
 func (lb *lightBuffers) reset() {
 	lb.lightData = lb.lightData[:0]
-	lb.hits, lb.ends = lb.hits[:0], lb.ends[:0]
 	lb.bounded = false
 }
 
@@ -121,6 +133,9 @@ func (lb *lightBuffers) setView(view, proj mgl32.Mat4) {
 		lb.bounds = make([]clusterBounds, clusterCount)
 	}
 	lb.proj = proj
+	for i := range lb.bins {
+		lb.bins[i].valid = false
+	}
 	// A little wider than the cluster, for the rounding of the shader's
 	// own choice of cluster.
 	const slack = 1e-3
@@ -184,25 +199,72 @@ func lightVolume(l *gfx.Light, view mgl32.Mat4) volume {
 	return v
 }
 
-// touches is false only when the light reaches no point of the cluster.
-func (v *volume) touches(b *clusterBounds) bool {
-	var d2 float32
-	for i := range 3 {
-		if d := max(b.lo[i]-v.pos[i], v.pos[i]-b.hi[i]); d > 0 {
-			d2 += d * d
-		}
+func axisDistance2(b *clusterBounds, pos float32, axis int) float32 {
+	if d := max(b.lo[axis]-pos, pos-b.hi[axis]); d > 0 {
+		return d * d
 	}
-	if d2 > v.reach*v.reach {
-		return false
-	}
-	if !v.spot || b.unbounded {
-		return true
-	}
+	return 0
+}
+
+func (v *volume) coneTouches(b *clusterBounds) bool {
 	// The cone against the cluster's bounding sphere.
 	to := b.center.Sub(v.pos)
 	along := to.Dot(v.dir)
 	side := float32(math.Sqrt(float64(max(to.Dot(to)-along*along, 0))))
 	return v.cos*side-v.sin*along <= b.radius && along >= -b.radius && along <= v.reach+b.radius
+}
+
+func (bin *lightBin) intersect(bounds []clusterBounds) {
+	s, v := bin.span, &bin.reach
+	hits := bin.hits[:0]
+	if hits == nil {
+		// Avoid growing a fresh slice once per power of two. Wide spans
+		// often touch only a fraction of their candidate clusters.
+		tiles := (s.x1 - s.x0 + 1) * (s.y1 - s.y0 + 1) * (s.z1 - s.z0 + 1)
+		hits = make([]uint16, 0, min(tiles, 128))
+	}
+	r2 := v.reach * v.reach
+	for z := s.z0; z <= s.z1; z++ {
+		start := z * clusterTilesY * clusterTilesX
+		// Within one depth slice each axis interval depends only on
+		// the tile along that axis. Reuse its distance across rows.
+		var x2 [clusterTilesX]float32
+		var z2 float32
+		if bin.bounded {
+			z2 = axisDistance2(&bounds[start], v.pos[2], 2)
+			if z2 > r2 {
+				continue
+			}
+			for x := s.x0; x <= s.x1; x++ {
+				x2[x] = axisDistance2(&bounds[start+x], v.pos[0], 0)
+			}
+		}
+		for y := s.y0; y <= s.y1; y++ {
+			row := start + y*clusterTilesX
+			if !bin.bounded {
+				for x := s.x0; x <= s.x1; x++ {
+					hits = append(hits, uint16(row+x))
+				}
+				continue
+			}
+			y2 := axisDistance2(&bounds[row], v.pos[1], 1)
+			if y2+z2 > r2 {
+				continue
+			}
+			for x := s.x0; x <= s.x1; x++ {
+				// Match the original x, y, z sum at grazing contacts.
+				if x2[x]+y2+z2 > r2 {
+					continue
+				}
+				c := row + x
+				if v.spot && !bounds[c].unbounded && !v.coneTouches(&bounds[c]) {
+					continue
+				}
+				hits = append(hits, uint16(c))
+			}
+		}
+	}
+	bin.hits = hits
 }
 
 // add appends a light and the clusters of span it may touch.
@@ -211,17 +273,21 @@ func (lb *lightBuffers) add(l *gfx.Light, slot float32, s clusterSpan) {
 	if lb.bounded {
 		reach = lightVolume(l, lb.view)
 	}
-	for z := s.z0; z <= s.z1; z++ {
-		for y := s.y0; y <= s.y1; y++ {
-			row := (z*clusterTilesY + y) * clusterTilesX
-			for c := row + s.x0; c <= row+s.x1; c++ {
-				if !lb.bounded || reach.touches(&lb.bounds[c]) {
-					lb.hits = append(lb.hits, uint16(c))
-				}
-			}
-		}
+	i := lb.len()
+	if i == len(lb.bins) {
+		lb.bins = append(lb.bins, lightBin{})
 	}
-	lb.ends = append(lb.ends, len(lb.hits))
+	bin := &lb.bins[i]
+	if !bin.valid || bin.span != s || bin.bounded != lb.bounded || bin.reach != reach {
+		bin.span, bin.reach, bin.bounded, bin.valid = s, reach, lb.bounded, true
+		if !s.empty() {
+			bin.intersect(lb.bounds)
+		} else {
+			bin.hits = bin.hits[:0]
+		}
+		lb.dirty = true
+	}
+	// Color, intensity and shadow slot can change without moving a light.
 	var g gpuLight
 	encodeLight(&g, l, slot)
 	n := len(lb.lightData)
@@ -243,16 +309,22 @@ func clusterGrid() (grid, z mgl32.Vec4) {
 // fill turns the lights' clusters into per-cluster offsets and light indices, in
 // light order (brightest first), so an overflow drops the dimmest.
 func (lb *lightBuffers) fill() int {
+	n := lb.len()
+	if !lb.dirty && lb.filled == n {
+		return lb.overflow
+	}
+	bins := lb.bins[:n]
 	if cap(lb.counts) < clusterCount {
 		lb.counts = make([]uint32, clusterCount)
 	}
 	counts := lb.counts[:clusterCount]
 	clear(counts)
-	for _, c := range lb.hits {
-		counts[c]++
+	for i := range bins {
+		for _, c := range bins[i].hits {
+			counts[c]++
+		}
 	}
-	// Offsets, capped; counts becomes each cluster's write cursor and
-	// ends[c] where its kept entries end.
+	// Pack capped ranges and reuse counts as each cluster's write cursor.
 	overflow := 0
 	off := uint32(0)
 	for c, n := range counts {
@@ -267,17 +339,17 @@ func (lb *lightBuffers) fill() int {
 		lb.indexData = make([]byte, 0, maxClusterIndices*4)
 	}
 	lb.indexData = lb.indexData[:off*4]
-	first := 0
-	for k, last := range lb.ends {
-		for _, c := range lb.hits[first:last] {
+	for k := range bins {
+		for _, c := range bins[k].hits {
 			end := binary.LittleEndian.Uint32(lb.clusterData[int(c)*8:]) + binary.LittleEndian.Uint32(lb.clusterData[int(c)*8+4:])
 			if counts[c] < end {
 				binary.LittleEndian.PutUint32(lb.indexData[counts[c]*4:], uint32(k))
 				counts[c]++
 			}
 		}
-		first = last
 	}
+	lb.filled, lb.overflow = n, overflow
+	lb.dirty, lb.pending = false, true
 	return overflow
 }
 
@@ -288,12 +360,19 @@ func (lb *lightBuffers) upload(dev gfx.Device) error {
 			return err
 		}
 	}
+	if !lb.pending {
+		return nil
+	}
 	if len(lb.indexData) > 0 {
 		if err := dev.WriteBuffer(lb.indices, 0, lb.indexData); err != nil {
 			return err
 		}
 	}
-	return dev.WriteBuffer(lb.clusters, 0, lb.clusterData[:])
+	if err := dev.WriteBuffer(lb.clusters, 0, lb.clusterData[:]); err != nil {
+		return err
+	}
+	lb.pending = false
+	return nil
 }
 
 // projNear returns a reverse-Z perspective projection's near plane, or

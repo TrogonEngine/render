@@ -63,6 +63,9 @@ const (
 
 // Config configures a Renderer.
 type Config struct {
+	DynamicGI GIConfig
+	// RetainGISources keeps mesh, texture and material inputs for live GI switching.
+	RetainGISources    bool
 	Upscaler           Upscaler
 	TemporalAtmosphere bool
 	// AntiAliasing overrides the preset. The zero value preserves the
@@ -114,8 +117,8 @@ type Config struct {
 	// NoOcclusionCulling turns off occlusion culling of meshlets against
 	// the view's depth pyramid; frustum and normal-cone culling stay.
 	NoOcclusionCulling bool
-	// NoInstanceCulling disables early camera rejection of rigid mesh
-	// instances. Batch, shadow and meshlet culling are independent.
+	// NoInstanceCulling disables early camera rejection of rigid meshes
+	// and billboards. Batch, shadow and meshlet culling are independent.
 	NoInstanceCulling bool
 	// SeparateShadowCasters keeps offscreen rigid casters in their own
 	// batches for single-camera views. It reduces vertex work in mixed
@@ -124,6 +127,9 @@ type Config struct {
 	// GPUShadowCulling compacts large caster batches on the GPU before each
 	// shadow layer. Unsupported devices and small draws use CPU culling.
 	GPUShadowCulling bool
+	// NoShadowCache forces a redraw of every shadow layer, including
+	// unchanged rigid scenes with identical light projections.
+	NoShadowCache bool
 	// Preset selects the initial quality policy (Low, Default or High).
 	// Leave it empty to use the environment's per-frame lighting policy.
 	Preset string
@@ -157,6 +163,7 @@ type Config struct {
 }
 
 type mesh struct {
+	dynamic    bool // vertex buffer can change after upload
 	joints     uint32
 	morphs     *meshMorphs // nil without morph targets
 	vbuf, ibuf gfx.BufferID
@@ -193,6 +200,8 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
+	shadowCache               shadowCache
+	autoGI                    automaticGI
 	virtualTexturesRegistered bool
 	profile                   func(PassSample)
 	captureProfile            *frameProfile
@@ -285,6 +294,11 @@ var _ gfx.Renderer = (*Renderer)(nil)
 // New creates a renderer on dev. The renderer does not own dev: Close
 // frees what the renderer created, and the device plugin closes the device.
 func New(dev gfx.Device, cfg Config) (*Renderer, error) {
+	giConfig, err := cfg.DynamicGI.normalized()
+	if err != nil {
+		return nil, err
+	}
+	cfg.DynamicGI = giConfig
 	if cfg.DeferredBytes == 0 {
 		cfg.DeferredBytes = DefaultDeferredBytes
 	}
@@ -335,6 +349,9 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	r := &Renderer{aa: aa, autoScale: autoScale, dev: dev, limits: caps.Limits, cfg: cfg, log: cfg.Logger, textures: make(map[gfx.TextureID]gfx.TextureFormat)}
 	if err := r.checkSharedLimits(); err != nil {
 		return nil, err
+	}
+	if cfg.DynamicGI.Enabled || cfg.RetainGISources {
+		r.autoGI.init()
 	}
 	r.cfg.RigidShaders = slices.Clone(cfg.RigidShaders)
 	r.builtins = !cfg.NoBuiltinPasses && !cfg.NoOpaquePass
@@ -632,7 +649,9 @@ func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 			return 0, err
 		}
 	}
+	msh.dynamic = !staticGeometry
 	id := gfx.MeshID(r.meshes.Insert(msh))
+	r.autoGI.mesh(id, m)
 	if staticGeometry && r.builtins {
 		if !r.cfg.DisableRayTracing {
 			r.rt.addMesh(id, m, u.deltas, r.log)
@@ -677,6 +696,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	}
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
 	r.meshes.Remove(meshHandle(id))
+	delete(r.autoGI.src.Meshes, id)
 	r.rt.native.removeMesh(r, id)
 	r.rt.removeMesh(id)
 	r.motion.removeMesh(r, id)
@@ -739,6 +759,7 @@ func (r *Renderer) ReloadShader(name, wgsl string) error {
 		r.log.Error("render: shader reload failed; keeping the last good shader", "shader", name, "err", err)
 		return err
 	}
+	r.shadowCache.reloaded(name)
 	r.stats.Shaders.Reloads++
 	return nil
 }
@@ -785,6 +806,7 @@ func (r *Renderer) applyReloads() {
 			r.log.Error("render: shader reload failed; keeping the last good shader", "shader", st.job.name, "err", err)
 		default:
 			r.stats.Shaders.Reloads++
+			r.shadowCache.reloaded(st.job.name)
 			r.stats.Shaders.BackgroundReloads++
 		}
 		r.cache.finishReload(st.job, err)
@@ -805,11 +827,31 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		return err
 	}
 	r.applyReloads()
+	r.autoGI.active = false
+	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend == gfx.BackendVulkan {
+		original := p.Environment.Irradiance
+		defer func() { p.Environment.Irradiance = original }()
+		if e := r.updateAutomaticGI(p); e != nil {
+			p.Environment.Irradiance = original
+			if !errors.Is(e, gfx.ErrUnsupported) {
+				return fmt.Errorf("render: dynamic GI: %w", e)
+			}
+			if !r.autoGI.warned {
+				r.log.Warn("render: dynamic GI unavailable, using packet lighting", "err", e)
+				r.autoGI.warned = true
+			}
+		}
+	}
 
+	r.shadowCache.stats = ShadowCacheStats{}
 	r.inFrame = true
 	r.cache.inFrame.Store(true)
 	var captures environmentCaptures
 	defer func() {
+		// Encoded layers may never have reached the device.
+		if err != nil {
+			r.shadowCache.invalidate()
+		}
 		captures.finish(r, err)
 		if r.cfg.TemporalAtmosphere || r.temporal() {
 			for i := range r.views {
@@ -851,6 +893,7 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 	}
 	if r.builtins {
 		r.prepareDepthBatches(p)
+		r.shadowCache.prepare(r, p)
 		if err := r.prepareGPUCasters(p); err != nil {
 			return fmt.Errorf("render: shadow culling: %w", err)
 		}
@@ -912,6 +955,9 @@ func (r *Renderer) Settled(revision uint64) gfx.Settle {
 		PendingPipelines: r.cache.pendingCount(),
 		PendingProbes:    r.pendingProbes(),
 		GPUBusy:          r.last != 0 && r.dev.Completed() < r.last,
+	}
+	if remaining, active := r.GIProgress(); active {
+		s.PendingProbes += remaining
 	}
 	s.Settled = r.drawn && r.revision >= revision && !s.Incomplete &&
 		s.PendingPipelines == 0 && s.PendingProbes == 0 && !s.GPUBusy
@@ -1198,9 +1244,12 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			}
 		}
 	}
+	if uploads.count != 0 {
+		r.shadowCache.invalidate()
+	}
 	if len(p.Billboards) != 0 && len(p.Views) != 0 {
-		r.packQuads(p)
-		uploads.add(len(r.order)*instanceStride, need)
+		need = r.packQuads(p, &uploads, oldValid)
+		r.instData = r.instData[:need]
 	}
 	if err := r.uploadMorphs(); err != nil {
 		return err
@@ -1584,7 +1633,8 @@ func (r *Renderer) Close() error {
 	if r.last != 0 {
 		errs = append(errs, r.dev.Wait(r.last))
 	}
-	errs = append(errs, r.cache.close(), r.rt.bvh.close())
+	errs = append(errs, r.autoGI.stop(), r.cache.close(), r.rt.bvh.close())
+	r.autoGI = automaticGI{}
 	var handles []core.Handle[mesh]
 	for h, m := range r.meshes.All() {
 		r.Defer(m.vbuf.Resource())

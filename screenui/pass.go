@@ -20,6 +20,8 @@
 //	err = pass.Show(layers)
 //
 // UI.Layers says once that a picture has changed, so pass on every result.
+// When a painter tracks the area it redrew in a retained image, set
+// Layer.Dirty to that rectangle to limit the upload.
 package screenui
 
 import (
@@ -64,6 +66,11 @@ type Layer struct {
 	// Changed is whether Image has other pixels than in the last
 	// [Pass.Show]. Another Image is always uploaded.
 	Changed bool
+	// Dirty optionally bounds all changed pixels in Image coordinates.
+	// A nonempty rectangle implies Changed and must lie inside Image.Rect.
+	// Changed with an empty Dirty uploads the entire image. New images,
+	// backing stores and devices without region writes also use full uploads.
+	Dirty image.Rectangle
 	// Opacity is for the picture, from 0 to 1. Panes have theirs in their
 	// uniforms.
 	Opacity float32
@@ -102,6 +109,7 @@ type Pass struct {
 
 	layers []layer // those with their texture, also if they are not shown
 	shown  int
+	packed []byte // temporary packed rows shared by all layer uploads
 
 	buf  gfx.BufferID // one slot for each layer, and then for each pane
 	size int          // slots that fit
@@ -130,7 +138,8 @@ func (p *Pass) Stats() Stats {
 type layer struct {
 	image   *image.RGBA
 	texture gfx.TextureID
-	size    image.Point
+	bounds  image.Rectangle
+	first   *byte // identifies a replaced pixel slice even when Image is reused
 	opacity float32
 	panes   []Pane
 }
@@ -241,11 +250,27 @@ func (p *Pass) Prewarm(outputs ...gfx.TextureFormat) error {
 // the copy into the window. Call it on the goroutine that renders, outside a
 // frame. After an error the layers are those of before, and all pictures
 // are uploaded again.
-func (p *Pass) Show(layers []Layer) error {
+func (p *Pass) Show(layers []Layer) (err error) {
+	defer func() {
+		if err != nil {
+			// A caller may already have consumed its damage list. Require
+			// a complete picture on retry, including after validation errors.
+			for j := range p.layers {
+				p.layers[j].image = nil
+				p.layers[j].first = nil
+			}
+		}
+	}()
 	for i := range layers {
 		l := &layers[i]
-		if img := l.Image; img != nil && (img.Rect.Empty() || img.Stride != 4*img.Rect.Dx() || len(img.Pix) < img.Stride*img.Rect.Dy()) {
-			return fmt.Errorf("screenui: the picture of layer %d is %v with %d bytes", i, img.Rect, len(img.Pix))
+		if img := l.Image; img != nil {
+			w, h := img.Rect.Dx(), img.Rect.Dy()
+			if w <= 0 || h <= 0 || w > len(img.Pix)/4 || img.Stride != 4*w || h > len(img.Pix)/img.Stride {
+				return fmt.Errorf("screenui: the picture of layer %d is %v with %d bytes", i, img.Rect, len(img.Pix))
+			}
+		}
+		if !l.Dirty.Empty() && (l.Image == nil || !l.Dirty.In(l.Image.Rect)) {
+			return fmt.Errorf("screenui: invalid dirty rectangle %v for layer %d", l.Dirty, i)
 		}
 		if len(l.Panes) > 0 && !p.glass {
 			return errors.New("screenui: there is no shader for glass, see Register")
@@ -261,9 +286,6 @@ func (p *Pass) Show(layers []Layer) error {
 	}
 	for i := range layers {
 		if err := p.upload(&p.layers[i], &layers[i]); err != nil {
-			for j := range p.layers {
-				p.layers[j].image = nil
-			}
 			return err
 		}
 	}
@@ -285,14 +307,23 @@ func (p *Pass) Show(layers []Layer) error {
 func (p *Pass) upload(l *layer, from *Layer) error {
 	img := from.Image
 	if img == nil {
-		l.image = nil
+		l.image, l.first = nil, nil
 		return nil
 	}
-	if img == l.image && !from.Changed {
-		return nil
+	if img == l.image && img.Rect == l.bounds && l.first == &img.Pix[0] {
+		if from.Dirty.Empty() {
+			if !from.Changed {
+				return nil
+			}
+		} else if from.Dirty != img.Rect {
+			if writer, ok := p.r.Device().(regionWriter); ok {
+				r := from.Dirty.Sub(img.Rect.Min)
+				return writer.WriteTextureRegion(l.texture, uint32(r.Min.X), uint32(r.Min.Y), uint32(r.Dx()), uint32(r.Dy()), p.pack(img, from.Dirty))
+			}
+		}
 	}
 	dev, size := p.r.Device(), img.Rect.Size()
-	if l.texture == 0 || l.size != size {
+	if l.texture == 0 || l.bounds.Size() != size {
 		t, err := dev.CreateTexture(&gfx.TextureDesc{Label: "screenui.layer", Width: uint32(size.X), Height: uint32(size.Y),
 			Format: screenFormat, Usage: gfx.TextureSampled | gfx.TextureCopyDst, Tag: gfx.MemTexture})
 		if err != nil {
@@ -301,13 +332,33 @@ func (p *Pass) upload(l *layer, from *Layer) error {
 		if l.texture != 0 {
 			p.r.Defer(l.texture.Resource())
 		}
-		l.texture, l.size = t, size
+		l.texture, l.bounds = t, img.Rect
 	}
 	if err := dev.WriteTexture(l.texture, 0, 0, img.Pix[:img.Stride*size.Y]); err != nil {
 		return err
 	}
-	l.image = img
+	l.image, l.bounds, l.first = img, img.Rect, &img.Pix[0]
 	return nil
+}
+
+// regionWriter takes tightly packed RGBA8 rows and copies them before returning.
+type regionWriter interface {
+	WriteTextureRegion(id gfx.TextureID, x, y, width, height uint32, data []byte) error
+}
+
+func (p *Pass) pack(img *image.RGBA, dirty image.Rectangle) []byte {
+	start := img.PixOffset(dirty.Min.X, dirty.Min.Y)
+	row := dirty.Dx() * 4
+	size := row * dirty.Dy()
+	if dirty.Dy() == 1 || row == img.Stride {
+		return img.Pix[start : start+size]
+	}
+	p.packed = slices.Grow(p.packed[:0], size)[:size]
+	for y := range dirty.Dy() {
+		i := start + y*img.Stride
+		copy(p.packed[y*row:], img.Pix[i:i+row])
+	}
+	return p.packed
 }
 
 // Close releases the pass's GPU objects after the frames that use them. The
@@ -316,7 +367,7 @@ func (p *Pass) Close() {
 	for i := range p.layers {
 		p.r.Defer(p.layers[i].texture.Resource())
 	}
-	p.layers, p.shown = nil, 0
+	p.layers, p.shown, p.packed = nil, 0, nil
 	p.freeScreens()
 	for k, g := range p.groups {
 		p.r.Defer(g.id.Resource())

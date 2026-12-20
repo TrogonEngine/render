@@ -1,0 +1,290 @@
+package render
+
+import (
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi"
+)
+
+// GIConfig controls automatic probe updates in Render. Quality selects the
+// grid density. Zero numeric settings use 64 rays, 3 hits and 32 probes/frame.
+type GIConfig struct {
+	Enabled                    bool
+	Quality                    string
+	Rays, Bounces, ProbeBudget int
+	Specular                   bool
+}
+
+func (c GIConfig) normalized() (GIConfig, error) {
+	if c.Quality == "" {
+		c.Quality = "medium"
+	}
+	switch c.Quality {
+	case "low", "medium", "high":
+	default:
+		return c, fmt.Errorf("render: invalid GI quality %q", c.Quality)
+	}
+	if c.Rays == 0 {
+		c.Rays = 64
+	}
+	if c.Bounces == 0 {
+		c.Bounces = 3
+	}
+	if c.ProbeBudget == 0 {
+		c.ProbeBudget = 32
+	}
+	if c.Rays < 8 || c.Rays > 4096 || c.Bounces < 1 || c.Bounces > 8 || c.ProbeBudget < 1 || c.ProbeBudget > 4096 {
+		return c, fmt.Errorf("render: GI requires 8–4096 rays, 1–8 bounces and a probe budget of 1–4096")
+	}
+	return c, nil
+}
+
+type automaticGI struct {
+	src            dynamicgi.Sources
+	scene          *dynamicgi.Scene
+	remaining      int
+	warned, active bool
+	seed           *gfx.IrradianceVolume
+}
+
+func (g *automaticGI) init() {
+	if g.src.Meshes != nil {
+		return
+	}
+	g.src.SkipStale = true
+	g.src.Meshes = make(map[gfx.MeshID]*gfx.MeshData)
+	g.src.Materials = make(map[gfx.MaterialID]*gfx.MaterialDesc)
+	g.src.Textures = make(map[gfx.TextureID]*gfx.TextureData)
+}
+
+func (g *automaticGI) stop() error {
+	if g.scene != nil {
+		if err := g.scene.Close(); err != nil {
+			return err
+		}
+		g.scene = nil
+	}
+	g.remaining, g.active = 0, false
+	return nil
+}
+
+// SetDynamicGI changes probe settings between frames. Set RetainGISources
+// at startup if the game lets a player turn GI on after loading the scene.
+func (r *Renderer) SetDynamicGI(config GIConfig) error {
+	if r.closed {
+		return gfx.ErrClosed
+	}
+	if r.inFrame {
+		return fmt.Errorf("render: change dynamic GI between frames")
+	}
+	c, err := config.normalized()
+	if err != nil {
+		return err
+	}
+	old := r.cfg.DynamicGI
+	old.ProbeBudget = c.ProbeBudget
+	if c != old {
+		if c.Enabled && r.autoGI.src.Meshes == nil {
+			if r.meshes.Len() != 0 || r.materials.Len() != 0 || len(r.textures) != 0 {
+				return fmt.Errorf("render: enable RetainGISources before asset upload")
+			}
+			r.autoGI.init()
+		}
+		if err := r.autoGI.stop(); err != nil {
+			return err
+		}
+		r.autoGI.warned = false
+	}
+	r.cfg.DynamicGI = c
+	return nil
+}
+
+// DynamicGI reports the requested settings, including resolved defaults.
+func (r *Renderer) DynamicGI() GIConfig { return r.cfg.DynamicGI }
+
+// GIProgress reports pending probes and whether automatic GI is active.
+func (r *Renderer) GIProgress() (int, bool) {
+	if !r.autoGI.active || r.low() {
+		return 0, false
+	}
+	return r.autoGI.remaining, true
+}
+
+func (g *automaticGI) mesh(id gfx.MeshID, m *gfx.MeshData) {
+	if g.src.Meshes == nil {
+		return
+	}
+	// Callers may recycle every upload slice immediately upon return.
+	d := &gfx.MeshData{Label: m.Label, Format: m.Format, Vertices: slices.Clone(m.Vertices), Indices: slices.Clone(m.Indices), Skin: slices.Clone(m.Skin), Submeshes: slices.Clone(m.Submeshes), Morphs: slices.Clone(m.Morphs)}
+	for i := range d.Morphs {
+		t := &d.Morphs[i]
+		t.Vertices = slices.Clone(t.Vertices)
+		t.Position = slices.Clone(t.Position)
+		t.Normal = slices.Clone(t.Normal)
+		t.Tangent = slices.Clone(t.Tangent)
+	}
+	g.src.Meshes[id] = d
+}
+
+func (g *automaticGI) material(id gfx.MaterialID, d *gfx.MaterialDesc) {
+	if g.src.Materials == nil {
+		return
+	}
+	m := &gfx.MaterialDesc{Alpha: d.Alpha, Params: d.Params, Textures: d.Textures, NoCastShadows: d.NoCastShadows}
+	// Custom formats may have no CPU sampler. Use the material factors.
+	for _, tex := range []*gfx.TextureID{&m.Textures.BaseColor, &m.Textures.Emissive, &m.Textures.MetallicRoughness} {
+		if g.src.Textures[*tex] == nil {
+			*tex = 0
+		}
+	}
+	g.src.Materials[id] = m
+}
+
+func (g *automaticGI) texture(id gfx.TextureID, f gfx.TextureFormat, w, h uint32, levels [][]byte) {
+	if g.src.Textures == nil {
+		return
+	}
+	// Prefer a small resident mip to bound indirect-light storage.
+	for len(levels) > 1 && max(w, h) > 256 {
+		levels = levels[1:]
+		w, h = max(1, w/2), max(1, h/2)
+	}
+	t, err := GITextureData(&gfx.TextureData{Width: w, Height: h, Format: f, Mips: levels})
+	if err != nil {
+		return
+	}
+	if !f.IsCompressed() {
+		t.Mips[0] = slices.Clone(t.Mips[0])
+	}
+	g.src.Textures[id] = t
+}
+
+// Follow authored rooms exactly. Scenes without a volume use a snapped
+// camera neighborhood so sub-cell camera motion does not reset the sweep.
+func giGrid(p *gfx.FramePacket, quality string) gfx.IrradianceVolume {
+	var v gfx.IrradianceVolume
+	if room := p.Environment.Irradiance; room != nil {
+		v.Min, v.Max = room.Min, room.Max
+	} else {
+		var center mgl32.Vec3
+		if len(p.Views) > 0 {
+			view := p.Views[0].View
+			if view.Det() != 0 {
+				center = view.Inv().Col(3).Vec3()
+			}
+			for i, x := range center {
+				center[i] = float32(math.Round(float64(x)/8)) * 8
+			}
+		}
+		size := mgl32.Vec3{12, 6, 12}
+		v.Min, v.Max = center.Sub(size), center.Add(size)
+	}
+	cells := 10
+	switch quality {
+	case "low":
+		cells = 6
+	case "high":
+		cells = 16
+	}
+	extent := v.Max.Sub(v.Min)
+	longest := max(extent[0], extent[1], extent[2], 1e-6)
+	for i, span := range extent {
+		v.Res[i] = 1 + max(0, int(math.Round(float64(span/longest)*float64(cells))))
+		if span > 0 {
+			v.Res[i] = max(2, v.Res[i])
+		}
+	}
+	return v
+}
+
+func (r *Renderer) updateAutomaticGI(p *gfx.FramePacket) error {
+	c, g := r.cfg.DynamicGI, &r.autoGI
+	v := giGrid(p, c.Quality)
+	if g.scene != nil {
+		old := g.scene.Volume()
+		if old.Min != v.Min || old.Max != v.Max || old.Res != v.Res {
+			if err := g.stop(); err != nil {
+				return err
+			}
+		}
+	}
+	if g.scene == nil {
+		s, err := dynamicgi.NewScene(v, c.Rays, c.Bounces)
+		if err != nil {
+			return err
+		}
+		g.scene = s
+		g.src.Specular = c.Specular
+	}
+	g.seed = p.Environment.Irradiance
+	left, err := r.UpdateSceneGI(p, g.scene, g.src, c.ProbeBudget)
+	g.seed = nil
+	if err != nil {
+		return err
+	}
+	g.remaining, g.active, g.warned = left, true, false
+	return nil
+}
+
+// Use authored light until the first visit to each cell. Keep it out of
+// the solver's baseline so lights baked into the room aren't counted twice.
+func seedProbe(v, seed *gfx.IrradianceVolume, i int) [4][3]float32 {
+	if seed == nil {
+		return v.SH[i]
+	}
+	src, stride := 0, 1
+	for axis, n := range v.Res {
+		r := seed.Res[axis]
+		if r < 1 || r > gfx.MaxIrradianceProbes/stride {
+			return v.SH[i]
+		}
+		k := r / 2
+		if n > 1 {
+			k = ((i%n)*(r-1) + (n-1)/2) / (n - 1)
+		}
+		src += k * stride
+		stride *= r
+		i /= n
+	}
+	if stride != len(seed.SH) {
+		return [4][3]float32{}
+	}
+	return seed.SH[src]
+}
+
+// SetGIAbsorption sets per-world-unit RGB absorption for a glass material.
+// Enable specular paths to include transmission. Zero clears the coefficient.
+func (r *Renderer) SetGIAbsorption(id gfx.MaterialID, coefficient mgl32.Vec3) error {
+	if r.closed {
+		return gfx.ErrClosed
+	}
+	if r.inFrame {
+		return fmt.Errorf("render: change absorption between frames")
+	}
+	src := &r.autoGI.src
+	m := src.Materials[id]
+	if m == nil {
+		return fmt.Errorf("render: expected a retained glass material, got %d", id)
+	}
+	if m.Alpha != gfx.AlphaBlend || m.Params.GlassIOR < 1 || m.Params.GlassIOR > 3 {
+		return fmt.Errorf("render: material %d is not transmissive glass", id)
+	}
+	for _, x := range coefficient {
+		if !(x >= 0 && x <= math.MaxFloat32) {
+			return fmt.Errorf("render: invalid glass absorption")
+		}
+	}
+	if coefficient == (mgl32.Vec3{}) {
+		delete(src.Absorption, id)
+		return nil
+	}
+	if src.Absorption == nil {
+		src.Absorption = make(map[gfx.MaterialID]mgl32.Vec3)
+	}
+	src.Absorption[id] = coefficient
+	return nil
+}

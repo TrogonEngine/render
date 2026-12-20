@@ -14,29 +14,55 @@ import (
 // CreateMaterial. An instance with material zero uses the white default.
 // Supply all visible handles, including off-camera shadow casters.
 type Sources struct {
+	// SkipStale discards instances whose mesh or material has already
+	// been destroyed after packet extraction, matching raster submission.
+	SkipStale bool
+	// Specular includes reflected and refracted secondary light from
+	// explicit materials. The output remains diffuse irradiance.
+	Specular  bool
 	Meshes    map[gfx.MeshID]*gfx.MeshData
 	Materials map[gfx.MaterialID]*gfx.MaterialDesc
+	// Textures supplies mip zero of the base color, emission and metallic maps.
+	// Use RGBA8 or BGRA8 (linear or sRGB). Replace the pointer on reload.
+	Textures map[gfx.TextureID]*gfx.TextureData
+	// Absorption is the RGB extinction coefficient per world unit inside
+	// each closed glass volume. Missing entries transmit without absorption.
+	// It applies only when Specular is enabled.
+	Absorption map[gfx.MaterialID]mgl32.Vec3
 }
 
-type triangle struct{ a, e1, e2, albedo, emission mgl32.Vec3 }
+type triangle struct {
+	a, e1, e2, albedo, emission mgl32.Vec3
+	source                      int
+	material, uv                uint32
+	opacity, cutoff             float32
+}
 type node struct {
-	lo, hi               mgl32.Vec3
-	escape, first, count int
+	lo, hi                       mgl32.Vec3
+	escape, first, count, parent int
+	marked                       bool
 }
 type world struct {
-	tris  []triangle
-	nodes []node
-	sun   gfx.DirectionalLight
-	lamps []emitter
+	tris                      []triangle
+	nodes                     []node
+	slots                     []slot
+	changedNodes, changedTris []int
+	area, buildArea           float64
+	sun                       gfx.DirectionalLight
+	lamps                     []emitter
+	textures                  textureTable
 }
 
 // A changed light only needs a new settings buffer. Compare mesh identities,
 // instance parameters and animation data before touching vertex buffers.
 type part struct {
 	gfx.Instance
-	mesh   *gfx.MeshData
-	alpha  gfx.AlphaMode
-	params gfx.MaterialParams
+	mesh         *gfx.MeshData
+	alpha        gfx.AlphaMode
+	params       gfx.MaterialParams
+	maps         textureSet
+	material, uv uint32
+	noShadow     bool
 }
 
 // Scene owns a mesh-based probe grid. Use it on the render thread and
@@ -50,6 +76,7 @@ type Scene struct {
 	palettes       []gfx.Palette
 	joints         []mgl32.Mat4
 	scratch        []triangle
+	offsets        []int
 	positions      []mgl32.Vec3
 	gpu            *compute
 }
@@ -71,12 +98,28 @@ func NewScene(volume gfx.IrradianceVolume, rays, bounces int) (*Scene, error) {
 // resident grid and its initial coefficients. Updated SH stays on the GPU.
 func (s *Scene) Volume() *gfx.IrradianceVolume { return s.grid.Volume() }
 
+// CPU trees permute triangles into traversal order. GPU trees retain packet
+// order. Never reuse one representation when switching between backends.
+func (s *Scene) discardGeometry() {
+	s.parts, s.staging, s.offsets = nil, nil, nil
+	s.world = world{}
+	s.grid.pending = len(s.grid.base)
+}
+
 // Close waits only for the last compute dispatch that reads the scene.
 func (s *Scene) Close() error {
 	if s.gpu == nil {
 		return nil
 	}
 	err := s.gpu.close()
+	if err != nil && s.gpu.submitted != 0 {
+		// Waiting failed before any resources were released. Keep them
+		// attached so the caller can retry shutdown.
+		return err
+	}
+	if s.gpu.builder != nil {
+		s.discardGeometry()
+	}
 	s.gpu = nil
 	s.grid.pending = len(s.grid.base)
 	return err
@@ -142,22 +185,47 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		sun.Color = mgl32.Vec3{}
 	}
 	s.staging = s.staging[:0]
+	repack := false
 	for i, in := range p.Instances {
 		m := src.Meshes[in.Mesh]
 		if m == nil {
+			if src.SkipStale {
+				continue
+			}
 			return fmt.Errorf("dynamicgi: instance %d: missing mesh %d", i, in.Mesh)
 		}
 		item := part{Instance: in, mesh: m, params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}}}
 		if in.Material != 0 {
 			d := src.Materials[in.Material]
 			if d == nil {
+				if src.SkipStale {
+					continue
+				}
 				return fmt.Errorf("dynamicgi: instance %d: missing material %d", i, in.Material)
 			}
-			item.alpha, item.params = d.Alpha, d.Params
+			item.alpha, item.params, item.noShadow = d.Alpha, d.Params, d.NoCastShadows
+			var err error
+			item.maps, err = resolveTextures(src, in.Material, d)
+			if err != nil {
+				return fmt.Errorf("dynamicgi: instance %d: %w", i, err)
+			}
+		}
+		if slot := len(s.staging); slot < len(s.parts) {
+			prev := &s.parts[slot]
+			if item.maps != prev.maps || item.maps != (textureSet{}) && (item.mesh != prev.mesh || item.Submesh != prev.Submesh) {
+				repack = true
+			} else {
+				item.material, item.uv = prev.material, prev.uv
+			}
+		} else if item.maps != (textureSet{}) {
+			repack = true
 		}
 		s.staging = append(s.staging, item)
 	}
 	w := &s.world
+	if len(s.parts) != len(s.staging) && len(w.textures) > 0 {
+		repack = true
+	}
 	geometryChanged := !slices.Equal(s.parts, s.staging) || !slices.Equal(s.morphs, p.Morphs) || !slices.Equal(s.palettes, p.Palettes) || !slices.Equal(s.joints, p.Joints)
 	lightsChanged := sun != w.sun || len(p.Lights) != len(w.lamps)
 	if !lightsChanged {
@@ -171,64 +239,92 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	if !geometryChanged && !lightsChanged {
 		return nil
 	}
-	if geometryChanged {
-		s.scratch = s.scratch[:0]
-		for i := range s.staging {
-			if err := s.appendMesh(p, &s.staging[i]); err != nil {
-				return fmt.Errorf("dynamicgi: instance %d: %w", i, err)
-			}
-		}
-	}
+	var lamps []emitter
 	if lightsChanged {
-		_, lamps, err := prepare(nil, p.Lights)
+		var err error
+		_, lamps, err = prepare(nil, p.Lights)
 		if err != nil {
 			return err
 		}
-		w.sun, w.lamps = sun, lamps
 	}
 	if geometryChanged {
+		var table textureTable
+		if repack {
+			var err error
+			table, err = packTextures(s.staging)
+			if err != nil {
+				return fmt.Errorf("dynamicgi: %w", err)
+			}
+		}
+		changed, err := s.updateGeometry(p)
+		if err != nil {
+			return err
+		}
+		if repack {
+			w.textures = table
+			if s.gpu != nil {
+				s.gpu.texturesDirty = true
+			}
+			changed = true
+		}
 		s.parts, s.staging = s.staging, s.parts
 		clear(s.staging)
 		s.morphs = append(s.morphs[:0], p.Morphs...)
 		s.palettes = append(s.palettes[:0], p.Palettes...)
 		s.joints = append(s.joints[:0], p.Joints...)
-		w.tris, s.scratch = s.scratch, w.tris
-		w.nodes = w.nodes[:0]
-		if len(w.tris) > 0 {
-			w.build(0, len(w.tris))
-		}
-		if s.gpu != nil {
-			s.gpu.dirty = true
+		if !changed && !lightsChanged {
+			return nil
 		}
 	}
-	s.grid.pending = len(s.grid.base)
+	if lightsChanged {
+		w.sun, w.lamps = sun, lamps
+	}
+	s.restartProbes()
 	return nil
+}
+
+func (s *Scene) restartProbes() {
+	s.grid.pending = len(s.grid.base)
+	if s.gpu != nil && s.gpu.filtered {
+		s.grid.pending *= 4
+	}
 }
 
 func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
 	m, params, in := item.mesh, item.params, &item.Instance
-	if item.alpha == gfx.AlphaBlend || item.alpha == gfx.AlphaMask && params.BaseColor[3]*in.Color[3] < cutoff(params.AlphaCutoff) {
-		return nil
+	opacity, threshold := float32(1), float32(0)
+	if item.alpha == gfx.AlphaBlend || item.alpha == gfx.AlphaMask {
+		opacity = params.BaseColor[3] * in.Color[3]
+		if !finite(opacity) || !finite(params.AlphaCutoff) {
+			return fmt.Errorf("invalid opacity or cutoff")
+		}
+		if item.alpha == gfx.AlphaBlend {
+			threshold = -1
+		} else {
+			threshold = cutoff(params.AlphaCutoff)
+		}
+		if opacity <= 0 || opacity < threshold {
+			return nil
+		}
+	}
+	material := item.material
+	if item.noShadow {
+		material |= noShadow
+	}
+	metallic := params.Metallic
+	if item.maps.metal != nil || item.maps.specular {
+		metallic = 0
 	}
 	var albedo mgl32.Vec3
 	for c := range albedo {
-		albedo[c] = min(float32(1), in.Color[c]*params.BaseColor[c]*(1-params.Metallic))
+		albedo[c] = min(float32(1), in.Color[c]*params.BaseColor[c]*(1-metallic))
 	}
 	if !nonnegative(albedo) || !nonnegative(params.Emissive) {
 		return fmt.Errorf("invalid reflectance or emission")
 	}
-	indices := m.Indices
-	if len(m.Submeshes) > 0 {
-		if uint64(in.Submesh) >= uint64(len(m.Submeshes)) {
-			return fmt.Errorf("invalid submesh")
-		}
-		r := m.Submeshes[in.Submesh]
-		if uint64(r.First)+uint64(r.Count) > uint64(len(indices)) {
-			return fmt.Errorf("invalid index range")
-		}
-		indices = indices[r.First:][:r.Count]
-	} else if in.Submesh != 0 {
-		return fmt.Errorf("invalid submesh")
+	indices, err := meshIndices(m, in.Submesh)
+	if err != nil {
+		return err
 	}
 	stride := m.Format.Floats()
 	n := len(m.Vertices) / stride
@@ -278,9 +374,31 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
 		if area == 0 {
 			continue
 		}
-		s.scratch = append(s.scratch, triangle{a, e1, e2, albedo, params.Emissive})
+		uv := item.uv
+		if uv != 0 {
+			uv += uint32(j) * 2
+		}
+		s.scratch = append(s.scratch, triangle{a: a, e1: e1, e2: e2, albedo: albedo, emission: params.Emissive,
+			material: material, uv: uv, opacity: opacity, cutoff: threshold})
 	}
 	return nil
+}
+
+func meshIndices(m *gfx.MeshData, submesh uint32) ([]uint32, error) {
+	indices := m.Indices
+	if len(m.Submeshes) > 0 {
+		if uint64(submesh) >= uint64(len(m.Submeshes)) {
+			return nil, fmt.Errorf("invalid submesh")
+		}
+		r := m.Submeshes[submesh]
+		if uint64(r.First)+uint64(r.Count) > uint64(len(indices)) {
+			return nil, fmt.Errorf("invalid index range")
+		}
+		indices = indices[r.First:][:r.Count]
+	} else if submesh != 0 {
+		return nil, fmt.Errorf("invalid submesh")
+	}
+	return indices, nil
 }
 
 func cutoff(x float32) float32 {

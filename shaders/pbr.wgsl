@@ -304,7 +304,11 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let res = vec3<i32>(frame.gi_res.xyz);
     let ext = frame.gi_max.xyz - frame.gi_min.xyz;
     let top = vec3<f32>(max(res - vec3<i32>(1), vec3<i32>(0)));
-    let g = clamp((p - frame.gi_min.xyz) / max(ext, vec3<f32>(1e-6)) * top, vec3<f32>(0.0), top);
+    let cell = ext/max(top,vec3<f32>(1.0));
+    // Sample on the lit side. Probes behind a curved receiver can sit
+    // inside the object and see none of the surrounding illumination.
+    let samplePos = select(p,p+n*cell*0.45,frame.gi_res.w!=0u);
+    let g = clamp((samplePos - frame.gi_min.xyz) / max(ext, vec3<f32>(1e-6)) * top, vec3<f32>(0.0), top);
     let i0 = min(vec3<i32>(floor(g)), max(res - vec3<i32>(2), vec3<i32>(0)));
     let f = g - vec3<f32>(i0);
     let i1 = min(i0 + vec3<i32>(1), res - vec3<i32>(1));
@@ -312,13 +316,29 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     // interpolated coefficients, with fewer values held.
     let basis = vec4<f32>(0.282095, 0.488603 * n.yzx);
     var sum = vec3<f32>(0.0);
+    var total = 0.0;
     for (var corner = 0; corner < 8; corner = corner + 1) {
         let bit = vec3<i32>(corner & 1, (corner >> 1u) & 1, (corner >> 2u) & 1);
         let at = select(i0, i1, bit == vec3<i32>(1));
         let wv = select(vec3<f32>(1.0) - f, f, bit == vec3<i32>(1));
         let k = u32(at.x + res.x * (at.y + res.y * at.z)) * 3u;
         let c = vec3<f32>(dot(gi_probes[k], basis), dot(gi_probes[k + 1u], basis), dot(gi_probes[k + 2u], basis));
-        sum = sum + c * (wv.x * wv.y * wv.z);
+        var weight = wv.x * wv.y * wv.z;
+        if (frame.gi_res.w != 0u) {
+            let hist = u32(res.x*res.y*res.z)*3u+k;
+            let pos = gi_probes[hist];
+            let neg = gi_probes[hist+1u];
+            if (pos.w>0.0) {
+                let delta = samplePos - (frame.gi_min.xyz+vec3<f32>(at)*cell);
+                let reach = select(neg.xyz,pos.xyz,delta>=vec3<f32>(0.0));
+                // Fade the contribution of probes across opaque walls.
+                let beyond = (abs(delta)-reach)/max(cell,vec3<f32>(0.001));
+                weight *= 1.0-smoothstep(0.01,0.23,max(beyond.x,max(beyond.y,beyond.z)));
+            }
+            total += weight;
+        }
+        sum = sum + c * weight;
     }
+    if (frame.gi_res.w != 0u) { sum /= max(total,0.1); }
     return max(vec3<f32>(0.0), sum);
 }

@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -54,7 +55,7 @@ func TestVulkanMeshLighting(t *testing.T) {
 		t.Skip("set GOD3_GFX_BACKEND=vulkan")
 	}
 	pixels := make(map[string]color.NRGBA)
-	if err := capture(96, false, "off", "auto", 3, nil, func(name string, img *image.NRGBA) error {
+	if err := capture(96, false, "off", "auto", 3, &lightingReport{}, func(name string, img *image.NRGBA) error {
 		pixels[name] = img.NRGBAAt(48, 36)
 		return nil
 	}); err != nil {
@@ -63,5 +64,73 @@ func TestVulkanMeshLighting(t *testing.T) {
 	left, right, blocked := pixels["left"], pixels["right"], pixels["blocked"]
 	if left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
 		t.Fatalf("wrong mesh bounce, left %v right %v blocked %v", left, right, blocked)
+	}
+	for _, name := range []string{"cutout", "blend"} {
+		c := pixels[name]
+		if c.B <= blocked.B || c.B >= right.B || c.B <= c.R {
+			t.Fatalf("%s: expected partial blue light, got %v (blocked %v, open %v)", name, c, blocked, right)
+		}
+	}
+	matched, glass := pixels["matched"], pixels["glass"]
+	if matched.B == 0 || glass.B == 0 || matched == glass {
+		t.Fatalf("expected distinct glass transmission, matched %v glass %v", matched, glass)
+	}
+}
+
+func TestAutomaticRoomOptions(t *testing.T) {
+	for _, opt := range []struct {
+		direct  bool
+		report  *lightingReport
+		bounces int
+		message string
+	}{
+		{false, nil, 3, "combined lighting only"},
+		{true, &lightingReport{}, 3, "combined lighting only"},
+		{true, nil, 0, "1 to 8 bounces"},
+		{true, nil, 9, "1 to 8 bounces"},
+	} {
+		err := capture(96, opt.direct, "off", "automatic", opt.bounces, opt.report, nil)
+		if err == nil || !strings.Contains(err.Error(), opt.message) {
+			t.Fatalf("options %+v: %v", opt, err)
+		}
+	}
+}
+
+func TestVulkanAutomaticRoom(t *testing.T) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	pixels := make(map[string]color.NRGBA)
+	err := capture(512, true, "off", "automatic", 3, nil, func(name string, img *image.NRGBA) error {
+		pixels[name] = img.NRGBAAt(256, 192)
+		// A center sample misses hard bands at probe boundaries. Check
+		// adjacent pixels inside the smooth sphere, away from its rim.
+		if name == "left" || name == "right" {
+			for y := 157; y <= 257; y++ {
+				for x := 206; x <= 306; x++ {
+					dx, dy := x-256, y-207
+					if dx*dx+dy*dy >= 50*50 {
+						continue
+					}
+					i := img.PixOffset(x, y)
+					for _, step := range []int{4, img.Stride} {
+						for channel := range 3 {
+							a, b := int(img.Pix[i+channel]), int(img.Pix[i+step+channel])
+							if max(a, b)-min(a, b) > 18 {
+								t.Fatalf("%s: abrupt sphere shading change at (%d,%d): %d to %d", name, x, y, a, b)
+							}
+						}
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, right, blocked := pixels["left"], pixels["right"], pixels["blocked"]
+	if len(pixels) != 3 || left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
+		t.Fatalf("automatic lighting: left %v right %v blocked %v", left, right, blocked)
 	}
 }

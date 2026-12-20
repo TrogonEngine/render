@@ -151,6 +151,21 @@ func TestVulkanMeshProbes(t *testing.T) {
 	check(2, true)
 	p.Instances[0].Transform = mgl32.Scale3D(2, 1, 1)
 	check(3, true)
+	// Force an initial build with two meshes, then move just the smaller
+	// emitter. Exercise partial uploads and a coincident hit in packet order.
+	inner := p.Instances[0]
+	inner.Material = 3
+	inner.Transform = mgl32.Translate3D(3, 0, 0)
+	src.Materials[3] = &gfx.MaterialDesc{Params: gfx.MaterialParams{Emissive: vec{0, 2, 0}}}
+	p.Instances = append(p.Instances, inner)
+	check(3, true)
+	p.Instances[1].Transform = mgl32.Scale3D(.5, .5, .5)
+	check(3, true)
+	src.Materials[3].Params.Emissive = vec{0, 0, 2}
+	check(3, true)
+	p.Instances[1].Transform = p.Instances[0].Transform
+	check(3, true)
+	check(1, false)
 	p.Instances = nil
 	check(3, true)
 }

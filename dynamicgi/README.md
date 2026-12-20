@@ -17,7 +17,14 @@ the lamp and the blue wall. The default includes direct lighting and shadows.
 Use `-direct=false` to isolate bounced light.
 
 Open `lighting.html` from the report directory to compare direct, indirect
-and combined captures at nine positions and behind the partition. The same
+and combined captures at nine positions. Use the partition selector to
+compare the open room with a solid barrier at the blue wall. Mesh GI also
+offers perforated and translucent sheets. At two or more hits, the two
+glass captures enable specular transport and keep coverage and tint fixed.
+Compare an index of refraction of 1 (air) with 1.5 (glass).
+Select indirect lighting to see
+their effect on bounce alone. Direct shadows depend on the selected
+shadow path and may treat blended surfaces differently. The same
 white lamp stays above and in front of the ball with a fixed range and
 exposure. Only its horizontal position changes. The sphere and the top of
 the plinth participate in the bounce calculation. The offline report
@@ -41,7 +48,51 @@ comparison with the CPU and checks the rendered wall colors and partition.
 The [ray tracing guide](../docs/animated-rays.md) covers application setup
 and fallback behavior.
 
-## Mesh lighting in a game
+## Automatic lighting in the renderer
+
+Enable lighting before loading meshes and materials. Include off-camera
+blockers in each frame packet. The renderer uses the meshes, textures,
+lights and animation poses already supplied by the engine.
+
+```go
+cfg.DynamicGI = render.GIConfig{
+    Enabled: true, Quality: "medium", Rays: 64, Bounces: 3, ProbeBudget: 32,
+}
+r, err := render.New(dev, cfg)
+```
+
+Use the normal `r.Render(packet)` loop. `r.GIProgress()` reports remaining
+probe visits and whether automatic updates ran on the last frame.
+`r.Settled(revision)` includes those visits in `PendingProbes`. Hold a
+scene still while waiting for a converged capture. Automatic GI skips
+meshes and materials destroyed after the packet was extracted. On Vulkan
+with built-in passes, each changed scene schedules four sweeps with rotated
+samples. Stable history is averaged. A large color or blocker change
+discards old samples. Six axial blocker distances reduce interpolation
+through walls. Diagonal and very thin occluders can still leak light.
+A converged scene stops submitting probe work until an input changes.
+
+Room bounds come from `Environment.Irradiance`. Baked light fills unvisited
+cells, then computed light replaces it. Otherwise the grid covers a snapped
+24 × 12 × 24 neighborhood around the first view. Low, medium and high grid
+quality use 6, 10 and 16 cells on the longest axis respectively. The low
+renderer preset and unsupported backends keep packet lighting. Rendering
+restores the caller's irradiance pointer.
+
+Set `cfg.RetainGISources` to allow enabling GI after asset upload with
+`r.SetDynamicGI`. Retaining inputs uses extra CPU memory for mesh data and
+one sampled texture mip per supported texture. Enable `Specular` for
+reflections and refraction. Use `r.SetGIAbsorption` to set the RGB
+attenuation coefficients of a [glass material](glass.md).
+
+```sh
+GOD3_GFX_BACKEND=vulkan go run ./dynamicgi/cmd/room -gi automatic -out /tmp/automatic
+```
+
+Automatic mode captures combined lighting. Use `-gi gpu` for reports or
+isolated direct and indirect lighting.
+
+## Manual mesh lighting in a game
 
 Keep the immutable data used for uploads, keyed by renderer handles. For
 example, given a baked `*assets.Mesh`, a baked `*assets.Material` and your
@@ -51,20 +102,34 @@ texture resolver, fill these maps as each asset loads.
 src := dynamicgi.Sources{
     Meshes:    make(map[gfx.MeshID]*gfx.MeshData),
     Materials: make(map[gfx.MaterialID]*gfx.MaterialDesc),
+    Textures:  make(map[gfx.TextureID]*gfx.TextureData),
 }
 mesh, err := bakedMesh.MeshData()
 if err != nil { return err }
 id, err := r.CreateMesh(&mesh)
 if err != nil { return err }
 src.Meshes[id] = &mesh
+// In the texture loader, register each texture under its upload handle.
+// resolveTexture must return that handle when resolving the material.
+texID, err := r.UploadTexture(tex)
+if err != nil { return err }
+src.Textures[texID], err = render.GITextureData(tex)
+if err != nil { return err }
+
 mat := bakedMaterial.MaterialDesc(resolveTexture)
 mid, err := r.CreateMaterial(&mat)
 if err != nil { return err }
 src.Materials[mid] = &mat
 ```
 
-Use those same handles in the packet. Replace entries when the source
-assets change and delete them on unload. Create one scene per volume.
+Supply every nonzero base color, emissive and metallic-roughness texture
+handle referenced by those materials. `render.GITextureData` takes the
+first supplied mip, borrowing immutable RGBA8 or BGRA8 pixels or decoding
+a supported BC texture once. Use the same handles in the packet. Replace
+texture pointers on reload, even if the handle stays the same. In-place
+pixel edits are invisible to the cache. Delete entries on unload.
+
+Create one scene per volume.
 Supply optional static SH coefficients in the volume, excluding the
 dynamic lamps and emissive surfaces that the tracer will account for.
 
@@ -100,16 +165,86 @@ if _, err := scene.Update(&packet, src, 32); err != nil { return err }
 packet.Environment.Irradiance = scene.Volume()
 ```
 
-Include off-camera blockers in the packet. The CPU builds a stackless
-BVH from full-resolution indexed submeshes, applying morphs, skinning
-and model transforms. Lighting changes reuse the BVH. Geometry changes
-rebuild it, so measure this cost for large moving scenes. Two-sided
-triangles use instance tint, constant linear base color, metallic and
-emission. The tracer skips blended geometry and applies the alpha
-cutoff to constant opacity. Texture sampling, wind and specular
-transport are outside this diffuse model. Each hit checks visibility
-toward the sun, point and spot lights, then continues along a
-deterministic cosine-weighted direction until the path ends.
+Include off-camera blockers in the packet. The CPU applies morphs, skinning
+and model transforms to full-resolution indexed submeshes. At equal hit
+distances both backends prefer the first triangle in packet order.
+
+On devices supporting 128-lane workgroups and 5 KiB of shared memory,
+`Compute` constructs a stackless bounding volume hierarchy (BVH) on the GPU.
+A parallel reduction finds the centroid range. The GPU sorts triangle IDs
+by Morton code with packet order as the tie breaker, then builds nodes from
+the leaves up. Each leaf references up to four triangles. The passes share a
+queue submission with the probe update and require no CPU readback.
+
+Triangles stay in packet order for partial uploads. With stable topology,
+moving up to 64 triangles updates only their branches in one workgroup.
+Larger edits recompute all bounds using the existing sort order. The next
+movement after 32 refits refreshes spatial ordering. A change to the number
+of instances or contributing triangles per instance rebuilds the tree.
+Light and material changes alone reuse it.
+
+CPU snapshots and smaller compute devices use a CPU-built BVH. This path
+refits affected branches and rebuilds when total node surface area exceeds
+twice its value at the last build. Both paths track shared joint palettes
+and morph weights across instances.
+
+The GPU keeps its sampling directions, baked coefficients, textures and
+mesh UVs resident. Moving a mesh leaves the texture buffer untouched.
+Replacing a texture repacks the shared buffer and schedules a grid update.
+Adjacent edits share an upload. Highly fragmented updates coalesce into
+at most 64 writes per geometry buffer. Changed lighting or geometry still
+refreshes the full grid over the configured probe budget.
+
+Run `go test -run '^$' -bench BenchmarkScenePrepare -benchmem ./dynamicgi`
+to measure CPU scene preparation for 1,024 cubes with one moving object,
+one changing pose or no motion. This excludes tracing and GPU uploads.
+
+To compare tree construction and one moving cube on the same Vulkan device,
+run the benchmark below. Both modes trace one eight-ray probe on the GPU.
+Timing includes frame preparation, uploads and waiting for the submitted
+work. Buffers and pipelines are already allocated.
+
+```sh
+GOD3_GFX_BACKEND=vulkan go test -run '^$' -bench BenchmarkVulkanProbeTree ./dynamicgi
+```
+
+Two-sided triangles use instance tint and material factors. The CPU and
+GPU interpolate UVs at each hit, decode sRGB before bilinear filtering
+and repeat outside the unit square. Meshes without UVs sample (0, 0).
+The blue channel of the metallic-roughness map scales metallic. Roughness
+does not affect diffuse transport.
+
+Alpha masks reject hits below the cutoff. Blended surfaces use the product
+of instance, material and texture alpha. The uncovered fraction transmits
+light straight through without using a diffuse bounce. Each ray segment
+processes up to 16 layers and blocks any remaining light at the limit.
+Sun, point and spot shadow rays respect coverage and `NoCastShadows`.
+For each diffuse bounce the tracer selects one surface in proportion to
+its coverage and continues along a deterministic cosine-weighted direction.
+
+## Reflected and refracted indirect light
+
+Set `src.Specular = true` before updating a mesh scene to include specular
+paths from materials supplied in `src.Materials`. Use at least two surface
+hits so a reflected or transmitted ray can reach another surface. The
+default keeps diffuse transport. The output of both modes is low-order
+irradiance for diffuse receivers. Enable separate camera reflection rays
+for view-dependent highlights.
+
+The CPU and GPU sample one outgoing direction per hit. Smooth metals tint
+the reflection with the base color. Dielectrics and clearcoat reflect a
+Fresnel-weighted share of the light. Roughness, multiplied by the green
+channel of the metallic-roughness map, broadens the ideal direction toward
+a cosine sample on the same side of the surface. The sampling sequence is
+deterministic. Increase rays per probe when narrow highlights look noisy.
+
+For a refractive interface use `gfx.AlphaBlend`, a `GlassIOR` in [1, 3]
+and outward winding. Alpha sets the covered fraction. Covered rays either
+reflect or refract according to the incident and destination media. Transmission
+takes the base color tint. An exiting ray beyond the critical angle reflects
+internally. Each interface consumes one hit, so a closed pane and a receiver
+need at least three hits. Shadow rays still use alpha and `NoCastShadows`.
+See [nested glass and absorption](glass.md) for closed volumes. Wind deformation is excluded.
 
 ## Single-bounce proxies
 

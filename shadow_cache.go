@@ -1,0 +1,75 @@
+package render
+
+import (
+	"slices"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/gfx"
+)
+
+// ShadowCacheStats counts camera shadow maps in the latest frame. Probe
+// captures use a temporary projection and are excluded from both counts.
+type ShadowCacheStats struct {
+	Rendered, Reused int
+}
+
+// ShadowCacheStats reports layers redrawn and reused in the last frame.
+func (r *Renderer) ShadowCacheStats() ShadowCacheStats { return r.shadowCache.stats }
+
+type shadowLayer struct {
+	vp    mgl32.Mat4
+	reach mgl32.Vec4
+	valid bool
+}
+
+// One record per physical layer, not per view. The last view to write a
+// layer owns it. Queue ordering lets a later frame read it without waiting.
+type shadowCache struct {
+	layers                [maxCascades + MaxShadowSlots]shadowLayer
+	batches               []batch
+	stats                 ShadowCacheStats
+	enabled, customShader bool
+}
+
+func (s *shadowCache) invalidate() {
+	for i := range s.layers {
+		s.layers[i].valid = false
+	}
+}
+
+func (s *shadowCache) reloaded(name string) {
+	// A replacement vertex program may depend on arbitrary frame data.
+	if name == shadowShader || name == shadowMask {
+		s.customShader = true
+		s.invalidate()
+	}
+}
+
+func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
+	s.enabled = false
+	if r.cfg.NoShadowCache || s.customShader || !r.hasShadowLights(p) {
+		s.invalidate()
+		return
+	}
+	// The instance upload comparison covers transform, tint and fade.
+	// Batch identity also covers LOD changes and mesh/material replacement
+	// even when none of the packed instance bytes changed.
+	if !slices.Equal(s.batches, r.depthBatches) {
+		s.invalidate()
+		s.batches = append(s.batches[:0], r.depthBatches...)
+	}
+	for _, b := range r.depthBatches {
+		mat, m, ok := r.batchObjects(b)
+		if !ok {
+			s.invalidate()
+			return
+		}
+		// These casters can move or change coverage independently of the
+		// instance buffer. A texture can be rewritten via the device.
+		if !mat.noCast && (m.dynamic || m.joints != 0 || b.morphed || mat.mask || mat.margin != 0) {
+			s.invalidate()
+			return
+		}
+	}
+	s.enabled = true
+}

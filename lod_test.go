@@ -205,7 +205,11 @@ func testClusterCulling(t *testing.T, occ bool, f gfx.Features) {
 		if dispatches != wantD || indirect != wantI {
 			t.Errorf("frame %d: %d dispatches and %d indirect draws, want %d and %d", frame, dispatches, indirect, wantD, wantI)
 		}
-		if direct < 3 {
+		if frame == 1 {
+			if direct != 2 || r.ShadowCacheStats().Reused != r.cascades() {
+				t.Errorf("unchanged scene: %d direct draws and %+v, want the plain mesh in depth and color only", direct, r.ShadowCacheStats())
+			}
+		} else if direct < 3 {
 			t.Errorf("%d direct draws, want the plain mesh's and the shadow casters'", direct)
 		}
 		// The second frame has last frame's visibility.
