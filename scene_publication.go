@@ -25,7 +25,9 @@ func (r *Renderer) TrackInstanceChanges(pk *gfx.Packets, changed []int) {
 	}
 	dst := pk.Back()
 	n := min(len(dst.Instances), a.automatic.Len())
-	if len(changed) > max(128, n/4) {
+	// A long shifted suffix is better handled as a splice. For a stable
+	// count a dense list still saves a complete packet comparison.
+	if len(changed) > n || len(dst.Instances) != a.automatic.Len() && len(changed) > max(128, n/4) {
 		return
 	}
 	for _, i := range changed {

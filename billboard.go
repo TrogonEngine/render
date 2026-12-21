@@ -269,7 +269,7 @@ func (quadPass) OwnTargets() bool { return true }
 func (quadPass) Name() string     { return "billboards" }
 func (p quadPass) Encode(ctx *gfx.PassContext) error {
 	n := len(ctx.Packet.Billboards)
-	if n == 0 || len(p.r.transparent) > 0 || !slices.ContainsFunc(p.r.quadRuns, func(q quadRun) bool { return q.view == ctx.ViewIndex }) {
+	if n == 0 || len(p.r.transparent) > 0 || p.r.cur.mixed.consumedQuads || !slices.ContainsFunc(p.r.quadRuns, func(q quadRun) bool { return q.view == ctx.ViewIndex }) {
 		return nil
 	}
 	t := p.r.cur

@@ -145,20 +145,56 @@ fn cs_merge(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
 }
 
 
-// Mixed batches have already passed per-view rejection. Bounds carry
-// (signed layer, depth, packet tie-breaker, packed slot).
-// The first three fields form the same total order as the direct pass.
+// Two material records per vector after the depth keys. Material selects
+// the draw descriptor and the second word is either a local rank
+// for depth-partitioned streams or the source slot for world streams.
+fn mixed_material(i: u32, count: u32) -> vec2<u32> {
+    let groups = bitcast<vec4<u32>>(sort_bounds[count + i/2u]);
+    return select(groups.xy, groups.zw, (i & 1u) != 0u);
+}
+
+fn mixed_rank(i: u32, job: CasterBlock) -> u32 {
+    let meta = mixed_material(i, job.draw.z);
+    return select(meta.y, meta.x, job.draw.x != 0u);
+}
+
+// A fixed material schedule accepts world-space spheres directly.
+// Billboards and depth-partitioned streams arrive with layer, depth
+// and packet tie-breaker. Both share the same total order.
+fn mixed_key(i: u32, job: CasterBlock) -> vec4<u32> {
+    let item = sort_bounds[i];
+    if (job.draw.x != 0u) {
+        let meta = mixed_material(i, job.draw.z);
+        if (sort_blocks[1u + meta.x].draw.z == 4u) {
+            let rows = transpose(sort_frame.view_proj);
+            // Match the stable camera used for CPU rejection, even with TAA.
+            let x = rows[0] - sort_frame.temporal_jitter.x * rows[3];
+            let y = rows[1] - sort_frame.temporal_jitter.y * rows[3];
+            if (sort_outside(rows[3]+x, item) || sort_outside(rows[3]-x, item) ||
+                sort_outside(rows[3]+y, item) || sort_outside(rows[3]-y, item) ||
+                sort_outside(rows[2], item) || sort_outside(rows[3]-rows[2], item)) {
+                // Keep rejected inputs unique and ahead of tile padding.
+                return vec4<u32>(0xffffffffu, 0xffffffffu, i, i);
+            }
+            let z = (sort_frame.view * vec4<f32>(item.xyz, 1.0)).z;
+            let packet = sort_source[meta.y*25u+22u] - 1u;
+            return vec4<u32>(0x80000000u, sort_depth(z), packet, i);
+        }
+    }
+    let raw = bitcast<vec4<u32>>(item);
+    return vec4<u32>(raw.x ^ 0x80000000u, sort_depth(item.y), raw.z, i);
+}
+
 @compute @workgroup_size(64)
 fn cs_mixed(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) tile: vec3<u32>) {
-    let count = sort_blocks[0].draw.z;
+    let job = sort_blocks[0];
+    let count = job.draw.z;
     let start = tile.x * 1024u;
     for (var j = lane; j < 1024u; j += 64u) {
         let i = start + j;
         var key = vec4<u32>(0xffffffffu);
         if (i < count) {
-            let item = sort_bounds[i];
-            let raw = bitcast<vec4<u32>>(item);
-            key = vec4<u32>(raw.x ^ 0x80000000u, sort_depth(item.y), raw.z, i);
+            key = mixed_key(i, job);
         }
         sort_keys[j] = key;
     }
@@ -168,13 +204,6 @@ fn cs_mixed(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) t
             sort_store(start + j, 0u, sort_keys[j]);
         }
     }
-}
-
-// Two material records per vector after the depth keys. Material selects
-// the draw descriptor and rank selects the command within a local cycle.
-fn mixed_material(i: u32, count: u32) -> vec2<u32> {
-    let groups = bitcast<vec4<u32>>(sort_bounds[count + i/2u]);
-    return select(groups.xy, groups.zw, (i & 1u) != 0u);
 }
 
 // Each group emits one disjoint interval of the globally sorted key
@@ -198,12 +227,14 @@ fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32,
     }
     var prior = 0u;
     if (lane > 0u && start < stop) {
-        prior = mixed_material(sort_load(start - 1u, offset).w, count).y;
+        prior = mixed_rank(sort_load(start - 1u, offset).w, job);
     }
     var last = prior;
     var descents = 0u;
     for (var i = start; i < end; i++) {
-        let rank = mixed_material(sort_load(i, offset).w, count).y;
+        let record = sort_load(i, offset);
+        if (record.y == 0xffffffffu) { break; }
+        let rank = mixed_rank(record.w, job);
         descents += select(0u, 1u, rank < last);
         last = rank;
     }
@@ -219,9 +250,11 @@ fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32,
     }
     last = prior;
     for (var i = start; i < end; i++) {
-        let key = sort_load(i, offset).w;
+        let record = sort_load(i, offset);
+        if (record.y == 0xffffffffu) { break; }
+        let key = record.w;
         let material = mixed_material(key, count);
-        let rank = material.y;
+        let rank = select(material.y, material.x, job.draw.x != 0u);
         cycle += select(0u, 1u, rank < last);
         let dst = (segment.span.z + cycle * segment.draw.x + rank) * 5u;
         if (i == segment.span.x || last != rank) {
@@ -233,7 +266,7 @@ fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32,
             atomicStore(&sort_args[dst + draw.z], i);
         }
         atomicAdd(&sort_args[dst + 1u], 1u);
-        let src = bitcast<u32>(sort_bounds[key].w) * 25u;
+        let src = select(bitcast<u32>(sort_bounds[key].w), material.y, job.draw.x != 0u) * 25u;
         for (var w = 0u; w < 25u; w++) {
             sort_output[i*25u+w] = sort_source[src+w];
         }

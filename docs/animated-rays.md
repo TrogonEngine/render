@@ -23,7 +23,8 @@ sides of closed meshes. This models opacity without bending secondary rays.
 Built-in wind uses the raster world-space field after morphs and skinning.
 Each wind-driven placement has its own pose because its location affects
 the displacement. Use `OceanConfig.RayTracing` to include the wave surface.
-Custom shader displacement requires an explicit geometry source.
+For custom motion, use a [deformation stream](deformation-stream.md) to
+share one mesh update across raster, GI and rays.
 
 The portable path applies morphs before skinning and transforms the
 normals on the CPU. It refits the tree from the
@@ -53,16 +54,18 @@ excludes rasterization, GPU execution and display time.
 
 ## Limits and fallback
 
-A frame can contain up to 524,288 animated vertices and 64 MiB of
-animated nodes and triangle data combined. Cached poses still count
-toward these limits. Each complete buffer
-must fit the device's storage limits. If an animated pose exceeds these
-limits or produces non-finite vertices, that frame uses the raster path.
-The renderer logs the first such fallback and retries on the next frame.
-Instances beyond the raster joint palette limit are omitted in both paths.
+The renderer sizes the node and triangle buffers from device storage and
+address limits. It checks new allocations against the configured VRAM
+budget and reported heap headroom. Existing allocations remain usable
+under pressure. When doubling a buffer would consume too much memory, the
+renderer requests only the bytes required by the current scene. CPU
+deformation reuses one temporary vertex array across successive poses.
+Each array must fit the storage limit. Excess workgroup counts select the
+CPU path. Over-budget or non-finite geometry selects rasterization for
+that frame. The renderer logs the first fallback and retries next frame.
+The raster joint limit still applies to both paths.
 
-These limits bound per-frame CPU deformation and upload work. The
-renderer also keeps rest vertices, skin influences, quantized deltas,
+The renderer also keeps rest vertices, skin influences, quantized deltas,
 triangle indices and the original tree for each animated mesh until
 destruction. Set `Config.DisableRayTracing` when the application only needs
 rasterization to avoid building and retaining these structures.
@@ -105,6 +108,12 @@ pass. Temporary buffers and source structures retire at the build fence.
 Disabling tracing or destroying a participating mesh retires the cached
 scene. Changing the list of visible instances can still reuse surviving
 geometry as long as its mesh handles stay alive.
+
+For stable retained scenes, sparse Vulkan updates upload a 64-byte record
+for each changed placement. The GPU copies unchanged runs from the old
+buffer. Refitting a shared BLAS updates every referencing placement because
+the destination has a new address. Dense changes and devices without this
+operation use the full placement array.
 
 Read `r.RayBuildStats()` after rendering. `Built`, `Refit` and `Reused`
 count requested BLAS operations. `SceneReused` also indicates that no

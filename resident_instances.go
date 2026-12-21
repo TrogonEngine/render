@@ -43,7 +43,7 @@ func (s *residentInstances) begin(r *Renderer, p *gfx.FramePacket, revision uint
 	s.stats = GPUInstanceStats{}
 	// A future camera can see objects that are behind this one. Only retain
 	// the unfiltered input if either visibility or staging can reuse it.
-	persistent := revision != 0 && len(p.Billboards) == 0
+	persistent := revision != 0 && (len(p.Billboards) == 0 || r.scenes.source != nil)
 	gpu := (r.cfg.GPUInstances || len(p.Instances) >= 1024) && s.supported(r, uint64(len(p.Instances))*instanceStride)
 	s.keepAll = r.builtins && (persistent || gpu && len(p.Instances) >= gpuCasterMinBatch)
 	s.allowLOD = r.builtins && gpu && len(p.Views) > 0 && len(p.Views) <= cameraLODViews
@@ -62,12 +62,12 @@ func (s *residentInstances) begin(r *Renderer, p *gfx.FramePacket, revision uint
 }
 
 func (s *residentInstances) remember(r *Renderer, p *gfx.FramePacket, revision uint64) {
-	if !s.keepAll || revision == 0 || len(p.Billboards) != 0 || len(p.Instances) != len(r.order) {
+	if !s.keepAll || revision == 0 || len(p.Billboards) != 0 && r.scenes.source == nil || len(p.Instances) != len(r.order) {
 		return
 	}
 	for _, b := range r.batches {
 		mat, m, ok := r.batchObjects(b)
-		if !ok || m.dynamic && r.rt.streams[b.mesh] == nil || len(m.levels) != 0 && (!s.levels.requested || !s.lodEligible(r, p, m, mat)) {
+		if !ok || m.dynamic && m.deformation == nil && r.rt.streams[b.mesh] == nil || len(m.levels) != 0 && (!s.levels.requested || !s.lodEligible(r, p, m, mat)) {
 			return
 		}
 	}

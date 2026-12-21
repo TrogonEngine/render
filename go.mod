@@ -9,7 +9,7 @@ require (
 	github.com/gogpu/gpucontext v0.32.3
 	github.com/gogpu/gputypes v0.9.3
 	github.com/trogonengine/core v0.1.0-alpha.5.0.20261221004258-fb33d063dbc2
-	github.com/trogonengine/gpu v0.0.0-20261220020929-53e27edc1659
+	github.com/trogonengine/gpu v0.0.0-20261221090814-9c709df01524
 	github.com/trogonengine/platform v0.56.1-0.20261220020022-2080bfcf204f
 	github.com/trogonengine/shader v0.22.9-0.20261216184844-826964a28c62
 	golang.org/x/sys v0.47.0

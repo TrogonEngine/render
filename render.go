@@ -189,11 +189,13 @@ type Config struct {
 }
 
 type mesh struct {
-	dynamic    bool // vertex buffer can change after upload
-	joints     uint32
-	morphs     *meshMorphs // nil without morph targets
-	vbuf, ibuf gfx.BufferID
-	submeshes  []gfx.IndexRange // at least one
+	deformation *DeformationStream
+	storage     bool
+	dynamic     bool // vertex buffer can change after upload
+	joints      uint32
+	morphs      *meshMorphs // nil without morph targets
+	vbuf, ibuf  gfx.BufferID
+	submeshes   []gfx.IndexRange // at least one
 	// levels are the mesh's levels of detail, level 0 the full mesh;
 	// empty without LODs or meshlets.
 	levels []meshLevel
@@ -679,15 +681,17 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 		usage |= gfx.BufferStorage
 	}
 	vertex := gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)), Usage: usage, Tag: gfx.MemMesh}
-	stream := dynamic && r.autoGI.src.Meshes != nil && r.dev.Caps().Backend == gfx.BackendVulkan && !r.autoGI.hostDeformation
+	stream := dynamic && r.dev.Caps().Backend == gfx.BackendVulkan
 	if stream {
 		vertex.Usage |= gfx.BufferStorage
 	}
 	msh.vbuf, err = r.dev.CreateBuffer(&vertex)
 	if stream && errors.Is(err, gfx.ErrUnsupported) {
-		vertex.Usage = usage
+		// Native ray support may already have requested storage in usage.
+		// Keep the vertex draw and switch live deformation to its host path.
+		vertex.Usage &^= gfx.BufferStorage
 		msh.vbuf, err = r.dev.CreateBuffer(&vertex)
-		if err == nil {
+		if err == nil && r.autoGI.src.Meshes != nil {
 			r.autoGI.hostDeformation = true
 		}
 	}
@@ -699,6 +703,7 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 		_ = r.dev.Release(msh.vbuf.Resource())
 		return err
 	}
+	msh.storage = vertex.Usage&gfx.BufferStorage != 0
 	msh.submeshes = subs
 	*u = MeshUpload{owner: r, source: m, mesh: msh, vertices: vb, indices: ib, targets: targets, deltas: deltas}
 	return nil
@@ -759,6 +764,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 		return fmt.Errorf("%w: mesh %x", gfx.ErrInvalidHandle, uint64(id))
 	}
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
+	m.deformation.free(r)
 	r.invalidateResident()
 	r.meshes.Remove(meshHandle(id))
 	delete(r.autoGI.src.Meshes, id)
@@ -1824,6 +1830,7 @@ func (r *Renderer) Close() error {
 	r.autoGI = automaticGI{}
 	var handles []core.Handle[mesh]
 	for h, m := range r.meshes.All() {
+		m.deformation.free(r)
 		r.Defer(m.vbuf.Resource())
 		r.Defer(m.ibuf.Resource())
 		m.morphs.free(r)

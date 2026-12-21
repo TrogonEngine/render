@@ -83,7 +83,7 @@ func (l *sceneLayout) begin(r *Renderer, p *gfx.FramePacket) {
 	r.resident.invalidate()
 	r.resident.stats = GPUInstanceStats{}
 	r.resident.levels.requested = false
-	if !a.ordered || len(p.Billboards) != 0 {
+	if !a.ordered {
 		return
 	}
 	s := a.source
@@ -106,7 +106,7 @@ func (l *sceneLayout) begin(r *Renderer, p *gfx.FramePacket) {
 	}
 	for _, b := range r.batches {
 		_, m, ok := r.batchObjects(b)
-		if !ok || m.dynamic || len(m.levels) > 0 {
+		if !ok || m.dynamic && m.deformation == nil || len(m.levels) > 0 {
 			continue
 		}
 		start := len(l.kept)
@@ -189,27 +189,34 @@ func (l *sceneLayout) merge(order []int32) []int32 {
 }
 
 // reconcileSplice recognizes an insertion/deletion in a complete packet
-// before the shifted suffix can look like thousands of individual edits.
-// A changed prefix still goes through normal comparison.
+// even if the last record changed too. Find the split that preserves the
+// most records across the old and shifted alignments. A tie prefers the
+// shortest shifted suffix so a pure tail change can still use resizeTail.
+// Normal comparison reconciles any edits on either side of the split.
 func (s *Scene) reconcileSplice(instances []gfx.Instance) {
 	old := s.packet.Instances
 	if len(old) == len(instances) || s.full || len(old) == 0 || len(instances) == 0 {
 		return
 	}
-	end, next := len(old), len(instances)
-	for end > 0 && next > 0 && old[end-1] == instances[next-1] {
-		end--
-		next--
+	n := min(len(old), len(instances))
+	removed, added := len(old)-n, len(instances)-n
+	pos, best, gain := n, 0, 0
+	for i := n - 1; i >= 0; i-- {
+		if old[i+removed] == instances[i+added] {
+			gain++
+		}
+		if old[i] == instances[i] {
+			gain--
+		}
+		if gain > best {
+			pos, best = i, gain
+		}
 	}
-	if end == len(old) {
-		return
-	}
-	// A tail append with repeated records should still use resizeTail.
-	if slices.Equal(old[:min(len(old), len(instances))], instances[:min(len(old), len(instances))]) {
+	if pos == n {
 		return
 	}
 	s.startReorder()
-	pos := min(end, next)
+	end, next := pos+removed, pos+added
 	s.packet.Instances = slices.Replace(old, pos, end, instances[pos:next]...)
 	if end > next {
 		s.origin = slices.Delete(s.origin, pos, end)

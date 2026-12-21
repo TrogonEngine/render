@@ -121,3 +121,41 @@ func (p *mixedPlan) partition(draws []transparentDraw, meta []byte, start, end i
 	}
 	panic("render: duplicate transparent packet keys")
 }
+
+// fixed builds a worst-case sequence of material bindings from batch sizes
+// alone. The GPU chooses the occupied runs, their start positions and counts.
+// An interval of k records has at most k-ceil(k/groups) descents, since each
+// decreasing run is at most groups long. Every descent can also be charged
+// to a distinct record outside the largest group. Both bounds still hold
+// after culling. If neither is cheap enough, use the depth partitioner.
+func (p *mixedPlan) fixed(n, groups, largest int) bool {
+	if groups < 2 {
+		return false
+	}
+	parts := (n + casterLanes*256 - 1) / (casterLanes * 256)
+	width := (n + parts - 1) / parts
+	p.parts = p.parts[:0]
+	p.commands = p.commands[:0]
+	total := 0
+	for first := 0; first < n; first += width {
+		size := min(width, n-first)
+		cycles := min(n-largest, size-(size+groups-1)/groups) + 1
+		if cycles > (2*n-total)/groups {
+			return false
+		}
+		num := cycles * groups
+		p.parts = append(p.parts, gpuCasterBlock{
+			Span: [4]uint32{uint32(first), uint32(size), uint32(total), uint32(num)},
+			Draw: [4]uint32{uint32(groups)},
+		})
+		total += num
+	}
+	p.commands = slices.Grow(p.commands, total)[:total]
+	for i := range groups {
+		p.commands[i] = uint32(i)
+	}
+	for i := groups; i < total; i *= 2 {
+		copy(p.commands[i:], p.commands[:i])
+	}
+	return true
+}
