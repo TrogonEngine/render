@@ -20,15 +20,13 @@ const (
 
 const (
 	lightSize      = 48 + MaxLights*32 + MaxShadows*32
-	particleStride = 100
+	particleStride = 128
 	particlePrefix = ShaderName + "/"
 )
 
-// disc is the built-in particle shader.
-const disc = `fn surface(p: Particle) -> Surface {
-    return painted(vec4<f32>(p.color.rgb, p.color.a * mix(soft_disc(p.uv), 1.0, p.card)));
-}
-`
+// disc is the built-in particle shader, the 3D renderer's: a soft disc, an
+// even card, or the look's texture.
+const disc = "#include \"particle_disc.wgsl\"\n"
 
 // Lighting lights a 2D scene in 3D: the sprites lie in a plane and the
 // lights stand in front of it, at a height Z towards the viewer. Positions
@@ -76,6 +74,7 @@ type look struct {
 	shader string // program
 	lit    bool
 	blend  gfx.ParticleBlend
+	extra  uint32 // its texture and atlas, in Pass.extras; 0: none
 }
 
 type run struct {
@@ -84,12 +83,13 @@ type run struct {
 	first, count int
 }
 
-func (q *particle) append(b []byte, w, h float32) []byte {
+func (q *particle) append(b []byte, w, h float32, x *lookExtra) []byte {
 	sx, sy := 2/w, -2/h
 	return appendFloats(b, q.x*sx-1, q.y*sy+1, q.right[0]*sx, q.right[1]*sy, q.up[0]*sx, q.up[1]*sy,
 		q.axis[0], q.axis[1], q.z,
 		q.color[0], q.color[1], q.color[2], q.color[3], q.params[0], q.params[1], q.params[2], q.params[3],
-		q.life[0], q.life[1], q.life[2], q.life[3], q.shade[0], q.shade[1], q.shade[2], q.shade[3])
+		q.life[0], q.life[1], q.life[2], q.life[3], q.shade[0], q.shade[1], q.shade[2], q.shade[3],
+		x.grid[0], x.grid[1], x.grid[2], x.grid[3], x.flags, q.right.Len(), q.up.Len())
 }
 
 // Show draws a scene from the next frame on: its sprites, lit by l and by the
@@ -97,6 +97,7 @@ func (q *particle) append(b []byte, w, h float32) []byte {
 // whatever takes light. Call it each frame, after the camera is set.
 func (p *Pass) Show(s *Scene, l *Lighting, fx ...Effects) {
 	p.quads, p.particles = s.Quads(p.quads[:0]), p.particles[:0]
+	p.extras = append(p.extras[:0], lookExtra{grid: [4]float32{1, 1, 1, 0}})
 	if l == nil {
 		l = &Lighting{}
 	}
@@ -104,6 +105,7 @@ func (p *Pass) Show(s *Scene, l *Lighting, fx ...Effects) {
 	for i := range fx {
 		p.place(s.Camera, l, i, &fx[i])
 	}
+	p.dropTextures()
 	slices.SortStableFunc(p.particles, func(a, b particle) int {
 		return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.effect, b.effect),
 			cmp.Compare(a.sublayer, b.sublayer), cmp.Compare(a.emitter, b.emitter), cmp.Compare(a.z, b.z))
@@ -173,6 +175,10 @@ func (p *Pass) setLight(cam Camera, l *Lighting, fx []Effects) {
 func (p *Pass) place(cam Camera, l *Lighting, effect int, e *Effects) {
 	unit := e.unit(l)
 	px := unit * cam.Scale
+	p.lookExtras = p.lookExtras[:0]
+	for i := range e.Packet.Looks {
+		p.lookExtras = append(p.lookExtras, p.extra(&e.Packet.Looks[i]))
+	}
 	for i := range e.Packet.Billboards {
 		b := &e.Packet.Billboards[i]
 		var g gfx.ParticleLook
@@ -187,6 +193,9 @@ func (p *Pass) place(cam Camera, l *Lighting, effect int, e *Effects) {
 		}
 		if g.Blend == gfx.ParticleAdditive {
 			q.shade[3] = 1
+		}
+		if b.Look > 0 && int(b.Look) <= len(p.lookExtras) {
+			q.look.extra = p.lookExtras[b.Look-1]
 		}
 		// Axes with Y up, then flipped to pixels.
 		right, up := mgl32.Vec2{cos(b.Spin), sin(b.Spin)}, mgl32.Vec2{-sin(b.Spin), cos(b.Spin)}
@@ -297,7 +306,7 @@ func (p *Pass) register(name, wgsl string) error {
 		s.program = particlePrefix + name
 		if err := p.r.RegisterShader(&gfx.ShaderProgram{
 			Name: s.program, WGSL: text, Features: []string{"LINEAR_OUT", "LIT"},
-			VertexEntry: "vs_main", FragmentEntry: "fs_main", BindGroupLayouts: []gfx.BindGroupLayoutID{p.layout},
+			VertexEntry: "vs_main", FragmentEntry: "fs_main", BindGroupLayouts: []gfx.BindGroupLayoutID{p.layout, p.looks},
 			VertexLayouts: [][]gfx.VertexBufferLayout{{{Stride: particleStride, Instance: true, Attributes: []gfx.VertexAttribute{
 				{Format: gfx.VertexFloat32x4, Location: 0},
 				{Format: gfx.VertexFloat32x2, Offset: 16, Location: 1},
@@ -306,6 +315,8 @@ func (p *Pass) register(name, wgsl string) error {
 				{Format: gfx.VertexFloat32x4, Offset: 52, Location: 4},
 				{Format: gfx.VertexFloat32x4, Offset: 68, Location: 5},
 				{Format: gfx.VertexFloat32x4, Offset: 84, Location: 6},
+				{Format: gfx.VertexFloat32x4, Offset: 100, Location: 7},
+				{Format: gfx.VertexFloat32x3, Offset: 116, Location: 8},
 			}}}},
 		}); err != nil {
 			return err

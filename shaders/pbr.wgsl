@@ -380,8 +380,9 @@ fn area_form_factor(minv: mat3x3<f32>, corners: array<vec3<f32>, 8>, count: u32,
     return max(select(f.z, -f.z, front), 0.0);
 }
 
-// area_light adds the area light at index k.
-fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
+// area_light adds the area light at index k. Its shadow is seen from its
+// centre, its front's in its slot and its back's in the next.
+fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>) -> vec3<f32> {
     let at = lights[k].position_range;
     let shape = lights[k].direction_type;
     let kind = u32(shape.w + 0.5);
@@ -406,7 +407,14 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
     if (f >= 1.0) {
         return vec3<f32>(0.0);
     }
-    let window = (1.0 - f * f) * (1.0 - f * f);
+    var window = (1.0 - f * f) * (1.0 - f * f);
+    let slot = lights[k].color_shadow.w;
+    if (slot >= 0.0) {
+        window = window * slot_shadow(u32(slot) + select(1u, 0u, front), world, n, length(to), spin);
+        if (window <= 0.0) {
+            return vec3<f32>(0.0);
+        }
+    }
     var corners: array<vec3<f32>, 8>;
     var count = 4u;
     let c = -to;
@@ -458,7 +466,7 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
 // filtered.
 fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>) -> vec3<f32> {
     if (lights[k].direction_type.w > 1.5) {
-        return area_light(k, world, n, v, diffuse, f0, rough);
+        return area_light(k, world, n, v, diffuse, f0, rough, spin);
     }
     let at = lights[k].position_range;
     let d = at.xyz - world;
