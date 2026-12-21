@@ -5,7 +5,9 @@
 // projection. Binding zero therefore covers the entire Frame.
 @group(0) @binding(0) var<uniform> sort_frame: Frame;
 @group(0) @binding(1) var<storage, read> sort_blocks: array<CasterBlock>;
-@group(0) @binding(2) var<storage, read> sort_bounds: array<vec4<f32>>;
+// Mixed records pack signed layers, packet IDs and slots alongside depth.
+// Load raw words so floating-point denormal handling cannot erase a layer.
+@group(0) @binding(2) var<storage, read> sort_bounds: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read> sort_source: array<u32>;
 @group(0) @binding(4) var<storage, read_write> sort_output: array<u32>;
 @group(0) @binding(5) var<storage, read_write> sort_args: array<atomic<u32>>;
@@ -91,7 +93,7 @@ fn cs_sorted(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) 
         var key = vec4<u32>(0xffffffffu, 0xffffffffu, start + j, 0u);
         if (start + j < job.draw.z) {
             let i = job.span.z + start + j;
-            let s = sort_bounds[i];
+            let s = bitcast<vec4<f32>>(sort_bounds[i]);
             if (!(sort_outside(rows[3]+rows[0], s) || sort_outside(rows[3]-rows[0], s) ||
                   sort_outside(rows[3]+rows[1], s) || sort_outside(rows[3]-rows[1], s) ||
                   sort_outside(rows[2], s) || sort_outside(rows[3]-rows[2], s))) {
@@ -149,7 +151,7 @@ fn cs_merge(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
 // the draw descriptor and the second word is either a local rank
 // for depth-partitioned streams or the source slot for world streams.
 fn mixed_material(i: u32, count: u32) -> vec2<u32> {
-    let groups = bitcast<vec4<u32>>(sort_bounds[count + i/2u]);
+    let groups = sort_bounds[count + i/2u];
     return select(groups.xy, groups.zw, (i & 1u) != 0u);
 }
 
@@ -162,10 +164,11 @@ fn mixed_rank(i: u32, job: CasterBlock) -> u32 {
 // Billboards and depth-partitioned streams arrive with layer, depth
 // and packet tie-breaker. Both share the same total order.
 fn mixed_key(i: u32, job: CasterBlock) -> vec4<u32> {
-    let item = sort_bounds[i];
+    let raw = sort_bounds[i];
     if (job.draw.x != 0u) {
         let meta = mixed_material(i, job.draw.z);
         if (sort_blocks[1u + meta.x].draw.z == 4u) {
+            let item = bitcast<vec4<f32>>(raw);
             let rows = transpose(sort_frame.view_proj);
             // Match the stable camera used for CPU rejection, even with TAA.
             let x = rows[0] - sort_frame.temporal_jitter.x * rows[3];
@@ -181,8 +184,7 @@ fn mixed_key(i: u32, job: CasterBlock) -> vec4<u32> {
             return vec4<u32>(0x80000000u, sort_depth(z), packet, i);
         }
     }
-    let raw = bitcast<vec4<u32>>(item);
-    return vec4<u32>(raw.x ^ 0x80000000u, sort_depth(item.y), raw.z, i);
+    return vec4<u32>(raw.x ^ 0x80000000u, sort_depth(bitcast<f32>(raw.y)), raw.z, i);
 }
 
 @compute @workgroup_size(64)
@@ -266,7 +268,7 @@ fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32,
             atomicStore(&sort_args[dst + draw.z], i);
         }
         atomicAdd(&sort_args[dst + 1u], 1u);
-        let src = select(bitcast<u32>(sort_bounds[key].w), material.y, job.draw.x != 0u) * 25u;
+        let src = select(sort_bounds[key].w, material.y, job.draw.x != 0u) * 25u;
         for (var w = 0u; w < 25u; w++) {
             sort_output[i*25u+w] = sort_source[src+w];
         }

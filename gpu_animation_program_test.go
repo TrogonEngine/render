@@ -170,8 +170,21 @@ func TestVulkanPoseProgram(t *testing.T) {
 	}
 	r.dev = dev
 	id := s.mesh(motionTriangle(true))
-	for _, n := range []int{1, 3, 65, 128} {
-		c := programRig(t, n)
+	// Exercise all quadrants and both ends of the shader's reduction range.
+	angles := []float32{-131072, -8192, -4.5, -math.Pi / 2, math.Pi / 4, math.Pi, 5.3, 8192, 8193, 131072}
+	joints := make([]PoseJoint, len(angles))
+	for i, angle := range angles {
+		joints[i] = PoseJoint{Rest: mgl32.Ident4(), InverseBind: mgl32.Ident4(),
+			Layers: []PoseLayer{{Axis: mgl32.Vec3{1, -2, 1}, Angle: angle, Weight: 1}}}
+	}
+	// Keep the skinned triangle moving so every frame exercises GI updates.
+	joints[0].Layers = append(joints[0].Layers, PoseLayer{Translation: mgl32.Vec3{0, .1, 0}, Cycles: 1, Weight: 1, Factors: PoseControls{7: -1}})
+	turns, err := NewPoseProgram(13, joints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*PoseClip{programRig(t, 1), programRig(t, 3), programRig(t, 65), programRig(t, 128), turns} {
+		n := c.joints
 		p.Palettes, p.Joints = nil, nil
 		tracks := make([]PoseTrack, 1+128/n)
 		for i := range tracks {
