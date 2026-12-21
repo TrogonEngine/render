@@ -189,14 +189,15 @@ func (w *world) direct(sum, pos, n, throughput mgl32.Vec3, i int) mgl32.Vec3 {
 		if l.Type == gfx.LightSpot {
 			window *= min(1, max(0, (-dir.Dot(l.dir)-l.outerCos)*l.invSpan))
 		}
-		if window <= 0 {
+		lobe := l.lobe(dir)
+		if window <= 0 || lobe <= 0 {
 			continue
 		}
 		tr := w.visibility(pos, dir, distance, i)
 		if tr == 0 {
 			continue
 		}
-		gain := tr * n.Dot(dir) * l.Intensity * window * window / (math.Pi * max(float32(1e-4), d2))
+		gain := tr * n.Dot(dir) * l.Intensity * window * window * lobe / (math.Pi * max(float32(1e-4), d2+l.spread))
 		sum = sum.Add(product(throughput, l.Color).Mul(gain))
 	}
 	return sum

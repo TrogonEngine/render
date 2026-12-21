@@ -422,8 +422,16 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 	}
 	r.invalidateResident()
 	delete(r.textures, id)
+	r.looks.forget(r, id)
 	delete(r.autoGI.src.Textures, id)
 	delete(r.rt.alpha, id)
 	r.Defer(id.Resource())
 	return nil
+}
+
+// HasTexture reports whether id is a texture of UploadTexture not yet
+// destroyed: the 2D scene's particles ask before drawing one.
+func (r *Renderer) HasTexture(id gfx.TextureID) bool {
+	_, ok := r.textures[id]
+	return ok
 }

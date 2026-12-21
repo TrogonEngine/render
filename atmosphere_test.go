@@ -144,7 +144,7 @@ func TestFog(t *testing.T) {
 	if err := s.r.AddParticleShader("plain", plainSurface); err != nil {
 		t.Fatal(err)
 	}
-	s.p.Looks = []gfx.ParticleLook{{Shader: gfx.ParticleShaderOf("plain")}, {Shader: gfx.ParticleShaderOf("plain"), Additive: true}}
+	s.p.Looks = []gfx.ParticleLook{{Shader: gfx.ParticleShaderOf("plain")}, {Shader: gfx.ParticleShaderOf("plain"), Blend: gfx.ParticleAdditive}}
 	fogs := map[string]gfx.Fog{
 		"even":    {Density: .05},
 		"height":  {Density: .08, Falloff: .3, Height: 1},

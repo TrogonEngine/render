@@ -772,19 +772,30 @@ func (p *Plugin) drawLight(e world.Entity) bool {
 		return true
 	}
 	t := gfx.LightPoint
-	if l.Type == 1 {
+	switch l.Type {
+	case 1:
 		t = gfx.LightSpot
+	case 2:
+		t = gfx.LightRect
+	case 3:
+		t = gfx.LightDisc
 	}
+	// An area light faces the entity's -Z, its height along its +Y; its
+	// size is the component's, not scaled by the transform, like Range.
 	p.packet.Lights = append(p.packet.Lights, gfx.Light{
 		Type:      t,
 		Position:  g.Position,
 		Direction: g.Rotation.Rotate(mgl32.Vec3{0, 0, -1}),
+		Up:        g.Rotation.Rotate(mgl32.Vec3{0, 1, 0}),
 		Color:     l.Color,
 		Intensity: l.Intensity,
 		Range:     l.Range,
 		Inner:     l.Inner,
 		Outer:     l.Outer,
 		Shadows:   l.Shadows,
+		Width:     l.Width,
+		Height:    l.Height,
+		TwoSided:  l.TwoSided,
 	})
 	return true
 }

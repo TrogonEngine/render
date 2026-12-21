@@ -38,6 +38,11 @@ func TestVulkanMixedTransparency(t *testing.T) {
 		for i := range many {
 			many[i] = blend(mgl32.Vec4{float32(i) / 22, .2, float32(22-i) / 22, .5})
 		}
+		tex, err := s.r.UploadTexture(atlasTexture())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Looks = []gfx.ParticleLook{{Texture: tex, Atlas: [2]uint16{2, 2}}}
 		var frames [][]byte
 		for step, n := range []int{257, 1025, 2051, 16384 - 3, 33017, 511, 2209} {
 			p.Instances = p.Instances[:0]
@@ -67,6 +72,10 @@ func TestVulkanMixedTransparency(t *testing.T) {
 					{Position: mgl32.Vec3{0, 0, -4}, HalfSize: mgl32.Vec2{.3, .3}, Layer: -1, Color: mgl32.Vec4{1, 1, 0, .5}},
 					{Position: mgl32.Vec3{0, 0, -5}, HalfSize: mgl32.Vec2{.2, .2}, Layer: 1, Color: mgl32.Vec4{1, 0, 1, .5}},
 				}
+			}
+			// Exercise both schedules with a single pipeline and two textures.
+			if n == 511 || n == 2209 {
+				p.Billboards[0].Look = 1
 			}
 			img := s.draw()
 			second := make([]byte, len(img.Pix))

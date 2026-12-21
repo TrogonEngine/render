@@ -95,6 +95,7 @@ type layouts struct {
 	frame, litPass, material, shadowPass, aoPass, postPass, envPass, bloomPass gfx.BindGroupLayoutID
 	rtCompute, rtResolvePass, cullCompute                                      gfx.BindGroupLayoutID
 	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass                gfx.BindGroupLayoutID
+	particleLook, particleScene                                                gfx.BindGroupLayoutID
 }
 
 func (l *layouts) create(dev gfx.Device) error {
@@ -108,6 +109,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
 		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()},
+		{&l.particleLook, layoutParticleLook()}, {&l.particleScene, layoutParticleScene()},
 	} {
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
@@ -118,7 +120,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.particleLook, &l.particleScene} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -200,6 +202,9 @@ func builtinPrograms() []builtinProgram {
 			return []gfx.BindGroupLayoutID{l.frame}
 		}, true, nil},
 		{fogShader, "fog_pass.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.aoPass}
+		}, false, nil},
+		{particleDepthShader, "particle_depth.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.aoPass}
 		}, false, nil},
 		{decalShader, "decal.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {

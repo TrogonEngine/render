@@ -91,9 +91,10 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			i++
 		}
 		if d.group < 0 {
-			run := r.quadRuns[-1-d.group]
+			run := &r.quadRuns[-1-d.group]
 			base := len(r.order) + int(d.first)
-			if err := r.drawQuads(ctx, run.key, base, count); err != nil {
+			c.SetBindGroup(3, r.looks.sceneGroup(r.cur))
+			if err := r.drawQuads(ctx, run, base, count); err != nil {
 				c.EndPass()
 				return err
 			}

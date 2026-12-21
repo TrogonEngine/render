@@ -55,6 +55,19 @@ type Pass struct {
 	uniform gfx.BufferID
 	light   [lightSize]byte
 
+	// The particles' textures (group 1 of particle2d.wgsl): the white
+	// texel for looks without one, and a group per texture drawn, kept
+	// while the shown effects use it.
+	looks    gfx.BindGroupLayoutID
+	white    gfx.TextureID
+	sampler  gfx.SamplerID
+	plain    gfx.BindGroupID
+	textures map[gfx.TextureID]lookTexture
+	// The textures and atlases of the shown looks, 0 none, shared by the
+	// looks that agree, and each look's of the effect being placed.
+	extras     []lookExtra
+	lookExtras []uint32
+
 	particles []particle
 	partBuf   buffer
 	runs      []run
@@ -87,6 +100,10 @@ func Register(r gfx.Renderer) (*Pass, error) {
 	}
 	if p.group, err = dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "scene2d", Layout: p.layout,
 		Entries: []gfx.BindGroupEntry{{Binding: 0, Buffer: p.uniform}}}); err != nil {
+		p.Close()
+		return nil, err
+	}
+	if err = p.createLooks(dev); err != nil {
 		p.Close()
 		return nil, err
 	}
@@ -144,6 +161,7 @@ func (p *Pass) Prewarm(outputs ...gfx.TextureFormat) error {
 func (p *Pass) Set(quads []Quad) {
 	p.quads, p.particles = append(p.quads[:0], quads...), p.particles[:0]
 	p.light = [lightSize]byte{}
+	p.releaseTextures()
 	p.order(nil)
 }
 
@@ -155,6 +173,7 @@ func (p *Pass) Close() {
 			b.id, b.cap = 0, 0
 		}
 	}
+	p.freeLooks()
 	if p.group != 0 {
 		p.r.Defer(p.group.Resource())
 	}
@@ -214,7 +233,7 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 	}
 	p.data = p.data[:0]
 	for i := range p.particles {
-		p.data = p.particles[i].append(p.data, w, h)
+		p.data = p.particles[i].append(p.data, w, h, &p.extras[p.particles[i].look.extra])
 	}
 	particles, err := p.write(&p.partBuf, ctx.ViewIndex*len(p.particles))
 	if err != nil {
@@ -236,6 +255,14 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 			return err
 		}
 		c.SetPipeline(pipe)
+		if run.particles {
+			// A texture destroyed since Show draws as the white texel.
+			group := p.plain
+			if x := &p.extras[run.look.extra]; x.group != 0 && p.live(x.texture) {
+				group = x.group
+			}
+			c.SetBindGroup(1, group)
+		}
 		c.SetVertexBuffer(0, buf, at)
 		c.Draw(6, uint32(run.count), 0, 0)
 	}

@@ -305,10 +305,169 @@ fn cube_face(d: vec3<f32>) -> u32 {
     return select(5u, 4u, d.z > 0.0);
 }
 
-// point_light adds the light at index k. It reads each field where it is
-// used: a light behind the surface or out of reach costs one read, and
-// fewer values are held while the shadow is filtered.
+// Area lights: the GGX lobe and the diffuse cosine integrated over the
+// light's polygon with linearly transformed cosines (Heitz, Dupuy, Hill and
+// Neubelt 2016). A rectangle is four corners; a disc an octagon of the
+// same area.
+
+// ltc_cell unpacks a cell's inverse matrix terms m00, m02, m20, m22.
+fn ltc_cell(c: vec4<u32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16float(c.x), unpack2x16float(c.y));
+}
+
+// ltc_edge is the vector form factor of the arc from a to b, unit vectors:
+// cross(a, b) times a rational fit of acos(x) / sin(acos(x)) / 2pi.
+fn ltc_edge(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    let x = dot(a, b);
+    let y = abs(x);
+    let p = 0.8543985 + (0.4965155 + 0.0145206 * y) * y;
+    let q = 3.4175940 + (4.1616724 + y) * y;
+    var th = p / q;
+    if (x <= 0.0) {
+        th = 0.5 * inverseSqrt(max(1.0 - x * x, 1e-7)) - th;
+    }
+    return cross(a, b) * th;
+}
+
+// area_form_factor is the integral of the clamped cosine over the polygon
+// of count corners (around the light's front, relative to the shaded
+// point, in the frame of its normal and view) after minv; front says the
+// point is in front of the light. A polygon across the horizon is clipped
+// to it first.
+fn area_form_factor(minv: mat3x3<f32>, corners: array<vec3<f32>, 8>, count: u32, front: bool) -> f32 {
+    var p: array<vec3<f32>, 9>;
+    var lo = 1e30;
+    var hi = -1e30;
+    for (var i = 0u; i < count; i = i + 1u) {
+        p[i] = minv * corners[i];
+        lo = min(lo, p[i].z);
+        hi = max(hi, p[i].z);
+    }
+    if (hi <= 0.0) {
+        return 0.0;
+    }
+    var n = count;
+    if (lo < 0.0) {
+        // Sutherland-Hodgman against z = 0.
+        var c: array<vec3<f32>, 9>;
+        n = 0u;
+        for (var i = 0u; i < count; i = i + 1u) {
+            let a = p[i];
+            let b = p[(i + 1u) % count];
+            if (a.z >= 0.0) {
+                c[n] = a;
+                n = n + 1u;
+            }
+            if ((a.z >= 0.0) != (b.z >= 0.0)) {
+                c[n] = mix(a, b, a.z / (a.z - b.z));
+                n = n + 1u;
+            }
+        }
+        p = c;
+    }
+    var f = vec3<f32>(0.0);
+    var a = normalize(p[0]);
+    let first = a;
+    for (var i = 1u; i <= n; i = i + 1u) {
+        var b = first;
+        if (i < n) {
+            b = normalize(p[i]);
+        }
+        f = f + ltc_edge(a, b);
+        a = b;
+    }
+    // Corners around the light's front turn the other way seen from it.
+    return max(select(f.z, -f.z, front), 0.0);
+}
+
+// area_light adds the area light at index k. Its shadow is seen from its
+// centre, its front's in its slot and its back's in the next.
+fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>) -> vec3<f32> {
+    let at = lights[k].position_range;
+    let shape = lights[k].direction_type;
+    let kind = u32(shape.w + 0.5);
+    let to = world - at.xyz;
+    let front = dot(to, shape.xyz) > 0.0;
+    if (!front && (kind & 1u) == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let half_side = lights[k].cone;
+    let right = half_side.xyz;
+    let w = length(right);
+    let up = cross(shape.xyz, right) * (half_side.w / w);
+    // The range is measured from the closest point of the light.
+    var local = vec2<f32>(dot(to, right), dot(to, up)) / vec2<f32>(w * w, half_side.w * half_side.w);
+    if (kind >= 4u) {
+        local = local / max(length(local), 1.0);
+    } else {
+        local = clamp(local, vec2<f32>(-1.0), vec2<f32>(1.0));
+    }
+    let off = to - right * local.x - up * local.y;
+    let f = dot(off, off) / (at.w * at.w);
+    if (f >= 1.0) {
+        return vec3<f32>(0.0);
+    }
+    var window = (1.0 - f * f) * (1.0 - f * f);
+    let slot = lights[k].color_shadow.w;
+    if (slot >= 0.0) {
+        window = window * slot_shadow(u32(slot) + select(1u, 0u, front), world, n, length(to), spin);
+        if (window <= 0.0) {
+            return vec3<f32>(0.0);
+        }
+    }
+    var corners: array<vec3<f32>, 8>;
+    var count = 4u;
+    let c = -to;
+    if (kind >= 4u) {
+        // An octagon of the disc's area: its corners sqrt(pi / (2 sqrt 2))
+        // of the radius out.
+        count = 8u;
+        for (var i = 0u; i < 8u; i = i + 1u) {
+            let t = f32(i) * 0.7853982;
+            corners[i] = c + (right * cos(t) + up * sin(t)) * 1.0539074;
+        }
+    } else {
+        corners[0] = c - right - up;
+        corners[1] = c + right - up;
+        corners[2] = c + right + up;
+        corners[3] = c - right + up;
+    }
+    // The frame of the normal and the view.
+    let nv = dot(n, v);
+    var t1 = v - n * nv;
+    if (dot(t1, t1) < 1e-8) {
+        t1 = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9) - n * select(n.x, n.y, abs(n.x) > 0.9);
+    }
+    t1 = normalize(t1);
+    let frame_t = transpose(mat3x3<f32>(t1, cross(n, t1), n));
+    for (var i = 0u; i < count; i = i + 1u) {
+        corners[i] = frame_t * corners[i];
+    }
+    // The table's cells, bilinearly: 64 roughnesses by 64 view angles.
+    let at = clamp(vec2<f32>(rough, sqrt(1.0 - clamp(nv, 0.0, 1.0))), vec2<f32>(0.0), vec2<f32>(1.0)) * 63.0;
+    let c0 = vec2<u32>(floor(at));
+    let c1 = min(c0 + vec2<u32>(1u), vec2<u32>(63u));
+    let w = at - floor(at);
+    let a = ltc_table[c0.x + c0.y * 64u];
+    let b = ltc_table[c1.x + c0.y * 64u];
+    let c = ltc_table[c0.x + c1.y * 64u];
+    let d = ltc_table[c1.x + c1.y * 64u];
+    let m = mix(mix(ltc_cell(a), ltc_cell(b), w.x), mix(ltc_cell(c), ltc_cell(d), w.x), w.y);
+    let lobe = mix(mix(unpack2x16float(a.z), unpack2x16float(b.z), w.x), mix(unpack2x16float(c.z), unpack2x16float(d.z), w.x), w.y);
+    let minv = mat3x3<f32>(vec3<f32>(m.x, 0.0, m.y), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(m.z, 0.0, m.w));
+    let spec = area_form_factor(minv, corners, count, front) * (f0 * lobe.x + (vec3<f32>(1.0) - f0) * lobe.y);
+    let diff = area_form_factor(mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0)), corners, count, front);
+    return lights[k].color_shadow.rgb * (window * (diffuse * diff + spec));
+}
+
+// point_light adds the light at index k, or the area light there. It
+// reads each field where it is used: a light behind the surface or out of
+// reach costs one read, and fewer values are held while the shadow is
+// filtered.
 fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>) -> vec3<f32> {
+    if (lights[k].direction_type.w > 1.5) {
+        return area_light(k, world, n, v, diffuse, f0, rough, spin);
+    }
     let at = lights[k].position_range;
     let d = at.xyz - world;
     let dist2 = max(dot(d, d), 1e-4);
