@@ -26,7 +26,7 @@ fn cs_lod(@builtin(global_invocation_id) id: vec3<u32>) {
         spread = bitcast<f32>(deformation.x);
         stretch = bitcast<f32>(deformation.y);
     }
-    var level = lod_input[data.z].w;
+    var level = select(0u, lod_input[data.z].w, config.y != 0u);
     var visible = false;
     // A shared index stream uses the finest level required by any eye.
     // Hardware clipping handles an instance visible to just one camera.
@@ -58,4 +58,12 @@ fn cs_lod(@builtin(global_invocation_id) id: vec3<u32>) {
     lod_args[dst+2u] = selected.z;
     lod_args[dst+3u] = 0u;
     lod_args[dst+4u] = data.w;
+    // The camera's rejection mask must never hide a shadow caster or a
+    // reflection visible from a different point in the scene.
+    let full = (config.x + id.x) * 5u;
+    lod_args[full] = selected.y;
+    lod_args[full+1u] = 1u;
+    lod_args[full+2u] = selected.z;
+    lod_args[full+3u] = 0u;
+    lod_args[full+4u] = data.w;
 }

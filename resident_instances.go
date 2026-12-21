@@ -23,6 +23,7 @@ type residentInstances struct {
 	vp                                  mgl32.Mat4
 	stream                              gpuCasterStream
 	levels                              cameraLevels
+	mixed                               mixedTransparency
 	sortPipe, mergePipe                 gfx.PipelineID
 	sortCount, sortBlock                uint32
 	sortFailed, sortActive, sortAllowed bool
@@ -44,11 +45,11 @@ func (s *residentInstances) begin(r *Renderer, p *gfx.FramePacket, revision uint
 	// the unfiltered input if either visibility or staging can reuse it.
 	persistent := revision != 0 && len(p.Billboards) == 0
 	gpu := (r.cfg.GPUInstances || len(p.Instances) >= 1024) && s.supported(r, uint64(len(p.Instances))*instanceStride)
-	s.keepAll = r.builtins && (persistent && !r.temporal() || gpu && len(p.Instances) >= gpuCasterMinBatch)
-	s.allowLOD = r.builtins && gpu && !r.temporal() && len(p.Views) > 0 && len(p.Views) <= cameraLODViews && len(p.Probes) == 0
+	s.keepAll = r.builtins && (persistent || gpu && len(p.Instances) >= gpuCasterMinBatch)
+	s.allowLOD = r.builtins && gpu && len(p.Views) > 0 && len(p.Views) <= cameraLODViews
 	s.shadowLights = r.hasShadowLights(p)
 	if s.keepAll && revision != 0 && revision == s.revision &&
-		p.Revision == s.world && (s.count == len(p.Instances) || r.scenes.source != nil && r.scenes.source.tail != 0) && s.shadows == s.shadowLights && !r.temporal() && (!s.levels.requested || s.allowLOD) {
+		p.Revision == s.world && (s.count == len(p.Instances) || r.scenes.source != nil && (r.scenes.source.tail != 0 || r.scenes.source.regroup)) && s.shadows == s.shadowLights && (!s.levels.requested || s.allowLOD) {
 		r.stats.Morphs = s.morphs
 		r.stats.PoseSamples = len(p.Palettes)
 		r.morphs.uploads.count = 0
@@ -61,7 +62,7 @@ func (s *residentInstances) begin(r *Renderer, p *gfx.FramePacket, revision uint
 }
 
 func (s *residentInstances) remember(r *Renderer, p *gfx.FramePacket, revision uint64) {
-	if !s.keepAll || revision == 0 || r.temporal() || len(p.Billboards) != 0 || len(p.Instances) != len(r.order) {
+	if !s.keepAll || revision == 0 || len(p.Billboards) != 0 || len(p.Instances) != len(r.order) {
 		return
 	}
 	for _, b := range r.batches {
@@ -104,6 +105,7 @@ func (s *residentInstances) prepare(r *Renderer, p *gfx.FramePacket, reuse bool)
 			return err
 		}
 	}
+	s.mixed.prepare(r, reuse)
 	if err := s.levels.prepare(r, p, reuse); err != nil {
 		return err
 	}
@@ -139,7 +141,6 @@ func (s *residentInstances) dense(r *Renderer, t *viewTargets) bool {
 }
 
 func (s *residentInstances) dispatch(r *Renderer, t *viewTargets) error {
-	s.levels.dispatch(r)
 	g := &s.stream
 	s.direct = g.active != 0 && s.dense(r, t)
 	if g.active == 0 || s.direct {
@@ -180,10 +181,15 @@ func (t *viewTargets) freeInstanceGroup(r *Renderer) {
 	r.Defer(t.instanceGroup.Resource())
 	t.instanceGroup = 0
 }
-func (s *residentInstances) releaseBuffers(r *Renderer) { s.invalidate(); s.stream.releaseBuffers(r) }
+func (s *residentInstances) releaseBuffers(r *Renderer) {
+	s.invalidate()
+	s.stream.releaseBuffers(r)
+	s.mixed.releaseBuffers(r)
+}
 func (s *residentInstances) free(r *Renderer) {
 	r.Defer(s.sortPipe.Resource())
 	r.Defer(s.mergePipe.Resource())
 	s.levels.free(r)
+	s.mixed.free(r)
 	s.stream.free(r)
 }

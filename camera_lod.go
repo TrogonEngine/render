@@ -32,6 +32,8 @@ type cameraLevels struct {
 	staging, mirror          []byte
 	requested, failed, dirty bool
 	active, batches          uint32
+	casts                    bool
+	shadowViews              []lodView
 	idle                     int
 }
 
@@ -60,7 +62,7 @@ func (g *cameraLevels) ensure(r *Renderer, n, size int) error {
 	if g.input, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "camera.lod.input", Size: uint64(size), Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemInstance}); err != nil {
 		return err
 	}
-	if g.args, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "camera.lod.args", Size: uint64(n) * casterDrawBytes, Usage: gfx.BufferStorage | gfx.BufferIndirect | gfx.BufferCopySrc, Tag: gfx.MemInstance}); err != nil {
+	if g.args, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "camera.lod.args", Size: 2 * uint64(n) * casterDrawBytes, Usage: gfx.BufferStorage | gfx.BufferIndirect | gfx.BufferCopySrc, Tag: gfx.MemInstance}); err != nil {
 		return err
 	}
 	entries := cameraLodBindings{LodInput: g.input, LodArgs: g.args}
@@ -73,8 +75,7 @@ func (g *cameraLevels) ensure(r *Renderer, n, size int) error {
 }
 
 // Reserve all resources before omitting CPU level selection. Unsupported
-// meshes keep their meshlet history or their CPU levels shared with
-// shadow, reflection and motion passes.
+// meshes keep their meshlet history or their CPU levels.
 func (s *residentInstances) gpuLOD(r *Renderer, p *gfx.FramePacket, m *mesh, mat *material, found bool, i int, shape morphed, stretch float32) bool {
 	g := &s.levels
 	if !found || !s.lodEligible(r, p, m, mat) || g.failed {
@@ -100,7 +101,7 @@ func (g *cameraLevels) reserve(r *Renderer, p *gfx.FramePacket) bool {
 		stride += 16
 	}
 	size := uint64(cameraLODHeader) + uint64(n)*stride + uint64(min(n, r.meshes.Len()))*(1+gfx.MaxMeshLODs)*16
-	if size > r.cullLimit() || size > uint64(^uint(0)>>1) || (uint64(n)+casterLanes-1)/casterLanes > r.limits.MaxComputeWorkgroupsPerDimension {
+	if 2*uint64(n)*casterDrawBytes > r.cullLimit() || size > r.cullLimit() || size > uint64(^uint(0)>>1) || (uint64(n)+casterLanes-1)/casterLanes > r.limits.MaxComputeWorkgroupsPerDimension {
 		return false
 	}
 	if err := g.ensure(r, n, int(size)); err != nil {
@@ -118,7 +119,7 @@ func (g *cameraLevels) reserve(r *Renderer, p *gfx.FramePacket) bool {
 }
 
 func (s *residentInstances) lodEligible(r *Renderer, p *gfx.FramePacket, m *mesh, mat *material) bool {
-	if !s.allowLOD || len(m.levels) < 2 || m.dynamic || mat.blend || !mat.rigid || (s.shadowLights && !mat.noCast) {
+	if !s.allowLOD || len(m.levels) < 2 || m.dynamic || mat.blend || !mat.rigid {
 		return false
 	}
 	for _, level := range m.levels {
@@ -146,7 +147,7 @@ func (g *cameraLevels) prepare(r *Renderer, p *gfx.FramePacket, reuse bool) erro
 		stride += 16
 	}
 	if !reuse {
-		g.active, g.batches = 0, 0
+		g.active, g.batches, g.casts = 0, 0, false
 		// Draw order is mesh-major. Materials of one mesh share its level table.
 		table := cameraLODHeader + len(p.Instances)*stride
 		var last gfx.MeshID
@@ -168,6 +169,7 @@ func (g *cameraLevels) prepare(r *Renderer, p *gfx.FramePacket, reuse bool) erro
 					table += 16
 				}
 			}
+			g.casts = g.casts || !mat.noCast
 			b.cameraSlot = cameraLODFlag | g.active
 			g.batches++
 			for j := range b.count {
@@ -228,6 +230,12 @@ func (g *cameraLevels) prepare(r *Renderer, p *gfx.FramePacket, reuse bool) erro
 		g.dirty = true
 	}
 	if g.dirty {
+		// GPU levels can change with the camera without changing packed
+		// geometry or the CPU batch identity used by the shadow cache.
+		if g.casts && r.resident.shadowLights && !slices.Equal(g.shadowViews, r.lod.views) {
+			g.shadowViews = append(g.shadowViews[:0], r.lod.views...)
+			r.shadowCache.invalidate()
+		}
 		// When the scene has not changed, only the view header can differ.
 		end := g.used
 		if reuse {
@@ -252,11 +260,17 @@ func (g *cameraLevels) dispatch(r *Renderer) {
 	g.dirty = false
 }
 
-func (g *cameraLevels) draw(r *Renderer, b batch, m *mesh) {
+// Light and probe frusta include geometry outside every camera. The
+// second stream shares the selected ranges, without camera rejection.
+func (g *cameraLevels) draw(r *Renderer, b batch, m *mesh, all bool) {
+	slot := b.cameraSlot &^ cameraLODFlag
+	if all {
+		slot += g.active
+	}
 	c := &r.cmds
 	c.SetVertexBuffer(1, r.instBuf, 0)
 	c.SetIndexBuffer(m.ibuf, gfx.IndexUint32, 0)
-	c.MultiDrawIndexedIndirect(g.args, uint64(b.cameraSlot&^cameraLODFlag)*casterDrawBytes, b.count)
+	c.MultiDrawIndexedIndirect(g.args, uint64(slot)*casterDrawBytes, b.count)
 }
 
 // Picking and decal filtering must keep the original packet indices.
@@ -285,10 +299,14 @@ func (g *cameraLevels) level(r *Renderer, i int) (uint8, bool) {
 	if !ok || !found || !r.resident.lodEligible(r, r.ctx.Packet, m, mat) {
 		return 0, false
 	}
+	return g.referenceLevel(r, in, m, i), true
+}
+
+func (g *cameraLevels) referenceLevel(r *Renderer, in *gfx.Instance, m *mesh, i int) uint8 {
 	d := cameraDeform{stretch: 1}
 	if len(g.deformations) != 0 {
 		d = g.deformations[i]
 	}
 	shape := morphed{grow: d.grow, spread: d.spread}
-	return r.lod.level(m, mgl32.Vec3(r.spheres[i][:3]), maxScale(in.Transform), shape, d.stretch), true
+	return r.lod.level(m, mgl32.Vec3(r.spheres[i][:3]), maxScale(in.Transform), shape, d.stretch)
 }

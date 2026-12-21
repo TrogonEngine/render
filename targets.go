@@ -156,6 +156,7 @@ type viewTargets struct {
 
 	// Shadow maps: one uniform and group per atlas layer.
 	instanceGroup gfx.BindGroupID
+	mixed         mixedBuffers
 	casterGroups  []gfx.BindGroupID
 	shadowU       []gfx.BufferID
 	shadowG       []gfx.BindGroupID
@@ -604,6 +605,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	r.Defer(t.uniform.Resource())
 	t.frameGroup, t.uniform = 0, 0
 	t.freeInstanceGroup(r)
+	t.mixed.free(r)
 	t.freeCasterGroups(r)
 	for k := range t.shadowU {
 		r.Defer(t.shadowG[k].Resource())

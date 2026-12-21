@@ -46,8 +46,8 @@ func (r *Renderer) drawBatch(b batch, m *mesh, mode drawMode) {
 	}
 	r.bindShape(b, m)
 	c.SetVertexBuffer(0, m.vbuf, 0)
-	if mode == drawCulled && b.cameraSlot&cameraLODFlag != 0 {
-		r.resident.levels.draw(r, b, m)
+	if b.cameraSlot&cameraLODFlag != 0 {
+		r.resident.levels.draw(r, b, m, mode == drawDirect)
 		return
 	}
 	if mode == drawCulled && r.resident.indirect(b) {
@@ -162,6 +162,17 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, gpu bool) {
 			c.SetVertexBuffer(1, r.gpuCasters.out, uint64(b.first)*instanceStride)
 			c.SetIndexBuffer(msh.ibuf, gfx.IndexUint32, 0)
 			c.DrawIndexedIndirect(r.gpuCasters.args, uint64(b.casterSlot-1)*casterDrawBytes)
+			continue
+		}
+		if b.cameraSlot&cameraLODFlag != 0 {
+			// Preserve light-volume rejection while retaining the original
+			// slot indices addressed by the per-instance LOD commands.
+			for _, run := range runs {
+				part := b
+				part.cameraSlot += run.first - b.first
+				part.count = run.count
+				r.resident.levels.draw(r, part, msh, true)
+			}
 			continue
 		}
 		if len(runs) > 1 {

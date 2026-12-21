@@ -25,6 +25,10 @@ func (transparentPass) OwnTargets() bool { return true }
 
 func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	r := p.r
+	if r.cur.mixed.replay(r, ctx) {
+		r.transparent = r.transparent[:0]
+		return nil
+	}
 	draws := r.transparent[:0]
 	for group, b := range r.blended {
 		if r.resident.indirect(b) {
@@ -63,6 +67,9 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	r.transparent = draws
+	if ok, err := r.resident.mixed.encode(r, ctx, draws); err != nil || ok {
+		return err
+	}
 	slices.SortFunc(draws, func(a, b transparentDraw) int {
 		return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.depth, b.depth), cmp.Compare(a.packet, b.packet))
 	})
