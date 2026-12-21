@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.1.0-alpha.11 - 2026-12-21
+
+### Added
+
+- feat: integrate GPU rendering, material layers and temporal upscaling ([#79](https://github.com/TrogonEngine/render/pull/79))
+
+### Fixed
+
+- fix(render): preserve transparent layers and stabilize Vulkan joint rotations ([#76](https://github.com/TrogonEngine/render/pull/76))
+
+### Performance
+
+- perf(render): retain ray placements, custom geometry and transparent draws ([#75](https://github.com/TrogonEngine/render/pull/75))
+- perf(render): retain scene edits and extend GPU animation, GI and transparency ([#74](https://github.com/TrogonEngine/render/pull/74))
+- perf: retain temporal scenes and move animated GI, LOD and transparency work to Vulkan ([#70](https://github.com/TrogonEngine/render/pull/70))
+
+### Changed
+
+- build(render): build and verify the optional Vulkan FSR 3 provider ([#78](https://github.com/TrogonEngine/render/pull/78))
+- Upload ETC2 and ASTC textures, decoding where the device can't sample them ([#68](https://github.com/TrogonEngine/render/pull/68))
+- Page textures for meshes with a second UV set or vertex colours ([#66](https://github.com/TrogonEngine/render/pull/66))
+- Pass OS file drags and drops through the window ([#71](https://github.com/TrogonEngine/render/pull/71))
+- Draw textured, flipbook and soft particles, and area lights ([#73](https://github.com/TrogonEngine/render/pull/73))
+
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0-alpha.10...v0.1.0-alpha.11)
+
 ## v0.1.0-alpha.10 - 2026-12-20
 
 ### Changed
