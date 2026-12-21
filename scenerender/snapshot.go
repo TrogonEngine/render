@@ -11,6 +11,7 @@ import (
 // can also edit the appended values before the packet reaches the GPU.
 type viewportSnapshot struct {
 	transformSnapshot
+	publicationCache
 	packet            gfx.FramePacket
 	published, reused uint64
 	valid, sun, fog   bool
@@ -31,6 +32,7 @@ func (p *Plugin) ReusedExtractions() uint64 { return p.snapshot.reused }
 func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *gfx.FramePacket, w *core.World, changes uint64) {
 	p.prepare(r)
 	c, l := &p.snapshot, &p.last
+	c.copied = 0
 	policy, ok := r.(interface{ RedrawOnChange() bool })
 	if !ok || !policy.RedrawOnChange() {
 		if c.published != 0 {
@@ -65,6 +67,7 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 		p.moving = len(c.moving) != 0
 		return
 	}
+	c.slots = [2]packetRanges{}
 	c.valid = false
 	c.moving = c.moving[:0]
 	views, instances, morphs := len(dst.Views), len(dst.Instances), len(dst.Morphs)
@@ -93,19 +96,7 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 func (c *viewportSnapshot) appendTo(dst *gfx.FramePacket) {
 	f := &c.packet
 	dst.Views = append(dst.Views, f.Views...)
-	first := len(dst.Instances)
-	dst.Instances = append(dst.Instances, f.Instances...)
-	if base := uint32(len(dst.Morphs)); base != c.morphBase && len(f.Morphs) != 0 {
-		for i := first; i < len(dst.Instances); i++ {
-			m := &dst.Instances[i].Morphs
-			if m.Count != 0 {
-				m.First = m.First - c.morphBase + base
-			}
-		}
-	}
-	dst.Morphs = append(dst.Morphs, f.Morphs...)
-	dst.Lights = append(dst.Lights, f.Lights...)
-	dst.Decals = append(dst.Decals, f.Decals...)
+	c.publishRanges(dst)
 	if c.sun {
 		dst.Sun = f.Sun
 	}

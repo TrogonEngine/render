@@ -118,7 +118,7 @@ fn cs_sorted(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) 
 @compute @workgroup_size(64)
 fn cs_merge(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
     let job = sort_blocks[sort_blocks[0].draw.w];
-    let j = id.x + id.y * grid.x * 64u;
+    let j = id.x + (id.y + id.z * grid.y) * grid.x * 64u;
     if (j >= job.draw.z) { return; }
     let width = grid.y * 1024u;
     // The height is a power of two. Odd exponents read the second set.
@@ -146,7 +146,7 @@ fn cs_merge(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroup
 
 
 // Mixed batches have already passed per-view rejection. Bounds carry
-// (signed layer, depth, packet tie-breaker, group << 25 | packed slot).
+// (signed layer, depth, packet tie-breaker, packed slot).
 // The first three fields form the same total order as the direct pass.
 @compute @workgroup_size(64)
 fn cs_mixed(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) tile: vec3<u32>) {
@@ -158,7 +158,7 @@ fn cs_mixed(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) t
         if (i < count) {
             let item = sort_bounds[i];
             let raw = bitcast<vec4<u32>>(item);
-            key = vec4<u32>(raw.x ^ 0x80000000u, sort_depth(item.y), raw.z, raw.w);
+            key = vec4<u32>(raw.x ^ 0x80000000u, sort_depth(item.y), raw.z, i);
         }
         sort_keys[j] = key;
     }
@@ -170,49 +170,62 @@ fn cs_mixed(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) t
     }
 }
 
-// The command encoder cycles through the materials in ascending order.
-// A descent in the sorted group IDs starts a new cycle. Count descents
-// across contiguous chunks, then use the prefix to populate indirect
-// arguments and copy sorted mesh or billboard records in the same order.
+// Two material records per vector after the depth keys. Material selects
+// the draw descriptor and rank selects the command within a local cycle.
+fn mixed_material(i: u32, count: u32) -> vec2<u32> {
+    let groups = bitcast<vec4<u32>>(sort_bounds[count + i/2u]);
+    return select(groups.xy, groups.zw, (i & 1u) != 0u);
+}
+
+// Each group emits one disjoint interval of the globally sorted key
+// stream. The first command of an interval always starts its own run,
+// so no lane reads a neighboring workgroup's instance data.
 @compute @workgroup_size(64)
-fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32) {
+fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32,
+                 @builtin(workgroup_id) id: vec3<u32>, @builtin(num_workgroups) grid: vec3<u32>) {
     let job = sort_blocks[0];
+    let part = id.x + id.y*grid.x;
+    if (part >= job.span.w) { return; }
+    let segment = sort_blocks[1u + job.span.y + part];
     let count = job.draw.z;
     let offset = job.draw.y;
-    let width = (count + 63u) / 64u;
-    let start = lane * width;
-    let end = min(start + width, count);
-    for (var i = lane; i < job.span.x * 5u; i += 64u) {
-        atomicStore(&sort_args[i], 0u);
+    let width = (segment.span.y + 63u) / 64u;
+    let start = segment.span.x + lane * width;
+    let stop = segment.span.x + segment.span.y;
+    let end = min(start + width, stop);
+    for (var i = lane; i < segment.span.w * 5u; i += 64u) {
+        atomicStore(&sort_args[segment.span.z * 5u + i], 0u);
     }
     var prior = 0u;
-    if (start > 0u && start < count) {
-        prior = sort_load(start - 1u, offset).w >> 25u;
+    if (lane > 0u && start < stop) {
+        prior = mixed_material(sort_load(start - 1u, offset).w, count).y;
     }
     var last = prior;
     var descents = 0u;
     for (var i = start; i < end; i++) {
-        let group = sort_load(i, offset).w >> 25u;
-        descents += select(0u, 1u, group < last);
-        last = group;
+        let rank = mixed_material(sort_load(i, offset).w, count).y;
+        descents += select(0u, 1u, rank < last);
+        last = rank;
     }
     sort_keys[lane] = vec4<u32>(descents);
     // Finish reading neighboring keys before overwriting them with
     // instance data, and finish clearing the argument buffer.
     storageBarrier();
     workgroupBarrier();
+    if (start >= stop) { return; }
     var cycle = 0u;
     for (var j = 0u; j < lane; j++) {
         cycle += sort_keys[j].x;
     }
     last = prior;
     for (var i = start; i < end; i++) {
-        let packed = sort_load(i, offset).w;
-        let group = packed >> 25u;
-        cycle += select(0u, 1u, group < last);
-        let dst = (cycle * job.span.y + group) * 5u;
-        if (i == 0u || last != group) {
-            let draw = sort_blocks[1u + group].draw;
+        let key = sort_load(i, offset).w;
+        let material = mixed_material(key, count);
+        let rank = material.y;
+        cycle += select(0u, 1u, rank < last);
+        let dst = (segment.span.z + cycle * segment.draw.x + rank) * 5u;
+        if (i == segment.span.x || last != rank) {
+            let draw = sort_blocks[1u + material.x].draw;
             atomicStore(&sort_args[dst], draw.x);
             atomicStore(&sort_args[dst + 2u], draw.y);
             // Indexed mesh commands use field 4 for firstInstance.
@@ -220,10 +233,10 @@ fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32) {
             atomicStore(&sort_args[dst + draw.z], i);
         }
         atomicAdd(&sort_args[dst + 1u], 1u);
-        let src = (packed & 0x01ffffffu) * 25u;
+        let src = bitcast<u32>(sort_bounds[key].w) * 25u;
         for (var w = 0u; w < 25u; w++) {
             sort_output[i*25u+w] = sort_source[src+w];
         }
-        last = group;
+        last = rank;
     }
 }

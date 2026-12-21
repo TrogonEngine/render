@@ -126,7 +126,7 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 			in := &p.Instances[i]
 			var joints []mgl32.Mat4
 			if m.joints != 0 && playback {
-				changed = changed || playing && r.animation.tracks[in.Palette-1].FramesPerTick != 0
+				changed = changed || playing && r.animation.changedPalette(p, in.Palette)
 			} else if m.joints != 0 {
 				first := p.Palettes[in.Palette-1].First
 				joints = p.Joints[first : first+m.joints]

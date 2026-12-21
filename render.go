@@ -623,7 +623,7 @@ func (r *Renderer) CreateMesh(m *gfx.MeshData) (gfx.MeshID, error) {
 
 func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID, error) {
 	var u MeshUpload
-	if err := r.prepareMesh(m, &u); err != nil {
+	if err := r.prepareMesh(m, &u, !staticGeometry); err != nil {
 		return 0, err
 	}
 	if err := errors.Join(r.dev.WriteBuffer(u.mesh.vbuf, 0, u.vertices), r.dev.WriteBuffer(u.mesh.ibuf, 0, u.indices)); err != nil {
@@ -633,7 +633,7 @@ func (r *Renderer) createMesh(m *gfx.MeshData, staticGeometry bool) (gfx.MeshID,
 	return u.publish(staticGeometry)
 }
 
-func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload) error {
+func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) error {
 	n := m.Format.Floats()
 	if len(m.Vertices) == 0 || len(m.Vertices)%n != 0 || len(m.Indices) == 0 {
 		return fmt.Errorf("render: mesh %q: %d floats and %d indices", m.Label, len(m.Vertices), len(m.Indices))
@@ -675,11 +675,23 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload) error {
 	msh.levels = levels
 	msh.center, msh.half, msh.radius = meshBounds(m)
 	usage := gfx.BufferVertex | gfx.BufferCopyDst
-	if _, ok := r.dev.(rayVertexDevice); ok && (len(m.Skin) != 0 || len(deltas) != 0) {
+	if _, ok := r.dev.(rayVertexDevice); ok && (r.cfg.HardwareRayQueries || len(m.Skin) != 0 || len(deltas) != 0) {
 		usage |= gfx.BufferStorage
 	}
-	if msh.vbuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)),
-		Usage: usage, Tag: gfx.MemMesh}); err != nil {
+	vertex := gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)), Usage: usage, Tag: gfx.MemMesh}
+	stream := dynamic && r.autoGI.src.Meshes != nil && r.dev.Caps().Backend == gfx.BackendVulkan && !r.autoGI.hostDeformation
+	if stream {
+		vertex.Usage |= gfx.BufferStorage
+	}
+	msh.vbuf, err = r.dev.CreateBuffer(&vertex)
+	if stream && errors.Is(err, gfx.ErrUnsupported) {
+		vertex.Usage = usage
+		msh.vbuf, err = r.dev.CreateBuffer(&vertex)
+		if err == nil {
+			r.autoGI.hostDeformation = true
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if msh.ibuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".indices", Size: uint64(len(ib)),
@@ -706,7 +718,7 @@ func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 	r.autoGI.mesh(id, m)
 	if staticGeometry && r.builtins {
 		if !r.cfg.DisableRayTracing {
-			r.rt.addMesh(id, m, u.deltas, r.log)
+			r.rt.addMesh(id, m, u.deltas, r.cfg.HardwareRayQueries, r.log)
 		}
 		if msh.joints == 0 && (len(m.Meshlets) > 0 || slices.ContainsFunc(m.LODs, func(l gfx.MeshLOD) bool { return len(l.Meshlets) > 0 })) {
 			r.cull.addMesh(id, m)
@@ -750,6 +762,8 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	r.invalidateResident()
 	r.meshes.Remove(meshHandle(id))
 	delete(r.autoGI.src.Meshes, id)
+	delete(r.autoGI.src.Positions, id)
+	delete(r.autoGI.live, id)
 	r.rt.native.removeMesh(r, id)
 	r.rt.removeMesh(id)
 	r.motion.removeMesh(r, id)
@@ -975,7 +989,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			return err
 		}
 		if !reuse {
-			if source := r.scenes.source; source != nil && source.tail != 0 {
+			if source := r.scenes.source; source != nil && (source.tail != 0 || r.scenes.ordered) {
 				r.scenes.layout.begin(r, p)
 			} else {
 				r.resident.invalidate()
@@ -1208,12 +1222,11 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	}
 	for i := range p.Instances {
 		in := &p.Instances[i]
-		if layout.active && !r.scenes.source.marked[i] {
-			old := layout.old(r.scenes.source, i)
-			r.instLOD[i], r.spheres[i], r.mirror[i] = 0, layout.bounds[old], layout.winding[old]
-			r.order = append(r.order, int32(i))
-			m, _ := r.meshes.Get(meshHandle(in.Mesh))
-			r.draws.add(m, newGroupKey(in, 0, r.mirror[i], false))
+		if layout.active && layout.retained[i] {
+			if len(layout.bounds) != 0 {
+				old := layout.old(r.scenes.source, i)
+				r.instLOD[i], r.spheres[i], r.mirror[i] = 0, layout.bounds[old], layout.winding[old]
+			}
 			r.resident.stats.Reused++
 			continue
 		}
@@ -1296,14 +1309,22 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 					key.tail |= 1 << 33
 				}
 			}
-			r.draws.add(m, key)
+			if layout.active {
+				layout.changed = append(layout.changed, layoutEntry{key, int32(i)})
+			} else {
+				r.draws.add(m, key)
+			}
 		}
 	}
 	if r.cfg.AutoInstanceIndex && camera.enabled {
 		r.index.finish(indexed, build, len(p.Instances), rejected+hits, hits)
 	}
 	inst := p.Instances
-	r.draws.sort(r.order)
+	if layout.active {
+		r.order = layout.merge(r.order)
+	} else {
+		r.draws.sort(r.order)
+	}
 	r.batches = r.batches[:0]
 	// Allow for power-of-two buffer growth and int-sized byte slices on wasm.
 	limit := min(math.MaxInt/instanceStride/2, 1<<30)
@@ -1340,7 +1361,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		// the full byte comparison to catch changes in every field.
 		offset := j * instanceStride
 		dst := (*[instanceStride]byte)(r.instData[offset:])
-		if layout.active && !r.scenes.source.marked[i] && offset < oldValid && i == layout.old(r.scenes.source, int(i)) && r.scenes.slots[i] == uint32(j) {
+		if layout.active && layout.retained[i] && !r.scenes.source.probeBoxes && offset < oldValid && i == layout.old(r.scenes.source, int(i)) && r.scenes.slots[i] == uint32(j) {
 			cached := j != batchEnd && in.Fade == 0 && (in.MotionID == 0 || !r.temporal())
 			if cached {
 				continue
@@ -1379,7 +1400,9 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			// Counting sort leaves each group's exclusive end in rank. A
 			// single group skips sorting and covers the whole instance list.
 			batchEnd = len(r.order)
-			if len(r.draws.groups) > 1 {
+			if layout.active {
+				batchEnd = layout.ends[len(r.batches)]
+			} else if len(r.draws.groups) > 1 {
 				group := uint32(r.draws.keys[len(r.batches)].tail)
 				batchEnd = int(r.draws.rank[group])
 			}

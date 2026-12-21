@@ -176,7 +176,7 @@ func (a *sceneState) patchMorphs(r *Renderer, p *gfx.FramePacket) (bool, error) 
 			continue
 		}
 		mesh, ok := r.meshes.Get(meshHandle(in.Mesh))
-		if !ok || mesh.morphs == nil || mesh.joints != 0 || len(mesh.levels) > 0 || len(m.states) <= i || m.states[i] == 0 {
+		if !ok || mesh.morphs == nil || len(mesh.levels) > 0 || len(m.states) <= i || m.states[i] == 0 {
 			return false, nil
 		}
 		id := m.states[i]

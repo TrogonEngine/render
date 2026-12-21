@@ -13,6 +13,7 @@ import (
 // of intervals along each axis, rounded up to even. Defaults are 128
 // intervals, a 2500 metre radius and wave amplitude 1.
 type OceanConfig struct {
+	RayTracing                   bool // include the moving wave surface in ray queries
 	Grid                         int
 	Radius, Amplitude, WindAngle float32 // wind angle in radians in XZ
 }
@@ -33,7 +34,7 @@ type wavePhase struct{ sin, cos float64 }
 type swell struct{ x, z, k, speed, height, phase, lagSin, lagCos float64 }
 
 // Ocean owns a reusable raster mesh and material. Update it once per frame
-// on the render thread, before Render. It does not contribute to ray BVHs.
+// on the render thread, before Render. RayTracing opts into refitting the wave mesh.
 type Ocean struct {
 	r       *Renderer
 	mesh    gfx.MeshID
@@ -117,6 +118,9 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 	o.mesh, err = r.createMesh(&m, false)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.RayTracing && r.builtins && !r.cfg.DisableRayTracing {
+		r.rt.registerStream(o.mesh, &m, r)
 	}
 	o.detail, err = r.UploadTexture(oceanDetail())
 	if err != nil {
@@ -204,6 +208,12 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 	}
 	if err := o.r.dev.WriteBuffer(m.vbuf, 0, o.data); err != nil {
 		return err
+	}
+	o.r.autoGI.positions(o.mesh, m.vbuf, o.data)
+	if stream := o.r.rt.streams[o.mesh]; stream != nil {
+		stream.data = o.data
+		stream.revision++
+		o.r.viewCache.valid = false
 	}
 	// Project the absolute centre in double precision. The detail layers
 	// repeat every 256 metres and seconds, keeping fragment UVs small.

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"math"
 	"os"
 	"testing"
@@ -187,5 +188,45 @@ func TestAutomaticGISettleAndUnload(t *testing.T) {
 	}
 	if _, active := r.GIProgress(); active || r.gi.vol != room || r.gi.filtered {
 		t.Fatal("did not return to room lighting")
+	}
+}
+
+func TestAutomaticGIOceanPositions(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{RetainGISources: true})
+	defer closeAll(t, r, dev)
+	ocean, err := r.NewOcean(OceanConfig{Grid: 16, WindAngle: -2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ocean.mesh
+	g := &r.autoGI
+	if !g.src.Deform {
+		t.Fatal("automatic GI did not request GPU deformation")
+	}
+	p := packet(nil, 0)
+	for i := range 2 {
+		p.Instances = p.Instances[:0]
+		if err := ocean.Append(p, OceanFrame{Seconds: float64(i)}); err != nil {
+			t.Fatal(err)
+		}
+		stream := g.src.Positions[id]
+		if stream.Buffer == 0 || stream.Stride != meshVertexStride || stream.Revision != uint64(i+1) || !stream.IgnoreTint {
+			t.Fatal(stream)
+		}
+		original := p.Instances
+		g.hostPositions(p)
+		if p.Instances[0].Color != (mgl32.Vec4{1, 1, 1, 1}) || original[0].Color == p.Instances[0].Color {
+			t.Fatal("incorrect ocean tint")
+		}
+		if !bytes.Equal(uploadBytes(g.src.Meshes[id].Vertices), ocean.data) {
+			t.Fatal("host tree would use stale wave heights")
+		}
+		p.Instances = original
+	}
+	if err := ocean.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if g.src.Positions[id].Buffer != 0 || g.live[id] != nil {
+		t.Fatal("retained a destroyed ocean")
 	}
 }

@@ -2,8 +2,11 @@ package render
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
+	"math"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -30,13 +33,20 @@ func TestVulkanMixedTransparency(t *testing.T) {
 		}
 		id := s.mesh(testscene.CubeMesh())
 		a, b := blend(mgl32.Vec4{1, 0, 0, .5}), blend(mgl32.Vec4{0, 0, 1, .5})
+		var many [23]gfx.MaterialID
+		for i := range many {
+			many[i] = blend(mgl32.Vec4{float32(i) / 22, .2, float32(22-i) / 22, .5})
+		}
 		var frames [][]byte
-		for step, n := range []int{257, 1025, 2051, mixedMaxRecords - 3, 511} {
+		for step, n := range []int{257, 1025, 2051, 16384 - 3, 33017, 511, 2209} {
 			p.Instances = p.Instances[:0]
 			for i := range n {
 				mat := a
 				if i%97 == 0 {
 					mat = b
+				}
+				if n == 2209 {
+					mat = many[i%len(many)]
 				}
 				x := float32(1)
 				if i%97 == 0 || i%61 == 0 {
@@ -89,6 +99,9 @@ func TestVulkanMixedTransparency(t *testing.T) {
 				buf := s.r.views[eye].mixed
 				if buf.group == 0 || s.r.GPUInstanceStats().Dispatches < 4 {
 					t.Fatalf("step %d eye %d mixed ordering inactive, failed=%v stats=%+v", step, eye, s.r.resident.mixed.failed, s.r.GPUInstanceStats())
+				}
+				if n == 2209 && (len(buf.commands) <= 2048 || binary.LittleEndian.Uint32(buf.blocksMirror[4:]) <= 16) {
+					t.Fatalf("did not exceed old group and command limits: commands=%d groups=%d", len(buf.commands), binary.LittleEndian.Uint32(buf.blocksMirror[4:]))
 				}
 				args := make([]byte, int(binary.LittleEndian.Uint32(buf.blocksMirror))*casterDrawBytes)
 				if err := s.r.dev.(gfx.BufferReader).ReadBuffer(buf.args, 0, args); err != nil {
@@ -174,8 +187,13 @@ func TestMixedTransparencyFallback(t *testing.T) {
 			if err := r.Render(p); err != nil {
 				t.Fatal(err)
 			}
-			if gpu := r.views[0].mixed.group != 0; gpu != (name == "idle") || r.resident.mixed.failed != (name == "allocation") {
+			if gpu := r.views[0].mixed.group != 0; gpu != (name == "idle" || name == "commands") || r.resident.mixed.failed != (name == "allocation") {
 				t.Fatalf("GPU path=%v failed=%v stats=%+v", gpu, r.resident.mixed.failed, r.GPUInstanceStats())
+			}
+			if name == "commands" {
+				if got := len(r.views[0].mixed.commands); got <= 128 || got > 2*len(p.Instances) {
+					t.Fatalf("unexpected command budget %d", got)
+				}
 			}
 			if name == "idle" {
 				p.Instances = p.Instances[:1]
@@ -189,5 +207,68 @@ func TestMixedTransparencyFallback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Check the command schedule against the direct order without a GPU. Each
+// sorted draw must land in the expected interval and select its own material.
+func TestMixedPlan(t *testing.T) {
+	const n = 100003
+	var plan mixedPlan
+	draws := make([]transparentDraw, n)
+	meta := make([]byte, 8*n)
+	order := make([]int, n)
+	for _, groups := range []int{2, 17, 257, n, 3} {
+		plan.reset(n)
+		for i := range draws {
+			z := math.Float32frombits(uint32(i) * 2654435761)
+			switch i % 11 {
+			case 0:
+				z = 0
+			case 1:
+				z = math.Float32frombits(1 << 31)
+			case 2:
+				z = float32(math.NaN())
+			case 3:
+				z = float32(math.Inf(1))
+			case 4:
+				z = float32(math.Inf(-1))
+			}
+			draws[i] = transparentDraw{layer: int32(i%5) - 2, depth: z, packet: n - 1 - i, group: (i * 71) % groups}
+			order[i] = i
+			plan.items[i] = mixedItem{original: uint32(i), group: uint32(draws[i].group)}
+		}
+		plan.build(draws, groups, meta)
+		if len(plan.commands) > 2*n || len(plan.parts) < 2 {
+			t.Fatal(groups, len(plan.commands), len(plan.parts))
+		}
+		slices.SortFunc(order, func(i, j int) int {
+			a, b := draws[i], draws[j]
+			return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.depth, b.depth), cmp.Compare(a.packet, b.packet))
+		})
+		var next, base uint32
+		for _, part := range plan.parts {
+			if part.Span[0] != next || part.Span[2] != base {
+				t.Fatal(part, next, base)
+			}
+			var cycle, last uint32
+			for _, id := range order[next : next+part.Span[1]] {
+				data := meta[id*8:]
+				group, rank := binary.LittleEndian.Uint32(data), binary.LittleEndian.Uint32(data[4:])
+				if rank < last {
+					cycle++
+				}
+				last = rank
+				offset := cycle*part.Draw[0] + rank
+				if int(group) != draws[id].group || offset >= part.Span[3] || plan.commands[base+offset] != group {
+					t.Fatalf("groups=%d packet=%d command=%d part=%+v", groups, id, offset, part)
+				}
+			}
+			next += part.Span[1]
+			base += part.Span[3]
+		}
+		if next != n || int(base) != len(plan.commands) {
+			t.Fatal(groups, next, base)
+		}
 	}
 }

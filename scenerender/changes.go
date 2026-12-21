@@ -56,6 +56,7 @@ func (p *Plugin) beginTracking(pk *gfx.Packets, r gfx.Renderer) instanceTracker 
 	if !ok || !policy.RedrawOnChange() {
 		return nil
 	}
+	p.snapshot.owner = pk
 	c.indices = c.indices[:0]
 	if front, ok := pk.Front(); ok {
 		c.previous = front.Instances
@@ -84,5 +85,6 @@ func (p *Plugin) finishTracking(pk *gfx.Packets, t instanceTracker, first int, h
 	if t != nil && first == 0 && (!hit || !rebased) {
 		c.owned = p.publishing
 	}
+	p.snapshot.owner = nil
 	c.previous = nil
 }

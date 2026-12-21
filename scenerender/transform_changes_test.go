@@ -193,3 +193,38 @@ func BenchmarkSparseTransformExtraction(b *testing.B) {
 		})
 	}
 }
+
+func TestRotatingPacketEdits(t *testing.T) {
+	x := makeDeltaScene(t, 2048)
+	x.step()
+	x.step()
+	x.step()
+	for k := range 20 {
+		e := world.MakeEntity(uint32(7*k+1), 1)
+		x.store.move(e, 0, float32(-1-k))
+		prev, _ := x.packets.Front()
+		before := slices.Clone(prev.Instances)
+		next := x.step()
+		if x.p.CopiedInstances() > 4 || !slices.Equal(prev.Instances[:len(before)], before) || !slices.Equal(next.Instances, x.p.snapshot.packet.Instances) || !slices.Equal(next.Morphs, x.p.snapshot.packet.Morphs) {
+			t.Fatalf("publication %d incomplete or aliased, copied %d", k, x.p.CopiedInstances())
+		}
+	}
+	x.step()
+	x.step()
+	if x.p.CopiedInstances() != 0 {
+		t.Fatal("copied settled records")
+	}
+	x.packets.Back().Instances = make([]gfx.Instance, 0, 8192)
+	if !slices.Equal(x.step().Instances, x.p.snapshot.packet.Instances) || x.p.CopiedInstances() != 4096 {
+		t.Fatal("trusted new buffer")
+	}
+	// Discarded writes can leave the old capacity intact.
+	if x.packets.Extract(core.FrameTime{Frame: 40}) {
+		t.Fatal("idle extraction")
+	}
+	x.packets.Back().Instances = append(x.packets.Back().Instances, gfx.Instance{})
+	x.packets.Publish()
+	if !slices.Equal(x.step().Instances, x.p.snapshot.packet.Instances) {
+		t.Fatal("kept skipped writes")
+	}
+}

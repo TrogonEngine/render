@@ -67,7 +67,7 @@ func (s *residentInstances) remember(r *Renderer, p *gfx.FramePacket, revision u
 	}
 	for _, b := range r.batches {
 		mat, m, ok := r.batchObjects(b)
-		if !ok || m.dynamic || len(m.levels) != 0 && (!s.levels.requested || !s.lodEligible(r, p, m, mat)) {
+		if !ok || m.dynamic && r.rt.streams[b.mesh] == nil || len(m.levels) != 0 && (!s.levels.requested || !s.lodEligible(r, p, m, mat)) {
 			return
 		}
 	}
