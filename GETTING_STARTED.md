@@ -301,8 +301,10 @@ per second, looped or held on the last, cross-faded into the next with
 `Blend`, from a start of its own with `Random`. `Soft` fades particles out
 over that many metres in front of the scene behind them. A view with soft
 particles copies its depth once before the transparent pass; a frame without
-textured, animated or soft looks draws as before. The 2D scene leaves
-textures and softness out.
+textured, animated or soft looks draws as before. The 2D scene draws textures,
+atlases and flipbooks the same way; it has no depth, so `Soft` does not apply
+there. Textures are sampled at a mip level worked out per particle from its
+size on screen, so the particle shaders take no slopes.
 
 `AddParticleShader` adds a shader from one WGSL function. It compiles at once
 and returns the author's mistakes. Adding a name again replaces it, and the old
@@ -372,9 +374,15 @@ specular and diffuse light are integrated over the shape with linearly
 transformed cosines; the tables are fitted in Go to the GGX lobe
 (`go test -run TestLTCTable -ltc.write .` rebuilds `ltc_table.go`).
 `Intensity` is the same as a point light's, spread over the shape. The
-clusters bin them by their extent and `Range`. They cast no shadows, and
-dynamic GI leaves them out. On an entity, `gfx.light` with type `rect` or
-`disc` faces its -Z with its height along its +Y.
+clusters bin them by their extent and `Range`. With `Shadows`, one casts its
+shadow from its centre, as a spot light would, over 150 degrees around its
+front (and its back too when `TwoSided`): one shadow slot, two when
+two-sided. The penumbra widens with the light's size, up to the filter's
+limit, as a spot light's with `Radius`; an area light's `Radius` is not
+used. Dynamic GI sees an area light as a point at its centre whose light
+leaves by the cosine of its face and starts to fall off at its size. On an
+entity, `gfx.light` with type `rect` or `disc` faces its -Z with its height
+along its +Y.
 
 ## Fog, decals and the camera's lens
 

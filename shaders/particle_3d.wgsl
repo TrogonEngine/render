@@ -8,6 +8,7 @@
 #include "pbr.wgsl"
 #include "fog.wgsl"
 #include "particle.wgsl"
+#include "particle_atlas.wgsl"
 
 struct QuadOut {
     @builtin(position) clip: vec4<f32>,
@@ -25,6 +26,8 @@ struct QuadOut {
     @location(8) @interpolate(flat) frames: vec4<f32>,
     @location(9) @interpolate(flat) frame_size: vec4<f32>,
     @location(10) @interpolate(flat) extra: u32,
+    // The mip level of the texture (particle_lod).
+    @location(11) @interpolate(flat) lod: f32,
 };
 
 // flipbook fills a particle's frames from the look's settings (see
@@ -33,32 +36,23 @@ fn flipbook(out: ptr<function, QuadOut>, look: u32, life: vec3<f32>) {
     let grid = particle_looks[look * 2u];
     let more = particle_looks[look * 2u + 1u];
     let flags = u32(more.x);
-    let cols = max(grid.x, 1.0);
-    let count = max(grid.z, 1.0);
-    var t = life.x * count;
-    if (grid.w > 0.0) {
-        t = life.y * grid.w;
-    }
-    if ((flags & 4u) != 0u) {
-        t = t + floor(life.z * count);
-    }
-    let loops = (flags & 1u) != 0u || (grid.w <= 0.0 && (flags & 4u) != 0u);
-    if (loops) {
-        t = t - floor(t / count) * count;
-    } else {
-        t = clamp(t, 0.0, count - 1.0);
-    }
-    let first = floor(t);
-    var next = first + 1.0;
-    if (next >= count) {
-        next = select(first, 0.0, loops);
-    }
-    let size = vec2<f32>(1.0 / cols, 1.0 / max(grid.y, 1.0));
-    let a = vec2<f32>(first - floor(first / cols) * cols, floor(first / cols));
-    let b = vec2<f32>(next - floor(next / cols) * cols, floor(next / cols));
-    (*out).frames = vec4<f32>(a * size, b * size);
-    (*out).frame_size = vec4<f32>(size, select(0.0, t - first, (flags & 2u) != 0u), more.y);
+    var size: vec3<f32>;
+    (*out).frames = particle_frames(grid, flags, life, &size);
+    (*out).frame_size = vec4<f32>(size, more.y);
     (*out).extra = (flags >> 3u) & 1u;
+}
+
+// quad_lod sets the mip level of a textured particle whose half axes are
+// ax and ay in view space, around eye. (A function named texture_... does
+// not parse in the gpu module's WGSL front end: it reads as a type.)
+fn quad_lod(out: ptr<function, QuadOut>, eye: vec4<f32>, ax: vec3<f32>, ay: vec3<f32>) {
+    if (((*out).extra & 1u) == 0u) {
+        return;
+    }
+    let w = max((frame.proj * eye).w, 1e-6);
+    let scale = vec2<f32>(frame.proj[0][0], frame.proj[1][1]) * frame.viewport.xy * 0.5 / w;
+    let pixels = vec2<f32>(length(ax.xy * scale), length(ay.xy * scale));
+    (*out).lod = particle_lod(vec2<f32>(textureDimensions(look_texture)), (*out).frame_size.xy, pixels);
 }
 
 @vertex
@@ -85,6 +79,8 @@ fn vs_main(@builtin(vertex_index) i: u32, @location(0) center: vec3<f32>,
         out.clip = frame.proj * (frame.view * vec4<f32>(out.world, 1.0));
         out.right = right;
         out.up = up;
+        quad_lod(&out, frame.view * vec4<f32>(center, 1.0), (frame.view * vec4<f32>(right * half_size.x, 0.0)).xyz,
+            (frame.view * vec4<f32>(up * half_size.y, 0.0)).xyz);
         return out;
     }
     let eye = frame.view * vec4<f32>(center, 1.0);
@@ -104,6 +100,7 @@ fn vs_main(@builtin(vertex_index) i: u32, @location(0) center: vec3<f32>,
     out.world = center + turn * offset;
     out.right = turn * side;
     out.up = turn * along;
+    quad_lod(&out, eye, side * half_size.x, along * half_size.y);
     return out;
 }
 
@@ -114,8 +111,9 @@ fn scattered(n: vec3<f32>, l: vec3<f32>, scatter: f32) -> f32 {
 }
 
 // area_particle_light is the light of the area light k on a particle: a
-// point light at its closest point, as bright as the light seen from there.
-fn area_particle_light(k: u32, world: vec3<f32>, n: vec3<f32>, scatter: f32) -> vec3<f32> {
+// point light at its closest point, as bright as the light seen from there,
+// shadowed as the lit surfaces are (pbr.wgsl's area_light).
+fn area_particle_light(k: u32, world: vec3<f32>, n: vec3<f32>, scatter: f32, spin: vec2<f32>) -> vec3<f32> {
     let at = lights[k].position_range;
     let shape = lights[k].direction_type;
     let kind = u32(shape.w + 0.5);
@@ -150,7 +148,11 @@ fn area_particle_light(k: u32, world: vec3<f32>, n: vec3<f32>, scatter: f32) -> 
     // The light's colour is pi * intensity / area: back to its intensity,
     // times the cosine of its face towards the particle.
     let cos_light = facing * inverseSqrt(max(dot(to, to), 1e-6));
-    let atten = scattered(n, dir, scatter) * window * window * cos_light * area / (3.14159265 * max(dist2, 0.04));
+    var atten = scattered(n, dir, scatter) * window * window * cos_light * area / (3.14159265 * max(dist2, 0.04));
+    let slot = lights[k].color_shadow.w;
+    if (atten > 0.0 && slot >= 0.0) {
+        atten = atten * slot_shadow(u32(slot) + select(0u, 1u, dot(to, shape.xyz) < 0.0), world, n, length(to), spin);
+    }
     return lights[k].color_shadow.rgb * atten;
 }
 
@@ -183,7 +185,7 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
             let k = word * 32u + firstTrailingBit(bits);
             let at = lights[k].position_range;
             if (lights[k].direction_type.w > 1.5) {
-                sum = sum + area_particle_light(k, world, n, scatter);
+                sum = sum + area_particle_light(k, world, n, scatter, spin);
                 continue;
             }
             let d = at.xyz - world;
@@ -215,16 +217,14 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
 
 @fragment
 fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
-    // The texture's coordinates in a frame, and their slopes, taken here
-    // where every pixel of the quad runs the same code.
-    let st = vec2<f32>(in.local.x * 0.5 + 0.5, 0.5 - in.local.y * 0.5) * in.frame_size.xy;
-    let sx = dpdx(st);
-    let sy = dpdy(st);
+    // At the vertices' mip level: without slopes, a fragment shader runs
+    // pixel by pixel on devices that emulate quads (the software one).
     var texel = vec4<f32>(1.0);
     if ((in.extra & 1u) != 0u) {
-        texel = textureSampleGrad(look_texture, look_sampler, in.frames.xy + st, sx, sy);
+        let st = vec2<f32>(in.local.x * 0.5 + 0.5, 0.5 - in.local.y * 0.5) * in.frame_size.xy;
+        texel = textureSampleLevel(look_texture, look_sampler, in.frames.xy + st, in.lod);
         if (in.frame_size.z > 0.0) {
-            texel = mix(texel, textureSampleGrad(look_texture, look_sampler, in.frames.zw + st, sx, sy), in.frame_size.z);
+            texel = mix(texel, textureSampleLevel(look_texture, look_sampler, in.frames.zw + st, in.lod), in.frame_size.z);
         }
     }
     let s = surface(Particle(in.local, in.color, in.params, in.life.x, in.life.y, in.life.z, in.life.w, texel, f32(in.extra & 1u)));

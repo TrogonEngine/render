@@ -1,5 +1,9 @@
 // Each workgroup integrates one probe. A depth-first tree can be walked
 // without per-ray stack memory by jumping to escape on a box miss.
+// A point or spot light, or an area light as a point at its centre (see
+// trace.go's emitter): direction is a spot's or an area light's front;
+// cone x is a spot's 1 / (cos inner - cos outer), y an area light's area
+// over pi, z its sides (0 not an area light, 1 one-sided, 2 two-sided).
 struct Lamp {
     position_range2: vec4<f32>,
     color_intensity: vec4<f32>,
@@ -170,9 +174,14 @@ fn direct(accumulated: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, throughput: vec3
         if (l.cone.x > 0.0) {
             window *= clamp((-dot(light,l.direction_outer.xyz)-l.direction_outer.w)*l.cone.x,0.0,1.0);
         }
-        if (window <= 0.0) { continue; }
+        var lobe = 1.0;
+        if (l.cone.z > 0.0) {
+            let c = -dot(light,l.direction_outer.xyz);
+            lobe = select(max(c,0.0), abs(c), l.cone.z > 1.5);
+        }
+        if (window <= 0.0 || lobe <= 0.0) { continue; }
         let tr = visibility(pos,light,distance,skip);
-        let gain = tr*dot(n,light)*l.color_intensity.w*window*window/(PI*max(1e-4,d2));
+        let gain = tr*dot(n,light)*l.color_intensity.w*window*window*lobe/(PI*max(1e-4,d2+l.cone.y));
         sum += throughput*l.color_intensity.xyz*gain;
     }
     return sum;

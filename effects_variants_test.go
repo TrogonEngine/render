@@ -9,9 +9,9 @@ import (
 )
 
 // The benchmarks' variants: the plain frame of before, then the same frame
-// with its looks textured, animated and soft, and with its lights made
-// rectangles and discs.
-var effectsVariants = []string{"plain", "textured-soft", "area"}
+// with its looks textured, animated and soft, with its lights made
+// rectangles and discs, and those casting shadows.
+var effectsVariants = []string{"plain", "textured-soft", "area", "area-shadows"}
 
 // effectsTexture is the atlas of the textured variant, per renderer.
 var effectsTexture = map[*Renderer]gfx.TextureID{}
@@ -40,11 +40,12 @@ func applyEffectsVariant(p *gfx.FramePacket, variant string) {
 			p.Looks[i].Flipbook = gfx.Flipbook{Blend: true}
 			p.Looks[i].Soft = .5
 		}
-	case "area":
+	case "area", "area-shadows":
 		for i := range p.Lights {
 			l := &p.Lights[i]
 			l.Type, l.Width, l.Height, l.TwoSided = gfx.LightRect+gfx.LightType(i%2), .8, .4, i%4 == 0
 			l.Up = mgl32.Vec3{0, 0, 1}
+			l.Shadows = variant == "area-shadows"
 		}
 	}
 }
