@@ -125,6 +125,9 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 			s.SetBillboard(i, b)
 		}
 	}
+	if syncArray(&q.GPUEmitters, p.GPUEmitters) {
+		s.version++
+	}
 	if syncArray(&q.Looks, p.Looks) {
 		s.billboardsChanged = true
 		s.version++

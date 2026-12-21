@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/photometry"
 )
 
 type face struct {
@@ -33,7 +34,7 @@ func (l *emitter) lobe(toLight mgl32.Vec3) float32 {
 	case 2:
 		return abs(toLight.Dot(l.dir))
 	}
-	return 1
+	return photometry.Gain(photometry.Pack(&l.Light), toLight.Mul(-1), l.dir, l.outerCos)
 }
 
 func abs(v float32) float32 { return max(v, -v) }
@@ -99,6 +100,13 @@ func prepare(surfaces []Surface, lights []gfx.Light) ([]face, []emitter, error) 
 			if l.TwoSided {
 				m.sides = 2
 			}
+		}
+		if l.Type == gfx.LightPoint && photometry.Pack(&l) != 0 {
+			m.dir = mgl32.Vec3{0, -1, 0}
+			if l.Direction.Len() > 0 {
+				m.dir = l.Direction.Normalize()
+			}
+			m.outerCos = -1
 		}
 		if l.Type == gfx.LightSpot {
 			if !finite(l.Direction.Len()) || !finite(l.Inner) || !finite(l.Outer) {

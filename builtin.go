@@ -118,7 +118,7 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, gpu bool) {
 		if !ok || m.noCast {
 			continue
 		}
-		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading || (r.cfg.VirtualShadows && reach[3] > 0)), b))
+		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading || (r.cfg.VirtualShadows && reach[3] > 0) || (r.cfg.VirtualSunShadows && reach[3] == 0)), b))
 		if !ok {
 			r.stats.SkippedDraws++
 			continue
@@ -293,6 +293,9 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		return nil
 	}
 	base := r.cfg.Cascades
+	if r.cfg.VirtualSunShadows {
+		r.splitSunPages(t)
+	}
 	conditionalClear, err := r.conditionalPages(ctx, t)
 	if err != nil {
 		return err
@@ -301,6 +304,13 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 	var clearPage gfx.PipelineID
 	if r.cfg.VirtualShadows {
 		preserve, clearPage = r.shadowPageClears(t)
+	}
+	if r.cfg.VirtualSunShadows {
+		bits, pipe := r.sunPageClears(t)
+		preserve |= bits
+		if pipe != 0 {
+			clearPage = pipe
+		}
 	}
 	var cleared uint32
 	write := func(layer int) error {
@@ -321,9 +331,13 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		sp.ViewProj = t.shadowVP[layer]
 		sp.Reach = t.shadowReach[layer]
 		depth := gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}
-		if r.cfg.VirtualShadows && layer >= base {
+		if layer >= sunPageStart || r.cfg.VirtualShadows && layer >= base {
 			page, size := uint32(layer-base), r.localPageSize()
 			depth.Layer = uint32(base) + page/4
+			if layer >= sunPageStart {
+				page = uint32(layer - sunPageStart)
+				depth.Layer = page / 4
+			}
 			bit := uint32(1) << depth.Layer
 			if (cleared|preserve)&bit != 0 {
 				depth.Load = gfx.LoadKeep
@@ -360,8 +374,8 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		c.EndPass()
 		return nil
 	}
-	for k := range t.cascades {
-		if err := write(k); err != nil {
+	for k := range r.sunPageCount(t) {
+		if err := write(r.sunPageLayer(k)); err != nil {
 			return err
 		}
 	}
@@ -623,9 +637,21 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		if !ready {
 			return nil
 		}
-		final, err := r.edgeGroup(t)
-		if err != nil {
-			return err
+		var final gfx.BindGroupID
+		var scene gfx.TextureID
+		width, height := ctx.Width, ctx.Height
+		if r.fidelity != nil {
+			view, err := r.fidelity.prepare(ctx, t)
+			if err != nil {
+				return err
+			}
+			scene, width, height = view.images[0], t.w, t.h
+		} else {
+			final, err = r.edgeGroup(t)
+			if err != nil {
+				return err
+			}
+			scene = t.edges.color
 		}
 		if lens {
 			input = lensPipe
@@ -655,7 +681,7 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 			}
 			input, group = easu, t.edges.upscale
 		}
-		c.BeginPass(gfx.RenderPassDesc{Label: "aa.scene", Color: gfx.ColorAttachment{Target: t.edges.color, Load: gfx.LoadClear}, Width: ctx.Width, Height: ctx.Height})
+		c.BeginPass(gfx.RenderPassDesc{Label: "aa.scene", Color: gfx.ColorAttachment{Target: scene, Load: gfx.LoadClear}, Width: width, Height: height})
 		c.SetPipeline(input)
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, group)

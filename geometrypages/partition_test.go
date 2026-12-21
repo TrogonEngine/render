@@ -97,7 +97,7 @@ func TestPartition(t *testing.T) {
 	}
 	for i, p := range h.Pages {
 		mesh, err := h.Load(i)
-		if err != nil || !fits(len(mesh.Vertices)/12, len(mesh.Indices)/3, 8192) {
+		if err != nil || !fits(len(mesh.Vertices)/12, len(mesh.Indices)/3, 8192, 12) {
 			t.Fatal("invalid page", i, err)
 		}
 		indices := vertexMap(t, mesh, m)

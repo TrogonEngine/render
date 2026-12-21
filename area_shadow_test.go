@@ -1,6 +1,7 @@
 package render
 
 import (
+	"os"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -9,11 +10,15 @@ import (
 	"github.com/trogonengine/render/wgpu"
 )
 
-// areaShadowRenderer is a software renderer with a shadow map fine enough
+// areaShadowRenderer creates a renderer with a shadow map fine enough
 // to tell penumbras apart, fixed or paged.
 func areaShadowRenderer(t *testing.T, paged bool) *Renderer {
 	t.Helper()
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendSoftware})
+	backend := gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))
+	if backend == "" {
+		backend = gfx.BackendSoftware
+	}
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend})
 	if err != nil {
 		t.Fatal(err)
 	}

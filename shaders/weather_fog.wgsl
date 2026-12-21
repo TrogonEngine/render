@@ -1,3 +1,4 @@
+#include "photometry.wgsl"
 #include "daylight.wgsl"
 #include "cloud_shadow.wgsl"
 
@@ -39,6 +40,27 @@ fn fog_jitter(uv: vec2<f32>) -> f32 {
     return fract(52.982*fract(dot(px,vec2<f32>(0.06711,0.00584))));
 }
 
+// The volume has a separate bounded list so beam cost stays independent
+// of the number of surface lights. The lamp's fourth color is scattering.
+fn local_fog(p:vec3<f32>,eye_ray:vec3<f32>,g:f32)->vec3<f32>{
+    var sum=vec3<f32>(0.0);
+    for(var i=0u;i<frame.fog_lamp_count;i++){
+        let light=frame.fog_lamps[i];
+        let delta=light.position_range.xyz-p;
+        let d2=max(0.01,dot(delta,delta));
+        let f=d2/(light.position_range.w*light.position_range.w);
+        if f>=1.0 {continue;}
+        let dir=delta*inverseSqrt(d2);
+        var window=1.0-f*f;
+        if light.direction_type.w>0.5 {
+            window*=clamp((dot(-dir,light.direction_type.xyz)-light.cone.x)*light.cone.y,0.0,1.0);
+        }
+        let phase=(1.0-g*g)/pow(max(0.01,1.0+g*g-2.0*g*dot(eye_ray,dir)),1.5);
+        sum+=light.color_shadow.rgb*(light.color_shadow.w*window*window*phase*beam_attenuation(light,dir)/max(0.04,d2));
+    }
+    return sum;
+}
+
 fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
     let clear_air = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     if (frame.air_color.w <= 0.0 && frame.cloud_layer.z <= 0.0 && frame.daylight.x <= 0.0) { return clear_air; }
@@ -77,7 +99,7 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
     let bounced = any(bounce > vec3<f32>(0.0));
     let height = frame.camera_pos.y-frame.fog_layer.x;
     let falloff = frame.fog_layer.y;
-    if (!noisy && !shadowed && !bounced) {
+    if (!noisy && !shadowed && !bounced && frame.fog_lamp_count==0u) {
         let mean = fog_mean_density((height+dir.y*start)*falloff,(height+dir.y*end)*falloff);
         let t = exp(-frame.air_color.w*mean*(end-start));
         // Keep analytic extinction and approximate the broad shadow at
@@ -184,6 +206,7 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
             visibility *= mix(cloud_far,cloud_near,clamp((cloud_edge-d)/cloud_stride,0.0,1.0));
         }
         var source = frame.air_color.rgb + visibility * sunlight;
+        if frame.fog_lamp_count>0u {source+=local_fog(p,dir,g);}
         let view_depth = -ray.z*d;
         if (shafts && visibility > 0.0 && view_depth < range) {
             // Integrate extinction on the path from the scattering point

@@ -8,6 +8,7 @@ import (
 	"github.com/go-gl/mathgl/mgl32"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/photometry"
 )
 
 // Shadow tuning. Biases are applied on the receiver side (pbr.wgsl): the
@@ -128,6 +129,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	vp := v.Proj.Mul4(v.View)
 	t.frustum = cameraFrustum(vp, false)
 	r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
+	if r.cfg.OrderIndependentTransparency && r.canAccumulate(p) {
+		f.OpticalBlend = 1
+	}
 	f.OutputSize = mgl32.Vec4{float32(t.nativeW), float32(t.nativeH), 1 / float32(t.nativeW), 1 / float32(t.nativeH)}
 	blurHistory := t.history.fill(f, v, r.stats.Frames+1)
 	t.cascades, t.slots = 0, 0
@@ -184,42 +188,57 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 
 	// Lights, with hysteresis per view.
 	t.frames++
-	if len(t.picked) < len(p.Lights) {
-		t.picked = append(t.picked, make([]uint64, len(p.Lights)-len(t.picked))...)
-	}
-	// The brightest lights that reach the view, up to the view budget.
-	order := r.selectLights(p.Lights, f.CameraPos.Vec3(), t.picked, t.frames)
 	near := projNear(v.Proj)
 	lb := &t.lb
 	lb.reset()
 	lb.setView(v.View, v.Proj)
 	lb.selectGPU(len(p.Lights))
+	var order []int32
 	n := 0
-	for _, i := range order {
-		l := &p.Lights[i]
-		span := lightSpan(l, v.View, v.Proj, near)
-		if span.empty() {
-			continue
+	if lb.rankLights(r, t, p, near) {
+		n = lb.gpu.rank.selected
+	} else {
+		if len(t.picked) < len(p.Lights) {
+			t.picked = append(t.picked, make([]uint64, len(p.Lights)-len(t.picked))...)
 		}
-		if n == r.cfg.LocalLights {
-			r.stats.Lights.Overflow++
-			continue
-		}
-		n++
-		t.picked[i] = t.frames
-		slot := float32(-1)
-		if l.Shadows && !r.opts.noShadows {
-			if r.cfg.VirtualShadows {
-				slot = r.requestShadow(p, t, l)
-			} else if need := slotsOf(l); t.slots+need <= r.shadowSlots() {
-				slot = float32(t.slots)
-				r.lightSlots(l, t)
-				r.stats.Lights.Shadowed++
-			} else {
-				r.stats.Lights.ShadowOverflow++
+		// The brightest lights that reach the view, up to the view budget.
+		preferred := t.picked
+		if r.cfg.PixelLights > 0 {
+			if len(t.favored) < len(p.Lights) {
+				t.favored = append(t.favored, make([]uint64, len(p.Lights)-len(t.favored))...)
 			}
+			preferred = t.favored
 		}
-		lb.add(l, slot, span)
+		order = r.selectLights(p.Lights, f.CameraPos.Vec3(), preferred, t.frames)
+		for _, i := range order {
+			l := &p.Lights[i]
+			span := lightSpan(l, v.View, v.Proj, near)
+			if span.empty() {
+				continue
+			}
+			if n == r.cfg.LocalLights {
+				r.stats.Lights.Overflow++
+				continue
+			}
+			n++
+			t.picked[i] = t.frames
+			if n <= r.cfg.PixelLights {
+				t.favored[i] = t.frames
+			}
+			slot := float32(-1)
+			if l.Shadows && !r.opts.noShadows {
+				if r.cfg.VirtualShadows {
+					slot = r.requestShadow(p, t, l)
+				} else if need := slotsOf(l); t.slots+need <= r.shadowSlots() {
+					slot = float32(t.slots)
+					r.lightSlots(l, t)
+					r.stats.Lights.Shadowed++
+				} else {
+					r.stats.Lights.ShadowOverflow++
+				}
+			}
+			lb.add(l, slot, span)
+		}
 	}
 	r.stats.Lights.Lights += n
 	if !lb.onGPU {
@@ -236,11 +255,44 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		f.ClusterZ[3] = cascadeOverlap
 	}
 	f.Counts[0] = uint32(n)
+	if t.rtOn {
+		// Raster lights keep priority and all their cluster indices. Use spare
+		// slots for lights outside the frustum in the same brightness order.
+		// Reflections trace visibility directly, without allocating atlas pages.
+		for _, i := range order {
+			if n+lb.rayOnly >= r.cfg.LocalLights {
+				break
+			}
+			if t.picked[i] == t.frames {
+				continue
+			}
+			l := &p.Lights[i]
+			slot := float32(-1)
+			if l.Shadows && !r.opts.noShadows {
+				slot = 0 // ray-only record, nonnegative enables shadow tracing
+			}
+			lb.appendRecord(l, slot)
+			lb.rayOnly++
+		}
+		f.RayLightCount = uint32(n + lb.rayOnly)
+	}
 	r.fillProbes(p)
 	if r.temporal() {
-		t.taa.fill(f, v, r.stats.Frames+1)
-		if len(r.motion.batches) > 0 && f.TemporalWeight > 0 {
+		if r.fidelity != nil {
+			f.TemporalUpscale = 2
+		} else if !r.fsr() && (t.w < t.nativeW || t.h < t.nativeH) {
+			f.TemporalUpscale = 1
+		}
+		t.taa.fill(f, v, r.stats.Frames+1, r.msaa())
+		if t.rtOn {
+			t.taa.next.raySize = f.Viewport
+			if f.TemporalWeight > 0 && t.taa.last.raySize == f.Viewport {
+				f.RayHistory = 1
+			}
+		}
+		if len(r.motion.batches)+len(r.motion.glass)+len(r.motion.particles.runs) > 0 && f.TemporalWeight > 0 {
 			f.MotionActive = 1
+			f.PriorView = t.taa.last.view
 			f.MotionPrevious = t.taa.last.proj.Mul4(t.taa.last.view)
 			if blurHistory && f.Shutter[0] == 0 {
 				// A stationary camera may still see moving objects.
@@ -257,6 +309,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 // for a w by h view drawn in targets of tw by th.
 func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, tw, th uint32) {
 	f := &r.frame
+	f.PixelLights = uint32(r.cfg.PixelLights)
 	f.View, f.Proj = view, proj
 	f.ViewProj = proj.Mul4(view)
 	f.InvProj = proj.Inv()
@@ -271,7 +324,9 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	f.SunColor = p.Sun.Color.Vec4(p.Sun.Ambient)
 	fillDaylight(f, &p.Environment)
 	fillFog(f, p.Environment.Fog)
+	fillFogLamps(f, p.Lights)
 	fillWeather(f, p.Environment.Wind, p.Environment.Clouds)
+	fillClimate(f, p.Environment.Climate)
 	ao := p.Environment.AO
 	f.AoSettings = mgl32.Vec4{orDefaultAO(ao.Radius, .6), min(4, orDefaultAO(ao.Strength, 1)), orDefaultAO(ao.Bias, .03), 0}
 	if ao.ClampToEdge {
@@ -354,7 +409,8 @@ func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 	g.ColorShadow = l.Color.Mul(l.Intensity).Vec4(slot)
 	inner, outer := spotCone(l)
 	co, ci := float32(math.Cos(float64(outer))), float32(math.Cos(float64(inner)))
-	g.Cone = mgl32.Vec4{co, 1 / max(ci-co, 1e-4), 0, 0}
+	packed := photometry.Pack(l)
+	g.Cone = mgl32.Vec4{co, 1 / max(ci-co, 1e-4), float32(packed & 65535), float32(packed >> 16)}
 }
 
 // spotCone returns a spot light's cone, defaults applied: an outer

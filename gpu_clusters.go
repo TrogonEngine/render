@@ -12,6 +12,7 @@ import (
 // frame. Reused views already had matching light lists on the device.
 type GPUClusterStats struct {
 	Dispatched, Reused int
+	Ranked             int // candidates ranked in compute, before the view light budget
 }
 
 // GPUClusterStats returns the last frame's dispatch and reuse counts.
@@ -24,13 +25,16 @@ func (lb *lightBuffers) clusterGroups() uint32 {
 }
 
 type clusterPipeline struct {
-	layout gfx.BindGroupLayoutID
-	pipe   gfx.PipelineID
-	failed bool
-	stats  GPUClusterStats
+	rankLayout gfx.BindGroupLayoutID
+	rankPipe   gfx.PipelineID
+	layout     gfx.BindGroupLayoutID
+	pipe       gfx.PipelineID
+	failed     bool
+	stats      GPUClusterStats
 }
 
 type viewClusterGPU struct {
+	rank               lightRanking
 	boxes, lights      gfx.BufferID
 	group              gfx.BindGroupID
 	boxData, lightData []byte
@@ -40,12 +44,15 @@ type viewClusterGPU struct {
 }
 
 func (g *viewClusterGPU) free(r *Renderer) {
+	g.rank.free(r)
 	r.Defer(g.group.Resource())
 	r.Defer(g.lights.Resource())
 	r.Defer(g.boxes.Resource())
 }
 
 func (s *clusterPipeline) free(r *Renderer) {
+	r.Defer(s.rankPipe.Resource())
+	r.Defer(s.rankLayout.Resource())
 	r.Defer(s.pipe.Resource())
 	r.Defer(s.layout.Resource())
 	*s = clusterPipeline{}
@@ -140,7 +147,13 @@ func (lb *lightBuffers) dispatch(r *Renderer) error {
 	}
 	g, s := lb.gpu, &r.clusterCompute
 	n := lb.len()
-	if g.valid && !lb.dirty && lb.filled == n {
+	if g.rank.active {
+		n = g.rank.selected
+		if g.valid && g.rank.unchanged {
+			s.stats.Reused++
+			return nil
+		}
+	} else if g.valid && !lb.dirty && lb.filled == n {
 		s.stats.Reused++
 		return nil
 	}
@@ -158,37 +171,47 @@ func (lb *lightBuffers) dispatch(r *Renderer) error {
 		}
 		g.projection = lb.proj
 	}
-	// The first record also holds the grid dimensions and active light count.
-	// A zero count clears every cell after all lights leave the frustum.
-	for i := range max(n, 1) {
-		var light gpuClusterLight
-		if i < n {
-			b := &lb.bins[i]
-			v, q := &b.reach, b.span
-			light.PositionRange = v.pos.Vec4(v.reach)
-			light.DirectionSin = v.dir.Vec4(v.sin)
-			light.Cone[0] = v.cos
-			if v.spot {
-				light.Cone[1] = 1
+	if g.rank.active {
+		if err := g.rank.dispatch(r, lb); err != nil {
+			return err
+		}
+	} else {
+		// The first record also holds the grid dimensions and active light count.
+		// A zero count clears every cell after all lights leave the frustum.
+		for i := range max(n, 1) {
+			var light gpuClusterLight
+			if i < n {
+				b := &lb.bins[i]
+				v, q := &b.reach, b.span
+				light.PositionRange = v.pos.Vec4(v.reach)
+				light.DirectionSin = v.dir.Vec4(v.sin)
+				light.Cone[0] = v.cos
+				if v.spot {
+					light.Cone[1] = 1
+				}
+				light.SpanMin = [4]uint32{uint32(q.x0), uint32(q.y0), uint32(q.z0)}
+				light.SpanMax = [4]uint32{uint32(q.x1), uint32(q.y1), uint32(q.z1)}
 			}
-			light.SpanMin = [4]uint32{uint32(q.x0), uint32(q.y0), uint32(q.z0)}
-			light.SpanMax = [4]uint32{uint32(q.x1), uint32(q.y1), uint32(q.z1)}
+			if i == 0 {
+				light.SpanMin[3] = clusterTilesX
+				light.SpanMax[3] = clusterTilesY
+				light.Cone[2] = float32(n)
+				light.Cone[3] = float32(bits.TrailingZeros(uint(lb.words)))
+			}
+			light.Encode(g.lightData[i*gpuClusterLightSize:])
 		}
-		if i == 0 {
-			light.SpanMin[3] = clusterTilesX
-			light.SpanMax[3] = clusterTilesY
-			light.Cone[2] = float32(n)
-			light.Cone[3] = float32(bits.TrailingZeros(uint(lb.words)))
+		if err := writeResidentRecords(r.dev, g.lights, &g.residentLights, g.lightData[:max(1, n)*gpuClusterLightSize], gpuClusterLightSize); err != nil {
+			return err
 		}
-		light.Encode(g.lightData[i*gpuClusterLightSize:])
-	}
-	if err := writeResidentRecords(r.dev, g.lights, &g.residentLights, g.lightData[:max(1, n)*gpuClusterLightSize], gpuClusterLightSize); err != nil {
-		return err
 	}
 	r.cmds.BeginCompute()
 	r.cmds.SetPipeline(s.pipe)
 	r.cmds.SetBindGroup(0, g.group)
-	r.cmds.Dispatch(lb.clusterGroups(), 1, 1)
+	if g.rank.active {
+		r.cmds.DispatchIndirect(g.rank.history, 4*rankCapacity)
+	} else {
+		r.cmds.Dispatch(lb.clusterGroups(), 1, 1)
+	}
 	r.cmds.EndPass()
 	g.valid = true
 	lb.dirty = false

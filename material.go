@@ -10,25 +10,29 @@ import (
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/bc"
+	"github.com/trogonengine/render/virtualtexture"
 )
 
 // material is a material's GPU side: its uniform and group-2 bind group,
 // and the pipeline keys it draws with.
 type material struct {
-	cutoff  float32
-	maps    materialBindings // borrowed by pre-lighting projections
-	uniform gfx.BufferID
-	group   gfx.BindGroupID
-	blend   bool
-	mask    bool // alpha-tested: the masked depth and shadow programs
-	wind    gfx.WindBend
-	margin  float32
-	rigid   bool            // declared safe to cull against the original mesh bounds
-	noCast  bool            // left out of shadow maps
-	base    mgl32.Vec4      // base colour, for ray-traced reflections
-	rough   float32         // roughness, for ray-traced reflections
-	lit     gfx.PipelineKey // opaque pass
-	capture gfx.PipelineKey // room-probe capture
+	cutoff                   float32
+	maps                     materialBindings // borrowed by pre-lighting projections
+	uniform                  gfx.BufferID
+	group                    gfx.BindGroupID
+	blend, glass, refractive bool
+	mask                     bool // alpha-tested: the masked depth and shadow programs
+	wind                     gfx.WindBend
+	margin                   float32
+	rigid                    bool       // declared safe to cull against the original mesh bounds
+	noCast                   bool       // left out of shadow maps
+	base                     mgl32.Vec4 // base colour, for ray-traced reflections
+	rayMaps                  gfx.MaterialTextures
+	virtualBase, clampBase   bool
+	emission                 mgl32.Vec4      // RGB emission and metallic weight for ray hits
+	rough                    float32         // roughness, for ray-traced reflections
+	lit                      gfx.PipelineKey // opaque pass
+	capture                  gfx.PipelineKey // room-probe capture
 }
 
 func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }
@@ -172,6 +176,9 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		}
 	}
 	p := d.Params
+	if !p.ValidSurface() {
+		return material{}, fmt.Errorf("render: invalid optical parameters for material %q", d.Label)
+	}
 	for _, strength := range p.Scatter {
 		if !(strength >= 0 && strength <= 1) {
 			return material{}, fmt.Errorf("render: invalid scatter for material %q", d.Label)
@@ -187,13 +194,16 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		return material{}, fmt.Errorf("render: invalid wind displacement for material %q", d.Label)
 	}
 	u := gpuMaterial{
-		Scatter:   p.Scatter.Vec4(max(p.Scatter[0], p.Scatter[1], p.Scatter[2])),
-		WindBend:  mgl32.Vec4{bend.Sway, bend.Bend, bend.Flutter, margin},
-		BaseColor: p.BaseColor,
-		Emissive:  p.Emissive.Vec4(p.Clearcoat),
-		Params:    mgl32.Vec4{p.Metallic, p.Roughness, orOne(p.NormalScale), orOne(p.Occlusion)},
-		Alpha:     mgl32.Vec4{p.AlphaCutoff, 0, 0, p.GlassIOR},
-		UvSets:    [4]uint32{uint32(d.Textures.UV1)},
+		Transmission: p.Absorption.Vec4(p.Thickness),
+		Surface:      mgl32.Vec4{p.Wetness, p.Anisotropy, p.Sheen, p.Clearcoat},
+		Subsurface:   p.Subsurface.Vec4(max(p.Subsurface[0], p.Subsurface[1], p.Subsurface[2])),
+		Scatter:      p.Scatter.Vec4(max(p.Scatter[0], p.Scatter[1], p.Scatter[2])),
+		WindBend:     mgl32.Vec4{bend.Sway, bend.Bend, bend.Flutter, margin},
+		BaseColor:    p.BaseColor,
+		Emissive:     p.Emissive.Vec4(p.Clearcoat),
+		Params:       mgl32.Vec4{p.Metallic, p.Roughness, orOne(p.NormalScale), orOne(p.Occlusion)},
+		Alpha:        mgl32.Vec4{p.AlphaCutoff, 0, 0, p.GlassIOR},
+		UvSets:       [4]uint32{uint32(d.Textures.UV1)},
 	}
 	// A BC5 normal has no Z channel, including after software decode.
 	if d.NormalXY {
@@ -209,12 +219,22 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	} else if d.Alpha == gfx.AlphaBlend {
 		u.Alpha[2] = -1
 	}
+	// The virtual texture page table occupies the metallic slot only in
+	// the raster bindings. Reflection tiles sample the pinned root page.
+	virtual := shader == virtualtexture.Shader
+	rayMaps := t
+	if virtual {
+		u.UvSets[1] = uint32(p.AlphaCutoff)
+		rayMaps.MetallicRoughness = 0
+	}
 	var data [gpuMaterialSize]byte
 	u.Encode(data[:])
-	m := material{cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness,
+	m := material{cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
 	if d.Alpha == gfx.AlphaBlend {
 		m.blend, m.noCast, m.lit.Blend = true, true, gfx.BlendAlpha
+		m.glass = p.GlassIOR > 0
+		m.refractive = m.glass && p.Thickness > 0
 	}
 	if d.DoubleSided {
 		m.lit.Cull, m.capture.Cull = gfx.CullNone, gfx.CullNone
@@ -324,7 +344,7 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 			}
 		}
 		desc := gfx.TextureDesc{Width: w, Height: h, Format: format, MipLevels: uint32(levels)}
-		if desc.Bytes() > r.textureHeadroom() {
+		if desc.Bytes() > r.StreamingHeadroom() {
 			return 0, 0, nil
 		}
 	}
@@ -366,7 +386,7 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 		}
 	}
 	if levels == 0 {
-		available := r.textureHeadroom()
+		available := r.StreamingHeadroom()
 		for canDrop() && levelsBytes(mips[first:]) > available {
 			first++
 		}
@@ -402,18 +422,22 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 	}
 }
 
-func (r *Renderer) textureHeadroom() uint64 {
-	stats := r.dev.Stats()
-	if budget := r.textureBudget(stats); budget > 0 {
-		used := stats.Memory.Total()
-		available := budget - min(used, budget)
-		// Account for untagged driver allocations against the heap only.
-		if stats.HeapBudget != 0 {
-			available = min(available, stats.HeapBudget-min(stats.HeapUsage, stats.HeapBudget))
-		}
-		return available
+// StreamingHeadroom reports the bytes available for additional texture,
+// geometry and ray allocations. Retired resources count until reclaimed.
+// A device with no heap report and no user cap returns MaxUint64.
+func (r *Renderer) StreamingHeadroom() uint64 {
+	return streamingHeadroom(r.dev.Stats(), r.cfg.VRAMBudget)
+}
+
+func streamingHeadroom(stats gfx.DeviceStats, limit uint64) uint64 {
+	free := ^uint64(0)
+	if limit != 0 {
+		free = limit - min(limit, stats.Memory.Total())
 	}
-	return ^uint64(0)
+	if heap := stats.HeapBudget; heap != 0 {
+		free = min(free, heap-min(heap, max(stats.Memory.Total(), stats.HeapUsage)))
+	}
+	return free
 }
 
 func levelsBytes(mips [][]byte) uint64 {

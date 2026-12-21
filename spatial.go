@@ -21,7 +21,7 @@ func (e *edgeTargets) release(r *Renderer) {
 }
 
 func (r *Renderer) edgeInputKey() gfx.PipelineKey {
-	if r.fsr() {
+	if r.fsr() || r.fidelity != nil {
 		f := uint32(4 | 32) // EDGE_INPUT and FSR_INPUT
 		if r.aa == AAFXAA {
 			f |= 2

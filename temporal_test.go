@@ -22,7 +22,7 @@ func TestTemporalCamera(t *testing.T) {
 	step := func(frame uint64, active, submitted bool) gpuFrame {
 		t.Helper()
 		f := gpuFrame{Proj: v.Proj, ViewProj: v.Proj.Mul4(v.View), InvProj: v.Proj.Inv(), InvViewProj: v.Proj.Mul4(v.View).Inv(), OutputSize: size}
-		h.fill(&f, &v, frame)
+		h.fill(&f, &v, frame, false)
 		if (f.TemporalWeight > 0) != active || (f.TemporalJitter != (mgl32.Vec4{})) != active {
 			t.Fatal(frame, f.TemporalJitter, f.TemporalWeight)
 		}

@@ -11,7 +11,8 @@ const (
 	// Two world boxes per changed caster. Larger bursts fall back to
 	// the bounded CPU path rather than growing the upload indefinitely.
 	maxPageBoxes         = 2 * 8192
-	maxShadowProjections = maxCascades + maxShadowPages
+	sunPageStart         = maxCascades + maxShadowPages
+	maxShadowProjections = sunPageStart + 4*maxCascades
 	pageArgumentBytes    = 32 // one indirect clear and one indirect dispatch
 )
 
@@ -169,10 +170,11 @@ func (r *Renderer) conditionalPages(ctx *gfx.PassContext, t *viewTargets) (gfx.P
 	for i := range g.commands {
 		g.commands[i] = -1
 	}
-	for i := range t.cascades + t.slots {
-		layer := i
-		if i >= t.cascades {
-			layer = r.localShadowLayer(t, i-t.cascades)
+	sun := r.sunPageCount(t)
+	for i := range sun + t.slots {
+		layer := r.sunPageLayer(i)
+		if i >= sun {
+			layer = r.localShadowLayer(t, i-sun)
 		}
 		e := &s.layers[layer]
 		if e.valid && e.vp == t.shadowVP[layer] && e.reach == t.shadowReach[layer] {
@@ -199,8 +201,8 @@ func (r *Renderer) conditionalPages(ctx *gfx.PassContext, t *viewTargets) (gfx.P
 	}
 	// A failed bind group must never turn a conditional draw into a
 	// direct one after the indirect clear decisions have been queued.
-	for i := range t.cascades {
-		if !r.ensureCasterGroup(t, i) {
+	for i := range sun {
+		if !r.ensureCasterGroup(t, r.sunPageLayer(i)) {
 			return 0, nil
 		}
 	}

@@ -99,7 +99,15 @@ func TestVisibleUVExtendedLayout(t *testing.T) {
 		}
 	}
 	sb, eb := uvBlocks(std, 0), uvBlocks(ext, 0)
+	offset, ok := ext.Layout.Offset(assets.AttrUV1)
+	if !ok {
+		t.Fatal("missing UV1")
+	}
+	second := blocksForUV(ext, 0, int(offset))
 	for _, model := range []mgl32.Mat4{mgl32.Ident4(), mgl32.Scale3D(4, 4, 1), mgl32.Translate3D(-1, 0, 0)} {
+		if got, want := visibleUV(ext, second, model, 2048), image.Rect(1024, 512, 1025, 513); got != want {
+			t.Errorf("UV1 pages after clipping: got %v want %v", got, want)
+		}
 		if got, want := visibleUV(ext, eb, model, 2048), visibleUV(std, sb, model, 2048); got != want {
 			t.Errorf("extended layout %v, standard %v", got, want)
 		}
@@ -224,9 +232,9 @@ func TestRepeatedUV(t *testing.T) {
 	}
 }
 
-// A base colour on the second UV set is an ordinary texture: pages are
-// chosen and sampled by UV set 0.
-func TestVirtualBaseColorNeedsUV0(t *testing.T) {
+// The material retains its selector when the virtual binding replaces
+// the source image. Uploading an ordinary copy would defeat paging.
+func TestVirtualBaseColorUsesUV1(t *testing.T) {
 	dev := null.New(null.Config{})
 	defer dev.Close()
 	r, err := render.New(dev, render.Config{VirtualTextures: true, ShadowSize: 64, ProbeSize: 16})
@@ -244,7 +252,48 @@ func TestVirtualBaseColorNeedsUV0(t *testing.T) {
 	guid := uuid.UUID{15: 2}
 	id := p.materialFor(guid)
 	mat := p.materials[guid]
-	if id == 0 || mat.pages != nil || mat.tex.BaseColor == 0 || mat.tex.UV1 != gfx.TexBaseColor {
+	if id == 0 || mat.pages == nil || !mat.pages.uv1 || mat.tex.BaseColor != 0 || mat.tex.UV1 != gfx.TexBaseColor {
 		t.Fatalf("UV1 base colour: pages %v, textures %+v", mat.pages != nil, mat.tex)
+	}
+}
+
+func TestAtlasBudgetRecovery(t *testing.T) {
+	dev := null.New(null.Config{})
+	defer dev.Close()
+	r, err := render.New(dev, render.Config{VirtualTextures: true, ShadowSize: 64, ProbeSize: 16, VRAMBudget: 32 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	p := New(Config{})
+	p.r = r
+	data := &gfx.TextureData{Width: 1024, Height: 1024, Format: gfx.FormatRGBA8UnormSRGB, Mips: [][]byte{make([]byte, 4<<20)}}
+	reserve := func(left uint64) gfx.BufferID {
+		t.Helper()
+		id, err := dev.CreateBuffer(&gfx.BufferDesc{Label: "ray pressure", Size: r.StreamingHeadroom() - left, Usage: gfx.BufferStorage, Tag: gfx.MemInstance})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	id := reserve(128 << 10)
+	if b, err := p.bindColor(assets.GUID{1}, data, 1); b != nil || err != virtualtexture.ErrAtlasBudget {
+		t.Fatal(b, err)
+	}
+	if err = dev.Release(id.Resource()); err != nil {
+		t.Fatal(err)
+	}
+	id = reserve(400 << 10)
+	b, err := p.bindColor(assets.GUID{1}, data, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.binding.Close()
+	st, err := b.cache.Update(image.Rect(0, 0, 1024, 1024), 0, 10)
+	if err != nil || st.Resident > 4 || st.Mip != 3 {
+		t.Fatal(st, err)
+	}
+	if err = dev.Release(id.Resource()); err != nil {
+		t.Fatal(err)
 	}
 }

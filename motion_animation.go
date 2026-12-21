@@ -77,6 +77,7 @@ func (s *motionStorage) morph(weights, dst []byte, shape, previous uint32) error
 }
 
 func (s *motionStream) removeMesh(r *Renderer, id gfx.MeshID) {
+	s.snapshots.remove(r, id)
 	if g := s.shapes[id]; g != 0 {
 		r.Defer(g.Resource())
 		delete(s.shapes, id)

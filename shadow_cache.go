@@ -29,7 +29,7 @@ type shadowLayer struct {
 // One record per physical map or page. The last view to write it
 // owns it. Queue ordering lets a later frame read it without waiting.
 type shadowCache struct {
-	layers                [maxCascades + maxShadowPages]shadowLayer
+	layers                [maxShadowProjections]shadowLayer
 	deferPages            bool // stage changed bounds until the shadow pass
 	exhausted             bool // all previously cached projections have been invalidated
 	changed               []shadowBox
@@ -39,6 +39,8 @@ type shadowCache struct {
 	joints                []byte // owned copy of matrices used by skinned casters
 	stats                 ShadowCacheStats
 	enabled, customShader bool
+	mutable               bool
+	wind                  gfx.Wind
 }
 
 func (s *shadowCache) invalidate() {
@@ -94,6 +96,9 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 	playback := r.animation.gpu
 	jointsChanged := !playback && !bytes.Equal(s.joints, current)
 	playing := playback && r.animation.changed
+	windChanged := s.wind != p.Environment.Wind
+	s.wind = p.Environment.Wind
+	s.mutable = false
 	pose := 0
 	moved := s.moved
 	for _, b := range r.depthBatches {
@@ -105,15 +110,21 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 		if mat.noCast {
 			continue
 		}
-		// Mutable geometry, wind and masks can change outside the packet.
-		if m.dynamic || mat.mask || mat.margin != 0 {
+		// Unbounded vertex programs still require a full refresh. Paged
+		// shadows keep both footprints for all bounded moving casters.
+		mutable := m.dynamic || mat.mask || mat.margin > 0
+		if mutable && ((!r.cfg.VirtualSunShadows && !r.cfg.VirtualShadows) || m.dynamic && m.deformation == nil || !mat.rigid) {
 			s.invalidate()
 			return
 		}
-		if m.joints == 0 && m.morphs == nil {
+		s.mutable = s.mutable || mutable
+		if !mutable && m.joints == 0 && m.morphs == nil {
 			continue
 		}
-		if !refresh && len(moved) == 0 && !jointsChanged && !playing && r.morphs.uploads.count == 0 {
+		// Alpha coverage may be edited in place. Dynamic streams and
+		// masks only touch projections intersecting the affected object.
+		dirty := mat.mask || m.dynamic || mat.margin > 0 && windChanged
+		if !refresh && !dirty && len(moved) == 0 && !jointsChanged && !playing && r.morphs.uploads.count == 0 {
 			pose += int(b.count)
 			continue
 		}
@@ -122,7 +133,7 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 			for len(moved) > 0 && moved[0] < slot {
 				moved = moved[1:]
 			}
-			changed := refresh || len(moved) > 0 && moved[0] == slot
+			changed := refresh || dirty || len(moved) > 0 && moved[0] == slot
 			in := &p.Instances[i]
 			var joints []mgl32.Mat4
 			if m.joints != 0 && playback {
@@ -148,6 +159,10 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 					box, valid = crowdShadowBox(&in.Transform, joints, r.spheres[i])
 				} else {
 					box, valid = poseShadowBox(&in.Transform, m, shape.grow, joints)
+					for k := range box.half {
+						box.half[k] += mat.margin
+					}
+					valid = valid && box.valid()
 				}
 				if !valid {
 					s.invalidate()

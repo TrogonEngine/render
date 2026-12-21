@@ -60,7 +60,7 @@ struct OceanOut {
     let ripple = (wind*slopes.x+across*slopes.y)*strength;
     let n = normalize(normalize(v.normal)+vec3<f32>(ripple.x,0.0,ripple.y));
     let facing = clamp(dot(n,view),0.0,1.0);
-    let sky = reflect(-view,n);
+    let sky = reflected_direction(-view,n);
     let sun = clamp(dot(sky,light),0.0,1.0);
     let grazing = pow(1.0-facing,5.0);
     let fresnel = 0.021+(0.83-0.48*smoothstep(42.0,210.0,d))*grazing;

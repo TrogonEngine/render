@@ -1,3 +1,4 @@
+#include "reflection_direction.wgsl"
 // Include after frame.wgsl and lit_pass.wgsl. The fibre runs along the
 // shaft. Visibility holds ambient occlusion and direct sun visibility.
 // Integral of a periodic pulse. Subtract the endpoints of the pixel
@@ -24,7 +25,7 @@ fn plumage_filtered(base: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, fibre: vec3<f
     let nv = clamp(dot(n,eye),0.0,1.0);
     let nh = clamp(dot(n,h),0.0,1.0);
     let irr = textureSampleLevel(env_irradiance,clamp_sampler,n,0,0.0).rgb*frame.env.x;
-    let sky = textureSampleLevel(env_specular,clamp_sampler,reflect(-eye,n),0,frame.env.z*0.44).rgb*frame.env.x;
+    let sky = textureSampleLevel(env_specular,clamp_sampler,reflected_direction(-eye,n),0,frame.env.z*0.44).rgb*frame.env.x;
     let sky_fill = mix(irr,vec3<f32>(dot(irr,vec3<f32>(0.23,0.68,0.09))),0.34);
     let ambient = (1.25*sky_fill+frame.sun_color.w*vec3<f32>(1.24,1.07,0.83))*visibility.x;
     let light = frame.sun_color.rgb*visibility.y;
@@ -53,7 +54,7 @@ fn plumage_light(base: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, fibre: vec3<f32>
 }
 
 fn plumage_eye(base: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, visibility: vec2<f32>) -> vec3<f32> {
-    let ray = reflect(-eye,n);
+    let ray = reflected_direction(-eye,n);
     let env = textureSampleLevel(env_specular,clamp_sampler,ray,0,0.0).rgb*frame.env.x;
     let fresnel = 0.038+0.22*pow(1.0-clamp(dot(eye,n),0.0,1.0),5.0);
     let sun = pow(max(0.0,dot(ray,-frame.sun_dir.xyz)),72.0);

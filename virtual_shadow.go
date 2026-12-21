@@ -18,6 +18,7 @@ const (
 // frame. A fine face uses one page per visible quadrant. A coarse face
 // shares a single lower-resolution page between all four quadrants.
 type VirtualShadowStats struct {
+	SunPages                      int
 	Pages, FineFaces, CoarseFaces int
 	CulledFaces, OverflowLights   int
 }

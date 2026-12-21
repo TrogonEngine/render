@@ -2,6 +2,7 @@
 #include "lit_pass.wgsl"
 #include "material.wgsl"
 #include "mesh.wgsl"
+#include "prior_wind.wgsl"
 
 struct MotionOut {
     @builtin(position) @invariant clip: vec4<f32>,
@@ -30,6 +31,9 @@ struct MotionOut {
                    @location(15) extra:vec4<u32>,
 #endif
 #endif
+#ifdef STREAM_MOTION
+                   @location(15) prior_position:vec3<f32>,
+#endif
                    ) -> MotionOut {
 #ifdef MORPHED
     let in = morph(raw);
@@ -39,6 +43,9 @@ struct MotionOut {
 #else
     let in = raw;
     var before = raw;
+#ifdef STREAM_MOTION
+    before.pos = prior_position;
+#endif
 #endif
 #ifdef SKINNED
     let model = joints[u32(prior.y)];
@@ -52,7 +59,8 @@ struct MotionOut {
     before.m3 = model[3];
     var v:MotionOut;
     v.clip=clip_position(in);
-    v.previous=frame.motion_previous*(model_of(before)*vec4<f32>(before.pos,1.0));
+    let old_world = model_of(before)*vec4<f32>(before.pos,1.0);
+    v.previous=frame.motion_previous*prior_wind_position(old_world,before.pos.y,before.uv.y,material.wind_bend);
     v.uv=in.uv;
     v.alpha=in.color.a;
 #ifdef TROGON_VERTEX_EXTRA
@@ -79,8 +87,13 @@ struct MotionOut {
 #endif
     let alpha = material.base_color.a*v.alpha*textureSample(base_color_tex,material_sampler,uv).a;
     if (material.alpha.z>0.5 && alpha<material.alpha.x) || cell_hidden(v.clip.xy,v.fade) {discard;}
+    // Very faint glass leaves the opaque surface in control.
+    if (material.alpha.z<0.0 && alpha<0.25) {discard;}
     if v.previous.w<=0.0 {return vec4<f32>(0.0,0.0,0.0,-1.0);}
     let old=v.previous.xyz/v.previous.w;
     let now=v.clip.xy*frame.viewport.zw*vec2<f32>(2.0,-2.0)+vec2<f32>(-1.0,1.0)-frame.temporal_jitter.xy;
-    return vec4<f32>(old.xy-now,old.z,1.0);
+    // Opaque validity is 1. A positive fraction also carries the
+    // current depth of a surface missing from the opaque depth buffer.
+    let tag = select(1.0,clamp(sqrt(v.clip.z),0.0001,0.999),material.alpha.z<0.0);
+    return vec4<f32>(old.xy-now,old.z,tag);
 }

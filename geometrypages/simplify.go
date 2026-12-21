@@ -5,8 +5,6 @@ import (
 	"slices"
 
 	"github.com/go-gl/mathgl/mgl64"
-
-	"github.com/trogonengine/core/contracts/gfx"
 )
 
 type star struct {
@@ -45,7 +43,7 @@ func (b *builder) simplify(tris []triangle) ([]triangle, float32) {
 				incidence[[2]uint32{a, c}]++
 			}
 		}
-		if fits(len(stars), len(tris), b.limit) {
+		if fits(len(stars), len(tris), b.limit, uploadStride(b.src)) {
 			return tris, float32(displacement)
 		}
 		var edges []edge
@@ -78,7 +76,7 @@ func (b *builder) simplify(tris []triangle) ([]triangle, float32) {
 			}
 			removed++
 			maxMove = e.length
-			if fits(len(stars)-removed, len(tris)-2*removed, b.limit) {
+			if fits(len(stars)-removed, len(tris)-2*removed, b.limit, uploadStride(b.src)) {
 				break
 			}
 		}
@@ -137,8 +135,8 @@ func (b *builder) validCollapse(tris []triangle, e edge, from, to *star, inciden
 		if before.Dot(after) <= 0.2*before.Len()*after.Len() {
 			return false
 		}
-		if b.stride == gfx.MeshFullVertexFloats {
-			old, newUV := b.uvArea(a, c, e.from), b.uvArea(a, c, e.to)
+		for offset := 6; offset < b.stride && offset <= 12; offset += 6 {
+			old, newUV := b.uvArea(a, c, e.from, offset), b.uvArea(a, c, e.to, offset)
 			if (old != 0 || newUV != 0) && old*newUV <= 0 {
 				return false
 			}
@@ -147,9 +145,9 @@ func (b *builder) validCollapse(tris []triangle, e edge, from, to *star, inciden
 	return true
 }
 
-func (b *builder) uvArea(a, c, i uint32) float64 {
+func (b *builder) uvArea(a, c, i uint32, offset int) float64 {
 	uv := func(v uint32) mgl64.Vec2 {
-		f := b.src.Vertices[int(v)*b.stride+6:]
+		f := b.src.Vertices[int(v)*b.stride+offset:]
 		return mgl64.Vec2{float64(f[0]), float64(f[1])}
 	}
 	x, y := uv(c).Sub(uv(a)), uv(i).Sub(uv(a))

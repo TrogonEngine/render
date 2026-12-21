@@ -40,6 +40,8 @@ type hall struct {
 	objects []gfx.Instance
 	x       float32
 	bypass  bool
+	scRGB   bool
+	frames  uint64
 	err     error
 }
 
@@ -112,7 +114,15 @@ func (s *hall) Init(app *core.App) error {
 	if err := s.build(r); err != nil {
 		return err
 	}
-	return r.PrewarmBuiltins(app.MustResource[gfx.Device]().(gfx.SurfaceDevice).SurfaceFormat())
+	format := app.MustResource[gfx.Device]().(gfx.SurfaceDevice).SurfaceFormat()
+	if s.scRGB {
+		caps := r.Caps()
+		if format != gfx.FormatRGBA16Float || caps.Backend != gfx.BackendVulkan || (caps.DeviceType != gfx.DeviceIntegratedGPU && caps.DeviceType != gfx.DeviceDiscreteGPU) {
+			return fmt.Errorf("expected a physical Vulkan scRGB target, got %s format %v", caps.String(), format)
+		}
+		fmt.Println(caps.String(), "scRGB RGBA16F")
+	}
+	return r.PrewarmBuiltins(format)
 }
 func (s *hall) Build(app *core.App) error {
 	if err := app.AddSystem(core.FixedUpdate, core.System{Name: "looks.dolly", ReadsRes: core.Types(core.T[*core.InputSnapshot]()), WritesRes: core.Types(core.T[gfx.Renderer]()), Run: func(ctx *core.SystemCtx) {
@@ -137,7 +147,10 @@ func (s *hall) Build(app *core.App) error {
 	}}); err != nil {
 		return err
 	}
-	return app.AddSystem(core.PostUpdate, core.System{Name: "looks.extract", Before: []string{render.SystemPublish}, ReadsRes: core.Types(core.T[platform.Window]()), WritesRes: core.Types(core.T[*gfx.Packets]()), Run: func(ctx *core.SystemCtx) {
+	return app.AddSystem(core.PostUpdate, core.System{Name: "looks.extract", Before: []string{render.SystemPublish}, ReadsRes: core.Types(core.T[platform.Window](), core.T[gfx.Renderer]()), WritesRes: core.Types(core.T[*gfx.Packets]()), Run: func(ctx *core.SystemCtx) {
+		if s.scRGB {
+			s.frames = ctx.MustResource[gfx.Renderer]().(*render.Renderer).Stats().SurfaceFrames
+		}
 		pk := ctx.MustResource[*gfx.Packets]()
 		w, h := ctx.MustResource[platform.Window]().FramebufferSize()
 		if pk.Extract(ctx.Time()) && w > 0 && h > 0 {
@@ -210,19 +223,36 @@ func capture(dir string, cfg render.Config) (err error) {
 func run() error {
 	out := flag.String("out", "", "directory for three fixed-camera PNGs instead of a window")
 	duration := flag.Duration("duration", 0, "close the window after this duration")
+	hdr := flag.Bool("scrgb", false, "require Vulkan linear scRGB output")
+	white := flag.Float64("white", 203, "paper white in nits")
+	peak := flag.Float64("peak", 1000, "display peak in nits")
+	ui := flag.Float64("ui", 160, "overlay white in nits")
 	flag.Parse()
 	cfg := render.Config{AntiAliasing: render.AAFXAA, ShadowSize: 1024, ProbeSize: 64}
+	cfg.Display = render.Display{PaperWhite: float32(*white), Peak: float32(*peak), UI: float32(*ui)}
 	if *out != "" {
+		if *hdr {
+			cfg.ColorFormat = gfx.FormatRGBA16Float
+		}
 		return capture(*out, cfg)
 	}
-	win := window.New(window.Config{Title: "Trogon   /   Left and Right move   /   Space compares", Width: 1120, Height: 630})
-	s := &hall{x: -3}
+	win := window.New(window.Config{ScRGB: *hdr, Title: "Trogon   /   Left and Right move   /   Space compares", Width: 1120, Height: 630})
+	s := &hall{x: -3, scRGB: *hdr}
 	draw := render.NewPlugin(cfg)
 	app := core.NewApp(win, wgpu.NewPlugin(wgpu.Config{}), draw, s)
 	if *duration > 0 {
 		time.AfterFunc(*duration, app.RequestQuit)
 	}
-	return errors.Join(win.Drive(context.Background(), app), s.err, draw.Err())
+	if err := errors.Join(win.Drive(context.Background(), app), s.err, draw.Err()); err != nil {
+		return err
+	}
+	if *hdr {
+		if s.frames == 0 {
+			return fmt.Errorf("no scRGB surface frames submitted")
+		}
+		fmt.Printf("scRGB surface frames %d, paper white %.1f, peak %.1f, UI %.1f nits\n", s.frames, *white, *peak, *ui)
+	}
+	return nil
 }
 
 func main() {

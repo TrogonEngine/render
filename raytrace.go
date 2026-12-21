@@ -250,7 +250,8 @@ type rtMesh struct {
 // A separate root per submesh keeps adjacent materials out of each
 // other's rays. Animated parts keep their topology in leaf order.
 type rtPart struct {
-	uv []byte
+	uv    []byte
+	extra []byte // UV1 and vertex colors, also in BLAS triangle order
 	rtGeometry
 	rigid   *rtDeform
 	source  []uint32 // native vertex indices for a rigid wind pass
@@ -334,6 +335,9 @@ func (rm *rtMesh) buildPart(part *rtPart, m *gfx.MeshData, indices []uint32, sto
 	}
 	if stride >= 8 {
 		part.uv = make([]byte, 0, len(indices)*8)
+		if m.Format == gfx.MeshPosNormalUVTangentUV1Color {
+			part.extra = make([]byte, 0, len(indices)*24)
+		}
 	}
 	for j, t := range b.order {
 		if stopped(stop, j) {
@@ -348,6 +352,10 @@ func (rm *rtMesh) buildPart(part *rtPart, m *gfx.MeshData, indices []uint32, sto
 				v := m.Vertices[int(idx)*stride:]
 				part.uv = append(part.uv, make([]byte, 8)...)
 				putFloats(part.uv[len(part.uv)-8:], v[6:8])
+				if part.extra != nil {
+					part.extra = append(part.extra, make([]byte, 24)...)
+					putFloats(part.extra[len(part.extra)-24:], v[12:18])
+				}
 			}
 			if rm.deform != nil {
 				part.corners = append(part.corners, idx)
@@ -949,6 +957,8 @@ func (s *rtScene) free(r *Renderer) {
 	}
 	s.tlasData, s.instanceData = nil, nil
 	s.top = rayTopLevel{}
+	r.Defer(s.coverage.tiles.pipe.Resource())
+	r.Defer(s.coverage.tiles.layout.Resource())
 	s.alpha, s.coverage = nil, rayCoverage{}
 	if s.pipe != 0 {
 		r.Defer(s.pipe.Resource())
@@ -971,25 +981,44 @@ func (r *Renderer) rtTargets(t *viewTargets, label string) error {
 		t.rtOut = 0
 		return err
 	}
-	t.rtGen = 0
+	t.rtTrace = [2]rayTraceGroup{}
 	return nil
+}
+
+// Cache both temporal input bindings so ping-pong history never creates
+// a group per frame. Scene, light and volume buffer growth invalidate it.
+type rayTraceGroup struct {
+	id              gfx.BindGroupID
+	sceneGen, giGen uint64
+	depth           gfx.TextureID
+	lights          gfx.BufferID
 }
 
 // rtGroup returns the view's trace group, remade when the scene's buffers
 // were replaced.
 func (r *Renderer) rtGroup(t *viewTargets) (gfx.BindGroupID, error) {
 	s := &r.rt
-	if t.rtTrace != 0 && t.rtGen == s.gen {
-		return t.rtTrace, nil
+	prev := 1 - t.taa.write
+	depth := t.taa.frames[prev].color
+	if depth == 0 {
+		depth = r.shared.whiteLinear
 	}
-	b := rtComputeBindings{RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
+	slot := &t.rtTrace[prev]
+	if slot.id != 0 && slot.sceneGen == s.gen && slot.giGen == r.gi.gen && slot.depth == depth && slot.lights == t.lb.lights {
+		return slot.id, nil
+	}
+	probes, err := r.giBuffer()
+	if err != nil {
+		return 0, err
+	}
+	b := rtComputeBindings{RtPreviousHdr: t.hdr, RtPreviousDepth: depth, RtPreviousRefl: t.rtRefl, RtLights: t.lb.lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
 		RtInstances: s.instances, RtOut: t.rtOut, RtIrradiance: r.shared.envIrr, RtSampler: r.shared.clampSampler}
 	g, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "rt.trace", Layout: r.lay.rtCompute, Entries: b.entries()})
 	if err != nil {
 		return 0, err
 	}
-	r.Defer(t.rtTrace.Resource())
-	t.rtTrace, t.rtGen = g, s.gen
+	r.Defer(slot.id.Resource())
+	*slot = rayTraceGroup{id: g, sceneGen: s.gen, giGen: r.gi.gen, depth: depth, lights: t.lb.lights}
 	return g, nil
 }
 
@@ -1078,13 +1107,15 @@ func (r *Renderer) rayRecord(in *gfx.Instance, m rtGeometry) gpuRtInstance {
 	inv := in.Transform.Inv()
 	// The colour reflections show, and in w the roughness (the trace
 	// reflects only glossy surfaces).
+	var emission mgl32.Vec4
 	albedo := mgl32.Vec4{in.Color[0], in.Color[1], in.Color[2], 1}
 	if mat, ok := r.material(in.Material); ok {
+		emission = mat.emission
 		albedo = mgl32.Vec4{albedo[0] * mat.base[0], albedo[1] * mat.base[1], albedo[2] * mat.base[2], mat.rough}
 		if mat.lit.Shader == oceanShader {
 			albedo = mgl32.Vec4{.0015, .023, .062, mat.rough}
 		}
 	}
 	return gpuRtInstance{Inv0: inv.Row(0), Inv1: inv.Row(1), Inv2: inv.Row(2),
-		Offsets: [4]uint32{m.nodeOff, m.triOff}, Albedo: albedo}
+		Offsets: [4]uint32{m.nodeOff, m.triOff}, Albedo: albedo, Emission: emission}
 }

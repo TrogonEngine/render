@@ -85,6 +85,8 @@ type Config struct {
 	// PreferCanvasFormat permits RGBA8 or BGRA8 on WebGPU. Leave disabled
 	// for DrawFrame overlays, which require BGRA8.
 	PreferCanvasFormat bool
+	// ScRGB requires a Vulkan surface with linear extended sRGB support.
+	ScRGB bool
 	// LowPower asks gogpu for the power-saving adapter (an integrated
 	// GPU). The default is the high-performance one, so a hybrid laptop
 	// draws on its discrete GPU (§15.12). The GOGPU_POWER_PREFERENCE
@@ -246,6 +248,11 @@ func New(cfg Config) *Plugin {
 		WithOptionalFeatures(gpupolicy.OptionalFeatures | optionalRayQueries).
 		WithContinuousRender(!cfg.onDemand())
 	gc.PreferCanvasFormat = cfg.PreferCanvasFormat
+	if cfg.ScRGB {
+		gc = gc.WithGraphicsAPI(gpuapi.GraphicsAPIVulkan)
+		gc.ScRGB = true
+		cfg.NoFallback = true
+	}
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
 	p := &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc)}
 	p.display = p.gp

@@ -10,6 +10,7 @@ import (
 // Air history belongs to a view slot. Only the volume is accumulated.
 // Scene colour and moving objects are composited afterwards.
 type airHistory struct {
+	lamps                                 [4]gpuLight
 	camera                                lensHistory
 	fog, light, shafts, clouds, sun, haze mgl32.Vec4
 	layer, direction                      mgl32.Vec4
@@ -94,11 +95,11 @@ func (h *airFilter) prepare(r *Renderer, t *viewTargets) error {
 func (h *airFilter) fill(f *gpuFrame, v *gfx.View, frame uint64) {
 	prev := h.last
 	c := prev.camera
-	h.next = airHistory{camera: lensHistory{frame, v.View, v.Proj, v.Lens.Origin, f.Viewport, v.Target},
+	h.next = airHistory{lamps: f.FogLamps, camera: lensHistory{frame, v.View, v.Proj, v.Lens.Origin, f.Viewport, v.Target},
 		fog: f.AirColor, light: f.FogLight, shafts: f.SunShafts, clouds: f.CloudLayer, sun: f.SunColor, haze: f.Daylight, layer: f.FogLayer, direction: f.SunDir}
 	f.AirFilter = mgl32.Vec4{0, 0, 1, 0}
 	if c.frame == 0 || c.frame+1 != frame || v.Lens.Cut || c.target != v.Target || c.proj != v.Proj || c.size != f.Viewport ||
-		prev.fog != f.AirColor || prev.light != f.FogLight || prev.shafts != f.SunShafts || prev.clouds != f.CloudLayer || prev.sun != f.SunColor || prev.haze != f.Daylight ||
+		prev.lamps != f.FogLamps || prev.fog != f.AirColor || prev.light != f.FogLight || prev.shafts != f.SunShafts || prev.clouds != f.CloudLayer || prev.sun != f.SunColor || prev.haze != f.Daylight ||
 		prev.direction.Sub(f.SunDir).LenSqr() > .01 || prev.layer.Sub(f.FogLayer).LenSqr() > 4 {
 		return
 	}

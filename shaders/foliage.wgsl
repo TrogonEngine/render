@@ -1,3 +1,4 @@
+#include "reflection_direction.wgsl"
 // Include with frame.wgsl, lit_pass.wgsl and screen_shadows.wgsl.
 #include "cloud_shadow.wgsl"
 
@@ -67,7 +68,7 @@ fn foliage_light(n: vec3<f32>, to_eye: vec3<f32>, visibility: vec2<f32>,
 // A narrower lobe tracks direct light on the viewer-facing surface.
 fn foliage_sheen(normal: vec3<f32>, eye: vec3<f32>, visibility: vec2<f32>) -> vec3<f32> {
     let n = select(-normal,normal,dot(normal,eye)>0.0);
-    let ray = reflect(-eye,n);
+    let ray = reflected_direction(-eye,n);
     let glancing = pow(1.0-clamp(dot(eye,n),0.0,1.0),4.0);
     let sky = smoothstep(-0.12,0.78,ray.y)*visibility.x;
     let sun = pow(clamp(dot(ray,-frame.sun_dir.xyz),0.0,1.0),27.0)*visibility.y;

@@ -245,16 +245,6 @@ func (r *Renderer) packQuads(p *gfx.FramePacket, uploads *instanceUploads, oldVa
 			}
 			r.quadRuns[len(r.quadRuns)-1].size++
 			out := record[:]
-			putFloats(out, q.Position[:])
-			putFloats(out[12:], q.HalfSize[:])
-			putFloats(out[20:], q.Color[:])
-			putFloats(out[36:], q.Right[:])
-			putFloats(out[48:], q.Up[:])
-			putFloats(out[60:], look.Params[:])
-			putF32(out[76:], q.Age)
-			putF32(out[80:], q.Seconds)
-			putF32(out[84:], q.Seed)
-			putF32(out[88:], q.Spin)
 			shading := uint32(0)
 			if look.Light > 0 {
 				shading = unorm8(look.Light) | unorm8(look.Scatter)<<8 | unorm8(look.Round)<<16 | probeFor(p, q.Position)<<24
@@ -265,8 +255,7 @@ func (r *Renderer) packQuads(p *gfx.FramePacket, uploads *instanceUploads, oldVa
 			case gfx.ParticlePremultiplied:
 				shading |= 1 << 30
 			}
-			putU32(out[92:], shading)
-			putU32(out[96:], slot)
+			putBillboard(out, q, look.Params, slot, shading)
 			offset := (len(r.order) + count) * instanceStride
 			dst := (*[instanceStride]byte)(r.instData[offset:])
 			if offset >= oldValid || *dst != record {
@@ -325,4 +314,19 @@ func (r *Renderer) drawQuads(ctx *gfx.PassContext, run *quadRun, first int, coun
 	c.SetVertexBuffer(0, r.instBuf, uint64(first)*instanceStride)
 	c.Draw(6, count, 0, 0)
 	return nil
+}
+
+func putBillboard(out []byte, q *gfx.Billboard, params mgl32.Vec4, slot, shading uint32) {
+	putFloats(out, q.Position[:])
+	putFloats(out[12:], q.HalfSize[:])
+	putFloats(out[20:], q.Color[:])
+	putFloats(out[36:], q.Right[:])
+	putFloats(out[48:], q.Up[:])
+	putFloats(out[60:], params[:])
+	putF32(out[76:], q.Age)
+	putF32(out[80:], q.Seconds)
+	putF32(out[84:], q.Seed)
+	putF32(out[88:], q.Spin)
+	putU32(out[92:], shading)
+	putU32(out[96:], slot)
 }

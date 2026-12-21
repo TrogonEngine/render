@@ -36,7 +36,7 @@ The renderer copies the list. It sorts by increasing priority with input order b
 - A box has three positive half extents in world axes. A sphere has a positive `Radius` and zero half extents. Pick one shape.
 - Inside the shape, influence equals `Weight`. Outside, it falls smoothly to zero over `BlendRadius` in world units. Zero radius of transition gives a hard edge. Box corners use Euclidean distance.
 - `r.PostProcessAt(eye)` returns the interpolated look for a point. The renderer uses the camera position of each view. All pixels in that view share the same look.
-- The renderer plugin keeps the settings through device recovery. The current API is programmatic. The Studio scene inspector does not yet author or serialize these volumes.
+- The renderer plugin keeps the settings through device recovery. Use the Studio Camera panel to edit and save a camera and its volume stack.
 
 ## Controls and rendering order
 
@@ -60,3 +60,39 @@ GOD3_GFX_BACKEND=vulkan go test -count=1 -run '^Test(PostProcessImage|PostProces
 ```
 
 These checks cover overlapping regions and priority, invalid parameters, independent views, prewarming, device loss, monochrome conversion, exposure, scaled edges, and byte-for-byte restoration after disabling the look.
+
+## Studio camera
+
+Choose **Camera** in the Studio footer. The left column edits spherical
+or box volumes, priority, weight, blend distance, exposure and warmth. The
+map shows the boundaries and transition regions around the camera. Use the
+arrow keys to move through the volumes. The right column edits the film
+gate, lens, aperture, shutter, ISO, focus, meter, distortion, glare and
+17-point RGB curves. Tracking the red subject is a preview option.
+Save writes `camera.json` at the project root.
+
+Load the file with `render.LoadCamera`. Apply its Base and Volumes through
+`SetPostProcess`, set the view transform and dimensions, then call
+`file.Camera.Apply(&view, fps, target)`. Pass a world position for tracked
+focus or nil for manual distance. The film gate and lens use mm, focus
+uses metres and shutter uses seconds. Exposure is relative to f/2.8,
+1/48 second and ISO 100. The camera uses reverse Z.
+
+## Linear scRGB
+
+Set `window.Config.ScRGB` to require a Vulkan RGBA16F swapchain with
+extended linear sRGB. A surface without that color space fails startup.
+Use `render.Config.Display` to set paper white, peak and UI in nits.
+The default levels are 203, 1000 and 160. A linear scRGB value of 1
+represents 80 nits. Select the peak for the actual target display.
+
+```sh
+CGO_ENABLED=0 go run ./cmd/looks -scrgb -white 200 -peak 800 -ui 120 -duration 4s
+```
+
+Use an offscreen RGBA16F view and `ReadLinearView` to read float values.
+`ReadView` converts a float view to SDR relative to paper white, clipping
+highlights. To preserve the SDR filmic shoulder, add an ordinary 8-bit
+offscreen view alongside the HDR surface. TestVulkanSurfaceLevels checks
+the two views and the independent UI level on a GPU texture. The window
+command above checks the negotiated format and submitted surface frames.

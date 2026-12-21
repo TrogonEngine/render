@@ -36,8 +36,11 @@ func resolveTextures(src Sources, material gfx.MaterialID, d *gfx.MaterialDesc) 
 			p.GlassIOR != 0 && (d.Alpha != gfx.AlphaBlend || !(p.GlassIOR >= 1 && p.GlassIOR <= 3)) {
 			return set, fmt.Errorf("invalid roughness, clearcoat or glass IOR")
 		}
-		set.absorption = src.Absorption[material]
-		if !nonnegative(set.absorption) || (p.GlassIOR == 0 && set.absorption != (mgl32.Vec3{})) {
+		set.absorption = p.Absorption
+		if override, ok := src.Absorption[material]; ok {
+			set.absorption = override
+		}
+		if !p.ValidSurface() || !nonnegative(set.absorption) || (p.GlassIOR == 0 && set.absorption != (mgl32.Vec3{})) {
 			return set, fmt.Errorf("expected nonnegative, finite absorption on a glass material")
 		}
 		set.specular = true

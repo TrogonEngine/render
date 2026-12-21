@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/photometry"
 	"github.com/trogonengine/render/dynamicgi/windfield"
 	"github.com/trogonengine/render/wgsl"
 )
@@ -53,6 +54,14 @@ func createBuiltinShader(dev gfx.Device, desc *gfx.ShaderDesc) (gfx.ShaderID, er
 
 // builtinFile returns one of the renderer's WGSL files.
 func builtinFile(name string) (string, bool) {
+	if name == "prior_wind.wgsl" {
+		// Generate both evaluations from the same field used for raster,
+		// deformed ray geometry and GI. Only the uniform source changes.
+		return strings.NewReplacer("wind_position", "prior_wind_position", "frame.wind", "frame.prior_wind").Replace(windfield.WGSL), true
+	}
+	if name == "profile.wgsl" {
+		return photometry.WGSL, true
+	}
 	if name == "wind.wgsl" {
 		return windfield.WGSL, true
 	}

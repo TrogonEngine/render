@@ -71,8 +71,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 const CONTACT_STEPS: i32 = 12;
 const CONTACT_THICKNESS: f32 = 0.15;
 
-fn contact_shadow(px: vec2<i32>, p: vec3<f32>) -> f32 {
-    let l = normalize((frame.view * vec4<f32>(-frame.sun_dir.xyz, 0.0)).xyz);
+fn contact_ray(px: vec2<i32>, p: vec3<f32>, l:vec3<f32>) -> f32 {
     let step = frame.soft.y / f32(CONTACT_STEPS);
     // Start a little off the surface, jittered per pixel.
     let jitter = f32((px.x & 3) * 4 + (px.y & 3)) / 16.0;
@@ -98,6 +97,23 @@ fn contact_shadow(px: vec2<i32>, p: vec3<f32>) -> f32 {
         }
     }
     return 1.0;
+}
+
+// A finite solar disk sweeps a cone. Beyond a subpixel footprint
+// integrate a symmetric set of directions on the disk. Nearby contacts
+// stay sharp because these rays only separate with blocker distance.
+fn contact_shadow(px: vec2<i32>, p: vec3<f32>) -> f32 {
+    let light = normalize((frame.view * vec4<f32>(-frame.sun_dir.xyz, 0.0)).xyz);
+    let radius = min(0.5,0.5*frame.soft.x);
+    let pixels = radius*frame.soft.y*0.5*frame.viewport.y*frame.proj[1].y/max(-p.z,0.001);
+    let center = contact_ray(px,p,light);
+    if pixels < 0.35 {return center;}
+    let axis = select(vec3<f32>(0.0,0.0,1.0), vec3<f32>(1.0,0.0,0.0), abs(light.z)>0.9);
+    let u = normalize(cross(light,axis))*radius*0.7071;
+    let v = cross(light,u);
+    let rim = contact_ray(px,p,normalize(light+u))+contact_ray(px,p,normalize(light-u))+
+              contact_ray(px,p,normalize(light+v))+contact_ray(px,p,normalize(light-v));
+    return mix(center,0.2*(center+rim),smoothstep(0.35,1.0,pixels));
 }
 
 fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {

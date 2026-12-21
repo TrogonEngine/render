@@ -5,6 +5,7 @@ import (
 
 	"github.com/trogonengine/core/contracts/assets"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/virtualtexture"
 )
 
 // A failed upload gets one immediate retry, then increasingly spaced retries.
@@ -37,7 +38,7 @@ func (r *uploadRetry) fail() bool {
 // logged keeps a broken asset to one log line.
 
 type meshEntry struct {
-	blocks [][]uvBlock
+	blocks [][2][]uvBlock
 	stream *streamedMesh
 	use    uploadUse
 	retry  uploadRetry
@@ -362,6 +363,11 @@ func (p *Plugin) updateMaterial(g uuid.UUID, e *materialEntry) bool {
 		plain := *m
 		plain.Textures[assets.SlotBaseColor].Texture = assets.GUID{}
 		p.desc = plain.MaterialDesc(p.textureID)
+		// The virtual binding supplies the atlas after material extraction.
+		// Keep its authored UV selector while suppressing the full-size upload.
+		if m.Textures[assets.SlotBaseColor].TexCoord == 1 {
+			p.desc.Textures.UV1 |= gfx.TexBaseColor
+		}
 	} else {
 		p.desc = m.MaterialDesc(p.textureID)
 	}
@@ -382,6 +388,13 @@ func (p *Plugin) updateMaterial(g uuid.UUID, e *materialEntry) bool {
 		pages, err = p.bindColor(base, &data, colorRev)
 		if err == nil {
 			id = pages.binding.Material()
+		} else if err == virtualtexture.ErrAtlasBudget {
+			// Retain the previous material under pressure. New materials
+			// keep their authored tint without allocating a full-size copy.
+			if e.id != 0 {
+				e.retry.fail()
+				return false
+			}
 		} else {
 			p.log.Warn("scenerender: falling back to a regular base color texture", "guid", g, "err", err)
 			e.fallback = colorRev

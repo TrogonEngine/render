@@ -23,13 +23,14 @@ const maxHzbLevels = 16
 
 // occlusionTargets are a view's occlusion-culling objects.
 type occlusionTargets struct {
-	bw, bh uint32       // the targets' size the pyramid's objects are for
-	w, h   uint32       // the view size its levels are for
-	levels [][3]uint32  // first texel, width, height
-	hzb    gfx.BufferID // the pyramid's texels
-	info   gfx.BufferID // HzbInfo
-	steps  gfx.BufferID // one HzbStep a level, stepStride apart
-	build  []gfx.BindGroupID
+	feedbackFrame uint64
+	bw, bh        uint32       // the targets' size the pyramid's objects are for
+	w, h          uint32       // the view size its levels are for
+	levels        [][3]uint32  // first texel, width, height
+	hzb           gfx.BufferID // the pyramid's texels
+	info          gfx.BufferID // HzbInfo
+	steps         gfx.BufferID // one HzbStep a level, stepStride apart
+	build         []gfx.BindGroupID
 
 	visible   gfx.BufferID // a word a meshlet of this frame's jobs
 	visCap    uint64       // visible's words
@@ -232,14 +233,7 @@ func (r *Renderer) occlusionBegin(t *viewTargets) error {
 // and runs the second phase; the prepass then draws what it appended.
 func (r *Renderer) encodeOcclusion(ctx *gfx.PassContext, t *viewTargets) {
 	o, c, cmds := &t.occ, &r.cull, ctx.Cmds
-	for k, l := range o.levels {
-		cmds.BeginCompute()
-		cmds.SetPipeline(c.hzb)
-		cmds.SetBindGroup(0, ctx.FrameGroup)
-		cmds.SetBindGroup(1, o.build[k])
-		cmds.Dispatch((l[1]+7)/8, (l[2]+7)/8, 1)
-		cmds.EndPass()
-	}
+	r.encodePyramid(cmds, ctx.FrameGroup, o)
 	r.cullDispatch(ctx, t, c.lateSetup, (c.nJobs+63)/64, 1, 1)
 	y, z := c.jobGrid()
 	r.cullDispatch(ctx, t, c.cullLate, (c.maxMeshlets+63)/64, y, z)
@@ -347,4 +341,15 @@ func (r *Renderer) MeshletVisibility(i int, v gfx.View) (MeshletVisibility, erro
 		}
 	}
 	return out, nil
+}
+
+func (r *Renderer) encodePyramid(cmds *gfx.CommandList, frame gfx.BindGroupID, o *occlusionTargets) {
+	for k, l := range o.levels {
+		cmds.BeginCompute()
+		cmds.SetPipeline(r.cull.hzb)
+		cmds.SetBindGroup(0, frame)
+		cmds.SetBindGroup(1, o.build[k])
+		cmds.Dispatch((l[1]+7)/8, (l[2]+7)/8, 1)
+		cmds.EndPass()
+	}
 }

@@ -22,3 +22,12 @@ func TestPBRReservedSlots(t *testing.T) {
 		}
 	}
 }
+
+type tightBudget struct{ gfx.Renderer }
+
+func (tightBudget) StreamingHeadroom() uint64 { return 0 }
+func TestAtlasHeadroom(t *testing.T) {
+	if b, err := fixture(t).Bind(tightBudget{}); b != nil || err != ErrAtlasBudget {
+		t.Fatal("expected atomic budget rejection", err)
+	}
+}

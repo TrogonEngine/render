@@ -85,6 +85,9 @@ func (r *Renderer) bucketFor(t *viewTargets, w, h uint32) (bw, bh uint32, reallo
 // viewTargets are the GPU objects of one view slot. A surface slot borrows
 // its output from the window for one frame.
 type viewTargets struct {
+	effects            effectBuffers
+	feedbackFrame      uint64
+	feedbackKey        feedbackKey
 	taa                temporalTargets
 	edges              edgeTargets
 	volume             volumeTargets
@@ -130,15 +133,20 @@ type viewTargets struct {
 	bloomN     int
 	bloomOn    bool
 
-	uniform    gfx.BufferID
-	frameGroup gfx.BindGroupID
-	litGroup   gfx.BindGroupID // shadow map, environment, BRDF, AO
-	aoGroup    gfx.BindGroupID // scene depth
-	hudGroup   gfx.BindGroupID
-	postGroup  gfx.BindGroupID // HDR colour
-	decalGroup gfx.BindGroupID // scene depth
-	receivers  receiverTargets
-	lens       lensTargets
+	uniform          gfx.BufferID
+	frameGroup       gfx.BindGroupID
+	optical          gfx.TextureID
+	opticalGroup     gfx.BindGroupID
+	refraction       gfx.TextureID
+	refractGroup     gfx.BindGroupID
+	transparentGroup gfx.BindGroupID // borrowed from litGroup or refractGroup
+	litGroup         gfx.BindGroupID // shadow map, environment, BRDF, AO
+	aoGroup          gfx.BindGroupID // scene depth
+	hudGroup         gfx.BindGroupID
+	postGroup        gfx.BindGroupID // HDR colour
+	decalGroup       gfx.BindGroupID // scene depth
+	receivers        receiverTargets
+	lens             lensTargets
 
 	// The lights and their clusters.
 	lb lightBuffers
@@ -147,10 +155,10 @@ type viewTargets struct {
 	// resolve into, and the groups.
 	rtOut     gfx.BufferID
 	rtRefl    gfx.TextureID
-	rtTrace   gfx.BindGroupID
+	rtTrace   [2]rayTraceGroup
 	rtResolve gfx.BindGroupID
-	rtGen     uint64
-	rtOn      bool
+
+	rtOn bool
 
 	occ occlusionTargets // the depth pyramid and last frame's visible meshlets
 
@@ -165,10 +173,10 @@ type viewTargets struct {
 	cascades int
 	slots    int                 // local layers used in this view
 	pages    [maxShadowPages]int // physical layer per request in virtual mode
-	shadowVP [maxCascades + maxShadowPages]mgl32.Mat4
+	shadowVP [maxShadowProjections]mgl32.Mat4
 	// shadowReach is each light layer's light position and range (zero
 	// for a cascade): a caster beyond it cannot shade what the light lights.
-	shadowReach [maxCascades + maxShadowPages]mgl32.Vec4
+	shadowReach [maxShadowProjections]mgl32.Vec4
 	// Shared by the depth, opaque and decal passes for this view.
 	frustum instanceCamera
 	aoOn    bool
@@ -183,8 +191,8 @@ type viewTargets struct {
 
 	// Light selection history, for hysteresis: the frame each packet
 	// light index was last shaded in this view.
-	picked []uint64
-	frames uint64
+	picked, favored []uint64
+	frames          uint64
 }
 
 // Check the destination even if tracing or culling was just enabled
@@ -469,7 +477,7 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		}
 	}
 	if t.hdr, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".hdr", Width: w, Height: h,
-		Format: hdrFormat, Usage: rt, Tag: gfx.MemRenderTarget}); err != nil {
+		Format: hdrFormat, Usage: rt | gfx.TextureCopySrc, Tag: gfx.MemRenderTarget}); err != nil {
 		return err
 	}
 	if t.ao, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".ao", Width: w, Height: h,
@@ -516,6 +524,9 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		n := r.shadowLayers()
 		if r.cfg.VirtualShadows {
 			n = uint32(r.cfg.Cascades) + maxShadowPages
+		}
+		if r.cfg.VirtualSunShadows {
+			n = uint32(sunPageStart + 4*r.cfg.Cascades)
 		}
 		t.shadowU = make([]gfx.BufferID, n)
 		t.shadowG = make([]gfx.BindGroupID, n)
@@ -569,6 +580,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	if t.out != 0 && !t.surface {
 		r.Defer(t.out.Resource())
 	}
+	t.effects.free(r)
 	t.receivers.release(r)
 	t.taa.release(r)
 	t.edges.release(r)
@@ -576,12 +588,12 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	r.Defer(t.airSamples.Resource())
 	t.airSamples = 0
 	t.surface = false
-	for _, id := range []*gfx.TextureID{&t.msColor, &t.msDepth, &t.hdr, &t.depth, &t.ao, &t.rtRefl, &t.softDist} {
+	for _, id := range []*gfx.TextureID{&t.msColor, &t.msDepth, &t.hdr, &t.depth, &t.ao, &t.rtRefl, &t.refraction, &t.optical, &t.softDist} {
 		r.Defer(id.Resource())
 		*id = 0
 	}
 	t.softOK = false
-	for _, g := range []*gfx.BindGroupID{&t.litGroup, &t.aoGroup, &t.postGroup, &t.hudGroup, &t.decalGroup, &t.rtTrace, &t.rtResolve, &t.softGroup} {
+	for _, g := range []*gfx.BindGroupID{&t.litGroup, &t.refractGroup, &t.opticalGroup, &t.aoGroup, &t.postGroup, &t.hudGroup, &t.decalGroup, &t.rtTrace[0].id, &t.rtTrace[1].id, &t.rtResolve, &t.softGroup} {
 		r.Defer(g.Resource())
 		*g = 0
 	}

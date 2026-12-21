@@ -28,6 +28,9 @@ func Register(r interface {
 	return r.RegisterShader(r.MaterialProgram(Shader, shader, features...))
 }
 
+// ErrAtlasBudget indicates insufficient shared GPU memory for both textures.
+var ErrAtlasBudget = errors.New("virtualtexture: atlas and table exceed GPU headroom")
+
 // Binding owns both GPU textures and their shared material. Call Close
 // before closing the renderer.
 type Binding struct {
@@ -59,6 +62,11 @@ func (c *Cache) BindPBR(r gfx.Renderer, d gfx.MaterialDesc) (*Binding, error) {
 }
 
 func (c *Cache) bind(r gfx.Renderer, d gfx.MaterialDesc) (*Binding, error) {
+	if dev, ok := r.(interface{ StreamingHeadroom() uint64 }); ok {
+		if uint64(len(c.atlas.Mips[0])+len(c.table.Mips[0])) > dev.StreamingHeadroom() {
+			return nil, ErrAtlasBudget
+		}
+	}
 	b := &Binding{cache: c, renderer: r, revision: c.revision, atlasRevision: c.atlasRevision}
 	var err error
 	if b.atlas, err = r.UploadTexture(&c.atlas); err != nil {

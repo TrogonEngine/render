@@ -277,6 +277,10 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	if !geometryChanged && !lightsChanged {
 		return nil
 	}
+	var regions edits
+	if s.gpu != nil && s.gpu.filtered && sun == w.sun && s.gpu.submitted != 0 && budget < len(s.grid.base) {
+		regions = s.changedRegions(p.Lights)
+	}
 	var lamps []emitter
 	if lightsChanged {
 		var err error
@@ -322,6 +326,9 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	}
 	if lightsChanged {
 		w.sun, w.lamps = sun, lamps
+	}
+	if s.gpu != nil && s.gpu.filtered {
+		s.gpu.queue.prioritize(s.grid, regions, budget)
 	}
 	s.restartProbes()
 	return nil

@@ -32,21 +32,31 @@ func (h *Hierarchy) Config(slots int, pixelError float32) Config {
 	return Config{Pages: h.Pages, Load: h.Load, PageBytes: h.PageBytes, Slots: slots, PixelError: pixelError}
 }
 
-// Partition builds a forest of world-space, rigid mesh patches. Supply one
+// Partition builds a forest of mesh patches in object coordinates. Supply one
 // material per submesh (one for an unsplit mesh), or nil for default shading.
 // Existing meshlets and LODs are discarded. Each leaf contains original
 // triangles and each parent conservatively simplifies a pair of children.
 // Patches that cannot be merged within pageBytes remain separate roots.
 func Partition(src *gfx.MeshData, pageBytes int, materials []gfx.MaterialID) (*Hierarchy, error) {
-	if src == nil || src.Format > gfx.MeshPosNormalUVTangent || len(src.Skin) != 0 || len(src.Morphs) != 0 {
-		return nil, errors.New("geometrypages: expected a rigid source mesh")
+	if src == nil || src.Format > gfx.MeshPosNormalUVTangentUV1Color || len(src.Morphs) != 0 {
+		return nil, errors.New("geometrypages: expected a mesh without morph targets")
 	}
 	stride := src.Format.Floats()
 	nv := len(src.Vertices) / stride
 	if nv == 0 || len(src.Vertices)%stride != 0 || len(src.Indices) == 0 || len(src.Indices)%3 != 0 || uint64(len(src.Indices)) > math.MaxUint32 || uint64(nv) > math.MaxUint32 {
 		return nil, errors.New("geometrypages: invalid source geometry")
 	}
-	if pageBytes < 3*(4*gfx.MeshFullVertexFloats+4) {
+	if len(src.Skin) > 0 {
+		if len(src.Skin) != nv {
+			return nil, errors.New("geometrypages: invalid skin length")
+		}
+		for _, inf := range src.Skin {
+			if !validInfluence(inf) {
+				return nil, errors.New("geometrypages: invalid skin influence")
+			}
+		}
+	}
+	if pageBytes < 3*(4*uploadStride(src)+4) {
 		return nil, errors.New("geometrypages: page cannot hold a single triangle")
 	}
 	ranges := src.Submeshes
@@ -132,6 +142,9 @@ func (h *Hierarchy) appendTree(b *builder, n *tree, parent int, id gfx.MaterialI
 			if !ok {
 				k = uint32(len(remap))
 				remap[v] = k
+				if len(b.src.Skin) > 0 {
+					mesh.Skin = append(mesh.Skin, b.src.Skin[v])
+				}
 				start := int(v) * b.stride
 				mesh.Vertices = append(mesh.Vertices, b.src.Vertices[start:start+b.stride]...)
 			}
@@ -165,7 +178,7 @@ func (b *builder) partition(tris []triangle) []*tree {
 		extent[k] = max(hi[k]-center[k], center[k]-lo[k])
 	}
 	n := &tree{center: center, radius: math.Nextafter32(extent.Len(), math.MaxFloat32)}
-	if fits(len(vertices), len(tris), b.limit) {
+	if fits(len(vertices), len(tris), b.limit, uploadStride(b.src)) {
 		n.tris = tris
 		return []*tree{n}
 	}
@@ -198,6 +211,25 @@ func (b *builder) partition(tris []triangle) []*tree {
 	return append(left, right...)
 }
 
-func fits(nv, nt, limit int) bool {
-	return uint64(nv)*4*gfx.MeshFullVertexFloats+uint64(nt)*12 <= uint64(limit)
+func fits(nv, nt, limit, stride int) bool {
+	return uint64(nv)*4*uint64(stride)+uint64(nt)*12 <= uint64(limit)
+}
+
+func validInfluence(inf gfx.Influence) bool {
+	var sum float32
+	for j, w := range inf.Weights {
+		if !(w >= 0 && w <= 1) || inf.Joints[j] >= gfx.MaxPaletteJoints {
+			return false
+		}
+		sum += w
+	}
+	return sum >= .999 && sum <= 1.001
+}
+
+func uploadStride(m *gfx.MeshData) int {
+	stride := max(m.Format.Floats(), gfx.MeshFullVertexFloats)
+	if len(m.Skin) > 0 {
+		stride += 8
+	}
+	return stride
 }

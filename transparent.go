@@ -27,6 +27,12 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	r := p.r
 	r.transparent = r.transparent[:0]
 	r.cur.mixed.consumedQuads = false
+	if err := r.prepareTransmission(ctx); err != nil {
+		return err
+	}
+	if r.frame.OpticalBlend != 0 {
+		return r.drawOptical(ctx)
+	}
 	if ok, err := r.cur.mixed.replay(r, ctx); ok || err != nil {
 		return err
 	}
@@ -80,7 +86,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	c := ctx.Cmds
 	c.BeginPass(r.viewPass(ctx))
 	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, r.cur.litGroup)
+	c.SetBindGroup(1, r.cur.transparentGroup)
 	var bound gfx.PipelineID
 	for i := 0; i < len(draws); {
 		d := draws[i]

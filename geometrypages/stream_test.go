@@ -230,3 +230,38 @@ func TestCombinedViewsAndPriorityChange(t *testing.T) {
 		t.Fatal(st, err)
 	}
 }
+
+type heapDevice struct {
+	*null.Device
+	free uint64
+}
+
+func (d *heapDevice) Stats() gfx.DeviceStats {
+	st := d.Device.Stats()
+	st.HeapBudget = 1 << 32
+	st.HeapUsage = st.HeapBudget - d.free
+	return st
+}
+
+func TestGeometryHeadroom(t *testing.T) {
+	d := &heapDevice{Device: null.New(null.Config{}), free: 1 << 30}
+	r := device(t, d)
+	c := fixture()
+	c.Slots = 3
+	s := start(t, r, c)
+	d.free = patchBytes
+	st, err := s.Append(camera(0, 0), 3*patchBytes)
+	if err != nil || st.Denied != 2 || st.Resident != 1 || st.Drawn != 1 || st.UploadedBytes != 0 {
+		t.Fatal("partial group under pressure", st, err)
+	}
+	d.free = 2 * patchBytes
+	st, err = s.Append(camera(0, 0), 3*patchBytes)
+	if err != nil || st.Denied != 0 || st.Drawn != 2 || st.Resident != 3 {
+		t.Fatal("failed to recover", st, err)
+	}
+	d.free = 0
+	st, err = s.Append(camera(0, 0), 3*patchBytes)
+	if err != nil || st.Denied != 0 || st.Drawn != 2 || st.UploadedBytes != 0 {
+		t.Fatal("charged twice", st, err)
+	}
+}

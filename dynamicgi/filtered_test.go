@@ -1,6 +1,7 @@
 package dynamicgi
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"os"
@@ -115,6 +116,36 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 	// a missed blocker change. No explicit reset or history clear here.
 	run(vec{.11, .23, -.36}, vec{0, 0, 1})
 
+	// One changed light at the far end of the grid should refresh
+	// that end first. Read the GPU data, including the retained history.
+	before := bytes.Clone(data)
+	p.Lights = []gfx.Light{{Position: v.Max, Range: 4, Color: vec{1, 1, 1}, Intensity: 3}}
+	if left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false); err != nil || left != 4*count-1 || fence == 0 {
+		t.Fatalf("priority dispatch: pending=%d fence=%d error=%v", left, fence, err)
+	}
+	if err := dev.ReadBuffer(out, 0, data); err != nil {
+		t.Fatal(err)
+	}
+	for k := range count {
+		if k == count-1 {
+			if word(k+count, 7) != 1 {
+				t.Fatalf("probe nearest changed light was not scheduled first: phase %v", word(k+count, 7))
+			}
+			continue
+		}
+		for _, idx := range []int{k, k + count} {
+			if !bytes.Equal(before[48*idx:48*(idx+1)], data[48*idx:48*(idx+1)]) {
+				t.Fatalf("untouched probe %d changed", k)
+			}
+		}
+	}
+	for i := 1; i <= 4*count; i++ {
+		left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false)
+		if err != nil || left != max(0, 4*count-i-1) || (fence == 0) != (i == 4*count) {
+			t.Fatalf("priority sweep %d pending=%d fence=%d error=%v", i, left, fence, err)
+		}
+	}
+	p.Lights = nil
 	// The centre probe sits inside a short box rotated halfway between
 	// the horizontal axes and edge diagonals. Each side sees just one
 	// axis ray. Cube diagonals only hit the lid or floor, so confirmation
