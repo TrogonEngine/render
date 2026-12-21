@@ -1,6 +1,7 @@
 package scenerender
 
 import (
+	"image"
 	"slices"
 	"testing"
 
@@ -55,5 +56,39 @@ func TestTrackedExtraction(t *testing.T) {
 	p.changes.checkOrder([]string{SystemExtract, "custom.extract", "render.publish"})
 	if p.beginTracking(&pk, r) != nil {
 		t.Fatal("trusted a non-final writer")
+	}
+}
+
+func TestViewportOverrideInvalidatesWorldJournal(t *testing.T) {
+	x := makeDeltaScene(t, 3)
+	x.step()
+	x.step()
+	p, pk := x.p, &x.packets
+	preview := true
+	p.cfg.OverrideViewport = func(r gfx.Renderer, dst *gfx.FramePacket, rect image.Rectangle) bool {
+		if rect != p.viewRect || r != x.renderer {
+			t.Fatal("preview did not receive the active panel and renderer")
+		}
+		if !preview {
+			return false
+		}
+		dst.Instances = append(dst.Instances, gfx.Instance{Mesh: 999})
+		return true
+	}
+	step := func() {
+		p.publishing = pk.Published() + 1
+		p.publishViewport(nil, x.renderer, x.store, pk, x.w, x.store.Changes())
+		pk.Publish()
+	}
+	calls := x.renderer.calls
+	step()
+	if x.renderer.calls != calls || p.snapshot.valid || p.changes.packets != nil {
+		t.Fatal("world journal applied to preview")
+	}
+	preview = false
+	step()
+	dst, ok := pk.Front()
+	if !ok || len(dst.Instances) != 6 || dst.Instances[0].Mesh == 999 || x.renderer.calls != calls+1 || !slices.Equal(x.renderer.edits, []int{0}) {
+		t.Fatal("world not restored after preview", x.renderer.edits)
 	}
 }

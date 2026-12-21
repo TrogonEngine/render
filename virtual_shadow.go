@@ -70,7 +70,7 @@ func (r *Renderer) requestShadow(p *gfx.FramePacket, t *viewTargets, l *gfx.Ligh
 		v.receivers.collect(r, p, t)
 	}
 	base, needed := v.faces, 0
-	reach := l.Position.Vec4(effectiveRange(l))
+	reach := l.Position.Vec4(lightReach(l))
 	eachLightFace(l, func(vp mgl32.Mat4, params mgl32.Vec4) {
 		i := v.faces
 		v.table.Faces[i] = gpuShadowFace{Matrix: vp, Params: params}

@@ -18,13 +18,6 @@ type rayVertexDevice interface {
 	CreateRayVertexBuffer(*gfx.BufferDesc) (gfx.BufferID, error)
 }
 
-// Native ray deformation can consume the same GPU joint buffer as raster.
-// A driver can still reject the combined storage/build input at runtime.
-func (r *Renderer) canSampleRayPoses() bool {
-	_, ok := r.dev.(rayVertexDevice)
-	return ok && r.cfg.HardwareRayQueries && !r.rt.native.unavailable && !r.rt.gpu.failed
-}
-
 // Cache the exact controls consumed by pose_compute, never the unused
 // placeholder matrices in the packet. A frozen actor does not depend on
 // elapsed time, even if another track advances the shared clock.
@@ -32,27 +25,48 @@ type rayClipPose struct {
 	clip    *PoseClip
 	track   uint64
 	elapsed uint32
+	inputs  PoseControls
 }
 
 func (a *posePlayback) rayPose(palette uint32) rayClipPose {
-	pose := rayClipPose{clip: a.clip, track: binary.LittleEndian.Uint64(a.controls[16*palette:])}
-	if a.tracks[palette-1].FramesPerTick != 0 && a.clip.frames > 1 {
+	pose := rayClipPose{clip: a.clip, inputs: a.tracks[palette-1].Controls, track: binary.LittleEndian.Uint64(a.controls[16*palette:])}
+	if a.playing && a.tracks[palette-1].FramesPerTick != 0 {
 		pose.elapsed = binary.LittleEndian.Uint32(a.controls[8:])
 	}
 	return pose
 }
 
+// changedPalette reports whether a tracked palette needs a new deformation
+// this frame. Untracked packet palettes must compare their matrices.
+func (a *posePlayback) changedPalette(p *gfx.FramePacket, palette uint32) bool {
+	if a.clip == nil || palette == 0 || uint64(palette) > uint64(len(a.tracks)) || p == nil || uint64(palette) > uint64(len(p.Palettes)) || a.allChanged {
+		return true
+	}
+	if !a.changed {
+		return false
+	}
+	if a.timeChanged && a.playing && a.tracks[palette-1].FramesPerTick != 0 {
+		return true
+	}
+	_, ok := slices.BinarySearch(a.changedInputs, int(palette-1))
+	return ok
+}
+
 type rayPoseInput struct {
+	wind     *rayWind
+	revision uint64
 	playback rayClipPose
 	joints   []mgl32.Mat4
 	active   []byte
 }
 
 func (a rayPoseInput) equal(b rayPoseInput) bool {
-	return a.playback == b.playback && slices.Equal(a.joints, b.joints) && bytes.Equal(a.active, b.active)
+	return (a.wind == b.wind || a.wind != nil && b.wind != nil && *a.wind == *b.wind) && a.revision == b.revision && a.playback == b.playback && slices.Equal(a.joints, b.joints) && bytes.Equal(a.active, b.active)
 }
 
 func (a *rayPoseInput) update(b rayPoseInput) {
+	a.wind = b.wind
+	a.revision = b.revision
 	a.playback = b.playback
 	a.joints = append(a.joints[:0], b.joints...)
 	a.active = append(a.active[:0], b.active...)
@@ -150,7 +164,11 @@ func (d *rayDeformer) indices(r *Renderer, key rayPartKey, part *rtPart) (gfx.Bu
 	if err != nil {
 		return 0, err
 	}
-	if err = r.dev.WriteBuffer(b, 0, uint32Bytes(part.corners)); err != nil {
+	indices := part.corners
+	if part.source != nil {
+		indices = part.source
+	}
+	if err = r.dev.WriteBuffer(b, 0, uint32Bytes(indices)); err != nil {
 		r.Defer(b.Resource())
 		return 0, err
 	}
@@ -176,7 +194,8 @@ func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) (err error) {
 		return err
 	}
 	s.dirty = s.dirty || old != s.blasTris
-	stride := max(16, r.dev.Caps().Limits.MinUniformBufferOffsetAlignment)
+	align := max(16, r.dev.Caps().Limits.MinUniformBufferOffsetAlignment)
+	stride := (gpuRayPoseSize + align - 1) / align * align
 	size := uint64(len(d.tasks)) * stride
 	if size > uint64(len(d.data)) {
 		b, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "rt.deform_params", Size: size, Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemInstance})
@@ -207,6 +226,9 @@ func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) (err error) {
 		if !ok {
 			return gfx.ErrInvalidHandle
 		}
+		if !m.storage {
+			return gfx.ErrUnsupported
+		}
 		corners, err := d.indices(r, rayPartKey{key.mesh, key.part}, task.part)
 		if err != nil {
 			return err
@@ -221,17 +243,25 @@ func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) (err error) {
 		if task.state != 0 {
 			deltas, active = m.morphs.deltas, r.morphs.buf
 		}
+		if (uint64(len(task.part.corners))+63)/64 > uint64(r.limits.MaxComputeWorkgroupsPerDimension) {
+			return gfx.ErrUnsupported
+		}
 		count := uint32(len(task.part.corners))
-		words := count
+		params := gpuRayPose{Params: [4]uint32{task.triOff * 3, count, palette, task.state}}
 		if m.extra {
-			words |= 1 << 31 // the shader's vertex stride
+			params.Params[1] |= 1 << 31 // four extra vertex words before the skin data
 		}
-		for i, v := range [4]uint32{task.triOff * 3, words, palette, task.state} {
-			binary.LittleEndian.PutUint32(d.data[offset+uint64(4*i):], v)
+		if w := task.input.wind; w != nil {
+			params.Model, params.InverseModel = w.model, w.inverse
+			params.Bend = mgl32.Vec4{w.bend.Sway, w.bend.Bend, w.bend.Flutter, 1}
+			params.Wind, params.WindPhase = w.field[0], w.field[1]
+			copy(params.WindPaths[:], w.field[2:6])
+			copy(params.WindFlows[:], w.field[6:])
 		}
+		params.Encode(d.data[offset:])
 		skin := skinBindings{Joints: joints}
 		morph := morphBindings{MorphDeltas: deltas, MorphActive: active}
-		output := rayDeformBindings{Vertices: m.vbuf, Corners: corners, Triangles: s.blasTris, Pose: d.params}
+		output := rayDeformBindings{Vertices: m.vbuf, Corners: corners, Triangles: s.blasTris, Frame: d.params}
 		entries := slices.Concat(skin.entries(), morph.entries(), output.entries())
 		entries[len(entries)-1].Offset = offset
 		group, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "rt.deform", Layout: d.layout, Entries: entries})

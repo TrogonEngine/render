@@ -20,3 +20,7 @@
 @group(1) @binding(11) var<storage, read> gi_probes: array<vec4<f32>>;
 // Local faces address quadrants of the existing depth atlas.
 @group(1) @binding(12) var<uniform> shadow_table: ShadowTable;
+// The area lights' LTC tables (ltc.go): in layer 0 the terms m00, m02, m20
+// and m22 of the inverse transform, in layer 1 the GGX lobe's norm and its
+// Fresnel part, by roughness and the square root of 1 - n.v.
+@group(1) @binding(13) var<storage, read> ltc_table: array<vec4<u32>>;

@@ -20,8 +20,11 @@ rays composite reflected layers front to back, leaving the uncovered fraction
 for environment lighting. A primary ray skips blends to find the surface
 that wrote depth. Each ray processes up to 24 intersections, counting both
 sides of closed meshes. This models opacity without bending secondary rays.
-Shader-specific
-vertex motion such as wind and custom displacements is outside this path.
+Built-in wind uses the raster world-space field after morphs and skinning.
+Each wind-driven placement has its own pose because its location affects
+the displacement. Use `OceanConfig.RayTracing` to include the wave surface.
+For custom motion, use a [deformation stream](deformation-stream.md) to
+share one mesh update across raster, GI and rays.
 
 The portable path applies morphs before skinning and transforms the
 normals on the CPU. It refits the tree from the
@@ -35,8 +38,8 @@ vertex processing.
 Portable traversal remembers the first 1,024 unique pose slots from the
 last successful upload. A slot can reuse its local bounds, packed nodes
 and triangles when its mesh, submesh, palette, morph range, buffer offsets,
-joint matrices and packed morph weights still match. Moving the instance
-in world space only changes the top-level bounds and shader records.
+joint matrices and packed morph weights still match. Moving an instance
+without wind only changes the top-level bounds and shader records.
 Keep packet order stable to maximize reuse. Additional slots still render.
 
 Animated geometry follows the rigid prefix in each buffer. The renderer
@@ -51,16 +54,18 @@ excludes rasterization, GPU execution and display time.
 
 ## Limits and fallback
 
-A frame can contain up to 262,144 animated vertices and 16 MiB of
-animated nodes and triangle data combined. Cached poses still count
-toward these limits. Each complete buffer
-must fit the device's storage limits. If an animated pose exceeds these
-limits or produces non-finite vertices, that frame uses the raster path.
-The renderer logs the first such fallback and retries on the next frame.
-Instances beyond the raster joint palette limit are omitted in both paths.
+The renderer sizes the node and triangle buffers from device storage and
+address limits. It checks new allocations against the configured VRAM
+budget and reported heap headroom. Existing allocations remain usable
+under pressure. When doubling a buffer would consume too much memory, the
+renderer requests only the bytes required by the current scene. CPU
+deformation reuses one temporary vertex array across successive poses.
+Each array must fit the storage limit. Excess workgroup counts select the
+CPU path. Over-budget or non-finite geometry selects rasterization for
+that frame. The renderer logs the first fallback and retries next frame.
+The raster joint limit still applies to both paths.
 
-These limits bound per-frame CPU deformation and upload work. The
-renderer also keeps rest vertices, skin influences, quantized deltas,
+The renderer also keeps rest vertices, skin influences, quantized deltas,
 triangle indices and the original tree for each animated mesh until
 destruction. Set `Config.DisableRayTracing` when the application only needs
 rasterization to avoid building and retaining these structures.
@@ -77,7 +82,7 @@ preset is active, select High. After rendering a settled frame, check
 
 Both paths share shading, primitive order and geometry exclusions. On
 Vulkan a compute pass reads the raster vertex, palette and morph buffers.
-It runs the same morph decoder and skinning functions as rasterization,
+It shares the raster morph decoder, skinning functions and wind field,
 then writes positions and packed normals in the submesh’s triangle order.
 The ray shader and acceleration structure builder use this buffer directly.
 No CPU vertex readback or portable node upload is required. A device
@@ -103,6 +108,12 @@ pass. Temporary buffers and source structures retire at the build fence.
 Disabling tracing or destroying a participating mesh retires the cached
 scene. Changing the list of visible instances can still reuse surviving
 geometry as long as its mesh handles stay alive.
+
+For stable retained scenes, sparse Vulkan updates upload a 64-byte record
+for each changed placement. The GPU copies unchanged runs from the old
+buffer. Refitting a shared BLAS updates every referencing placement because
+the destination has a new address. Dense changes and devices without this
+operation use the full placement array.
 
 Read `r.RayBuildStats()` after rendering. `Built`, `Refit` and `Reused`
 count requested BLAS operations. `SceneReused` also indicates that no

@@ -193,3 +193,105 @@ func BenchmarkSparseTransformExtraction(b *testing.B) {
 		})
 	}
 }
+
+func TestRotatingPacketEdits(t *testing.T) {
+	x := makeDeltaScene(t, 2048)
+	x.step()
+	x.step()
+	x.step()
+	for k := range 20 {
+		e := world.MakeEntity(uint32(7*k+1), 1)
+		x.store.move(e, 0, float32(-1-k))
+		prev, _ := x.packets.Front()
+		before := slices.Clone(prev.Instances)
+		next := x.step()
+		if x.p.CopiedInstances() > 4 || !slices.Equal(prev.Instances[:len(before)], before) || !slices.Equal(next.Instances, x.p.snapshot.packet.Instances) || !slices.Equal(next.Morphs, x.p.snapshot.packet.Morphs) {
+			t.Fatalf("publication %d incomplete or aliased, copied %d", k, x.p.CopiedInstances())
+		}
+	}
+	x.step()
+	x.step()
+	if x.p.CopiedInstances() != 0 {
+		t.Fatal("copied settled records")
+	}
+	x.packets.Back().Instances = make([]gfx.Instance, 0, 8192)
+	if !slices.Equal(x.step().Instances, x.p.snapshot.packet.Instances) || x.p.CopiedInstances() != 4096 {
+		t.Fatal("trusted new buffer")
+	}
+	// Discarded writes can leave the old capacity intact.
+	if x.packets.Extract(core.FrameTime{Frame: 40}) {
+		t.Fatal("idle extraction")
+	}
+	x.packets.Back().Instances = append(x.packets.Back().Instances, gfx.Instance{})
+	x.packets.Publish()
+	if !slices.Equal(x.step().Instances, x.p.snapshot.packet.Instances) {
+		t.Fatal("kept skipped writes")
+	}
+}
+
+func TestRotatingPacketStructuralEdits(t *testing.T) {
+	x := makeDeltaScene(t, 512)
+	cam := gfx.DefaultCamera()
+	x.store.all[1][gfx.CameraComponentID] = &cam
+	check := func(copies int) {
+		t.Helper()
+		p := x.step()
+		f := &x.p.snapshot.packet
+		if !slices.Equal(p.Instances, f.Instances) || !slices.Equal(p.Views, f.Views) || !slices.Equal(p.Morphs, f.Morphs) || x.p.CopiedInstances() != copies {
+			t.Fatalf("stale data or wrong copy count at publication %d, got %d want %d", x.p.publishing, x.p.CopiedInstances(), copies)
+		}
+	}
+	x.step()
+	x.step()
+	check(0)
+	// No usable journal, but only one entity really changed. A full
+	// extraction should still prime the returning packet with these edits.
+	e := world.MakeEntity(1, 1)
+	x.store.pose(e).Position[0] = 10
+	x.store.Touch()
+	check(0)
+	x.store.move(e, 0, 11)
+	check(2)
+	x.store.move(e, 0, 12)
+	check(2)
+	if x.packets.Back().Views[:1][0].View[12] != -11 {
+		t.Fatal("mutated other slot")
+	}
+	// Truncating and re-extending within capacity must not resurrect
+	// the stale tail or overwrite unchanged records.
+	last := x.store.all[len(x.store.all)-1]
+	mesh := last[gfx.MeshInstanceComponentID]
+	delete(last, gfx.MeshInstanceComponentID)
+	x.store.Touch()
+	check(0)
+	check(0)
+	last[gfx.MeshInstanceComponentID] = mesh
+	x.store.Touch()
+	check(0)
+	check(2)
+	check(0)
+}
+
+func TestRotatingPacketPrefix(t *testing.T) {
+	x := makeDeltaScene(t, 512)
+	for k := 0; k < 8; k++ {
+		p, pk, s := x.p, &x.packets, x.store
+		s.move(world.MakeEntity(6, 1), 0, float32(k))
+		if k == 3 {
+			s.Touch()
+		}
+		p.publishing++
+		dst := pk.Back()
+		dst.Instances = append(dst.Instances, gfx.Instance{Mesh: gfx.MeshID(k + 1)})
+		tracker := p.beginTracking(pk, x.renderer)
+		before := p.snapshot.reused
+		p.viewport(nil, x.renderer, s, dst, x.w, s.Changes())
+		p.finishTracking(pk, tracker, 1, before != p.snapshot.reused, false)
+		p.last = lastFrame{w: x.w, epoch: x.w.Epoch(), changes: s.Changes(), viewRect: p.viewRect, play: p.play, alpha: p.alpha}
+		pk.Publish()
+		p.sweep(p.publishing)
+		if k > 0 && (!slices.Equal(x.renderer.edits, []int{0, 13, 14}) || !slices.Equal(dst.Instances[1:], p.snapshot.packet.Instances)) {
+			t.Fatal(k, x.renderer.edits)
+		}
+	}
+}

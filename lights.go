@@ -42,6 +42,49 @@ func effectiveRange(l *gfx.Light) float32 {
 	return float32(math.Sqrt(float64(max(l.Intensity*m, 0) * 100)))
 }
 
+// isArea reports whether a light is a rectangle or a disc.
+func isArea(l *gfx.Light) bool { return l.Type == gfx.LightRect || l.Type == gfx.LightDisc }
+
+// minAreaSide is the smallest side of an area light, in metres: smaller
+// ones shine as that.
+const minAreaSide = 1e-3
+
+// areaFrame returns an area light's front normal and its half sides: the
+// rectangle's right and up axes times half its width and height, or the
+// disc's two axes times its radius.
+func areaFrame(l *gfx.Light) (front, right, up mgl32.Vec3) {
+	front = mgl32.Vec3{0, -1, 0}
+	if l.Direction.Len() > 0 {
+		front = l.Direction.Normalize()
+	}
+	up = l.Up
+	if up.Len() == 0 {
+		up = upFor(front)
+	}
+	up = up.Sub(front.Mul(up.Dot(front)))
+	if up.Len() < 1e-6 {
+		up = upFor(front).Sub(front.Mul(upFor(front).Dot(front)))
+	}
+	up = up.Normalize()
+	right = up.Cross(front)
+	w, h := max(l.Width, minAreaSide)/2, max(l.Height, minAreaSide)/2
+	if l.Type == gfx.LightDisc {
+		h = w
+	}
+	return front, right.Mul(w), up.Mul(h)
+}
+
+// lightReach returns the radius around a light's position that its light
+// reaches: its range, past the edge of an area light.
+func lightReach(l *gfx.Light) float32 {
+	r := effectiveRange(l)
+	if isArea(l) {
+		_, right, up := areaFrame(l)
+		r += right.Add(up).Len()
+	}
+	return r
+}
+
 // selectLights orders the packet's lights for a viewer at eye, the
 // brightest there first, with a bonus for those picked last frame (picked
 // holds the frame each was last picked; frame is now), ties broken by
@@ -273,8 +316,30 @@ func (r *Renderer) fillProbes(p *gfx.FramePacket) {
 	f.Counts[2] = uint32(n)
 }
 
+// encodeLight writes a light as types.wgsl's Light. An area light's type
+// is 2 for a rectangle, 4 for a disc, plus 1 when it is two-sided; its
+// cone holds its right half side and the length of its up one, and its
+// colour the radiance that makes it as bright, straight in front, as a
+// point light of its intensity: pi * intensity / area, in the units where
+// a light's colour is what a white surface facing it reflects. Its shadow
+// slot is its front's, the back's the next (areaFaces).
 func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 	g.PositionRange = l.Position.Vec4(effectiveRange(l))
+	if isArea(l) {
+		front, right, up := areaFrame(l)
+		typ := float32(2)
+		area := 4 * right.Len() * up.Len()
+		if l.Type == gfx.LightDisc {
+			typ, area = 4, math.Pi*right.Len()*right.Len()
+		}
+		if l.TwoSided {
+			typ++
+		}
+		g.DirectionType = front.Vec4(typ)
+		g.ColorShadow = l.Color.Mul(l.Intensity * math.Pi / area).Vec4(slot)
+		g.Cone = right.Vec4(up.Len())
+		return
+	}
 	dir := l.Direction
 	if dir.Len() > 0 {
 		dir = dir.Normalize()
@@ -314,7 +379,7 @@ func spotCone(l *gfx.Light) (inner, outer float32) {
 func perspectiveShadow(l *gfx.Light, dir mgl32.Vec3, fov float32) (vp mgl32.Mat4, a, b, fl float32) {
 	view := mgl32.LookAtV(l.Position, l.Position.Add(dir), upFor(dir))
 	fl = float32(1 / math.Tan(float64(fov)/2))
-	n, fa := float32(spotNear), max(effectiveRange(l), spotNear*2)
+	n, fa := float32(spotNear), max(lightReach(l), spotNear*2)
 	a, b = n/(fa-n), n*fa/(fa-n)
 	proj := mgl32.Mat4{
 		fl, 0, 0, 0,
@@ -327,10 +392,37 @@ func perspectiveShadow(l *gfx.Light, dir mgl32.Vec3, fov float32) (vp mgl32.Mat4
 
 // slotsOf returns how many shadow slots a light's shadows take.
 func slotsOf(l *gfx.Light) int {
-	if l.Type == gfx.LightSpot {
+	switch {
+	case l.Type == gfx.LightSpot:
 		return 1
+	case isArea(l):
+		return areaFaces(l)
 	}
 	return 6
+}
+
+// areaShadowFOV is the field of view of an area light's shadow, around its
+// front (and its back, two-sided): a Lambertian emitter sends 93% of its
+// light within 75 degrees of its normal. Past it, its light is unshadowed.
+const areaShadowFOV = 150 * math.Pi / 180
+
+// areaFaces returns how many shadow faces an area light takes: its front,
+// and its back when it is two-sided.
+func areaFaces(l *gfx.Light) int {
+	if l.TwoSided {
+		return 2
+	}
+	return 1
+}
+
+// areaRadius returns the radius of the disc as large as an area light: how
+// far its shadows soften (pbr.wgsl's slot_shadow), like a light's Radius.
+func areaRadius(l *gfx.Light) float32 {
+	_, right, up := areaFrame(l)
+	if l.Type == gfx.LightDisc {
+		return right.Len()
+	}
+	return 2 * float32(math.Sqrt(float64(right.Len()*up.Len())/math.Pi))
 }
 
 // cubeDirs returns the faces of a point light's shadow, in the order the
@@ -340,11 +432,12 @@ func cubeDirs() [6]mgl32.Vec3 {
 }
 
 // lightSlots fills the next shadow slots of the view with a light's
-// shadow projections: one for a spot, six cube faces for a point light.
+// shadow projections: one for a spot, six cube faces for a point light,
+// one or two for an area light (areaFaces).
 func (r *Renderer) lightSlots(l *gfx.Light, t *viewTargets) {
 	eachLightFace(l, func(vp mgl32.Mat4, params mgl32.Vec4) {
 		t.shadowVP[r.cascades()+t.slots] = vp
-		t.shadowReach[r.cascades()+t.slots] = l.Position.Vec4(effectiveRange(l))
+		t.shadowReach[r.cascades()+t.slots] = l.Position.Vec4(lightReach(l))
 		r.frame.Slots[t.slots] = vp
 		r.frame.SlotParams[t.slots] = params
 		t.slots++
@@ -359,6 +452,16 @@ func eachLightFace(l *gfx.Light, emit func(mgl32.Mat4, mgl32.Vec4)) {
 	add := func(dir mgl32.Vec3, fov float32) {
 		vp, a, b, fl := perspectiveShadow(l, dir, fov)
 		emit(vp, mgl32.Vec4{a, b, fl / 2, max(radius, 0)})
+	}
+	if isArea(l) {
+		// A perspective from the centre, softened by the light's size.
+		front, _, _ := areaFrame(l)
+		radius = areaRadius(l)
+		add(front, areaShadowFOV)
+		if l.TwoSided {
+			add(front.Mul(-1), areaShadowFOV)
+		}
+		return
 	}
 	if l.Type == gfx.LightSpot {
 		_, outer := spotCone(l)

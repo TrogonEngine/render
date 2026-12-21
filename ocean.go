@@ -13,6 +13,7 @@ import (
 // of intervals along each axis, rounded up to even. Defaults are 128
 // intervals, a 2500 metre radius and wave amplitude 1.
 type OceanConfig struct {
+	RayTracing                   bool // include the moving wave surface in ray queries
 	Grid                         int
 	Radius, Amplitude, WindAngle float32 // wind angle in radians in XZ
 }
@@ -33,18 +34,19 @@ type wavePhase struct{ sin, cos float64 }
 type swell struct{ x, z, k, speed, height, phase, lagSin, lagCos float64 }
 
 // Ocean owns a reusable raster mesh and material. Update it once per frame
-// on the render thread, before Render. It does not contribute to ray BVHs.
+// on the render thread, before Render. RayTracing opts into refitting the wave mesh.
 type Ocean struct {
-	r       *Renderer
-	mesh    gfx.MeshID
-	mat     gfx.MaterialID
-	detail  gfx.TextureID
-	wind    [2]float64
-	chop    float64
-	axis    []float32
-	data    []byte
-	waves   [waveCount]swell
-	columns [][waveCount]wavePhase
+	r             *Renderer
+	mesh          gfx.MeshID
+	mat           gfx.MaterialID
+	detail        gfx.TextureID
+	wind          [2]float64
+	chop          float64
+	axis          []float32
+	data, scratch []byte
+	live          liveGeometry
+	waves         [waveCount]swell
+	columns       [][waveCount]wavePhase
 }
 
 const oceanShader = "trogon.ocean"
@@ -118,6 +120,9 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.RayTracing && r.builtins && !r.cfg.DisableRayTracing {
+		r.rt.registerStream(o.mesh, &m, &o.live, r)
+	}
 	o.detail, err = r.UploadTexture(oceanDetail())
 	if err != nil {
 		return nil, errors.Join(err, r.DestroyMesh(o.mesh))
@@ -149,6 +154,14 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 		for col, x := range o.axis {
 			a := &o.columns[col][i]
 			a.sin, a.cos = math.Sincos(float64(x)*w.x*w.k + phase)
+		}
+	}
+	// Preserve the last successful upload for readers if the next write
+	// fails. A raster-only surface needs no separate published copy.
+	if o.scratch == nil {
+		o.scratch = o.data
+		if o.r.autoGI.src.Meshes != nil || o.r.rt.streams[o.mesh] != nil {
+			o.scratch = make([]byte, len(o.data))
 		}
 	}
 	k := 0
@@ -198,13 +211,16 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 			det := (1-xx)*(1-zz) - xz*xz
 			nx, nz := -(1-zz)*sx-xz*sz, -(1-xx)*sz-xz*sx
 			v := [12]float32{x + float32(dx), float32(y), z + float32(dz), float32(nx), float32(det), float32(nz), depth, float32(1 - det), float32(trail), x, z, 1}
-			putFloats(o.data[k:], v[:])
+			putFloats(o.scratch[k:], v[:])
 			k += meshVertexStride
 		}
 	}
-	if err := o.r.dev.WriteBuffer(m.vbuf, 0, o.data); err != nil {
+	if err := o.r.dev.WriteBuffer(m.vbuf, 0, o.scratch); err != nil {
 		return err
 	}
+	o.data, o.scratch = o.scratch, o.data
+	o.live.data = o.data
+	o.live.publish(o.r, o.mesh, m.vbuf, true)
 	// Project the absolute centre in double precision. The detail layers
 	// repeat every 256 metres and seconds, keeping fragment UVs small.
 	cx, cz := float64(c[0])+f.Origin[0], float64(c[2])+f.Origin[1]

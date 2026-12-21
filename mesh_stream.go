@@ -29,7 +29,7 @@ func (r *Renderer) BeginMeshUpload(m *gfx.MeshData) (*MeshUpload, error) {
 		return nil, fmt.Errorf("render: staged uploads require a mesh without morph targets")
 	}
 	u := new(MeshUpload)
-	if err := r.prepareMesh(m, u); err != nil {
+	if err := r.prepareMesh(m, u, false); err != nil {
 		return nil, err
 	}
 	if r.pendingMeshes == nil {

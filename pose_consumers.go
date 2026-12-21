@@ -114,7 +114,7 @@ func (a *posePlayback) giSkin(r *Renderer, p *gfx.FramePacket, g *automaticGI) (
 		cmd.BeginCompute()
 		cmd.SetPipeline(a.pipe)
 		cmd.SetBindGroup(0, a.giGroup)
-		cmd.Dispatch((a.stats.Joints+63)/64, 1, 1)
+		cmd.Dispatch(a.poseGroups(), 1, 1)
 		cmd.EndPass()
 	}
 	return skin, nil

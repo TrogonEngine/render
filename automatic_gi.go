@@ -45,12 +45,14 @@ func (c GIConfig) normalized() (GIConfig, error) {
 }
 
 type automaticGI struct {
-	src            dynamicgi.Sources
-	scene          *dynamicgi.Scene
-	remaining      int
-	warned, active bool
-	seed           *gfx.IrradianceVolume
-	poseRevision   uint64
+	src             dynamicgi.Sources
+	scene           *dynamicgi.Scene
+	remaining       int
+	warned, active  bool
+	seed            *gfx.IrradianceVolume
+	poseRevision    uint64
+	hostDeformation bool
+	live            map[gfx.MeshID]*liveGeometry
 }
 
 func (g *automaticGI) init() {
@@ -58,6 +60,7 @@ func (g *automaticGI) init() {
 		return
 	}
 	g.src.SkipStale = true
+	g.src.Deform = true
 	g.src.Meshes = make(map[gfx.MeshID]*gfx.MeshData)
 	g.src.Materials = make(map[gfx.MaterialID]*gfx.MaterialDesc)
 	g.src.Textures = make(map[gfx.TextureID]*gfx.TextureData)
@@ -136,7 +139,12 @@ func (g *automaticGI) material(id gfx.MaterialID, d *gfx.MaterialDesc) {
 	if g.src.Materials == nil {
 		return
 	}
-	m := &gfx.MaterialDesc{Alpha: d.Alpha, Params: d.Params, Textures: d.Textures, NoCastShadows: d.NoCastShadows}
+	m := &gfx.MaterialDesc{Alpha: d.Alpha, Params: d.Params, Textures: d.Textures, NoCastShadows: d.NoCastShadows, Wind: d.Wind}
+	if d.Shader == oceanShader {
+		// The ocean shader stores wind parameters in BaseColor. Use its
+		// deep-water body color when tracing indirect light.
+		m.Params.BaseColor = mgl32.Vec4{.0015, .023, .062, 1}
+	}
 	// Custom formats may have no CPU sampler. Use the material factors.
 	for _, tex := range []*gfx.TextureID{&m.Textures.BaseColor, &m.Textures.Emissive, &m.Textures.MetallicRoughness} {
 		if g.src.Textures[*tex] == nil {
@@ -225,7 +233,7 @@ func (r *Renderer) updateAutomaticGI(p *gfx.FramePacket) error {
 	g.seed = p.Environment.Irradiance
 	defer func() { g.seed = nil }()
 	a, src := &r.animation, g.src
-	if a.gpu && !a.giFailed {
+	if a.gpu && !a.giFailed && !g.hostDeformation {
 		skin, err := a.giSkin(r, p, g)
 		if err != nil {
 			if errors.Is(err, gfx.ErrDeviceLost) {
@@ -238,19 +246,27 @@ func (r *Renderer) updateAutomaticGI(p *gfx.FramePacket) error {
 	}
 	original := p.Joints
 	update := func() (int, error) {
-		if a.gpu && a.giFailed {
+		if a.gpu && (a.giFailed || g.hostDeformation) {
 			p.Joints = a.giJoints(p, g)
 		}
+		instances := p.Instances
+		if g.hostDeformation {
+			src.Deform = false
+			src.Positions = nil
+			src.Skin = nil
+			g.hostPositions(p)
+		}
 		left, err := r.UpdateSceneGI(p, g.scene, src, c.ProbeBudget)
+		p.Instances = instances
 		p.Joints = original
 		return left, err
 	}
 	before := a.before
 	left, err := update()
-	if src.Skin != nil && errors.Is(err, gfx.ErrUnsupported) {
+	if !g.hostDeformation && errors.Is(err, gfx.ErrUnsupported) {
 		// The builder or descriptor buffer exceeded this device's limits.
 		// A discarded GI command list cannot provide the raster palette.
-		a.giFailed, a.before = true, before
+		g.hostDeformation, a.before = true, before
 		a.stats.Dispatches, a.stats.GITriangles, a.stats.GIPoseDispatches = 0, 0, 0
 		src.Skin = nil
 		left, err = update()
@@ -320,4 +336,51 @@ func (r *Renderer) SetGIAbsorption(id gfx.MaterialID, coefficient mgl32.Vec3) er
 	}
 	src.Absorption[id] = coefficient
 	return nil
+}
+
+// positions binds the same storage that raster and native ray jobs consume.
+func (g *automaticGI) positions(id gfx.MeshID, buffer gfx.BufferID, live *liveGeometry, ignoreTint bool) {
+	if g.src.Meshes == nil {
+		return
+	}
+	if g.src.Positions == nil {
+		g.src.Positions = make(map[gfx.MeshID]dynamicgi.PositionStream)
+		g.live = make(map[gfx.MeshID]*liveGeometry)
+	}
+	g.src.Positions[id] = dynamicgi.PositionStream{Buffer: buffer, Stride: meshVertexStride, Revision: live.revision, IgnoreTint: ignoreTint}
+	g.live[id] = live
+}
+
+// A host tree needs a new mesh identity only for a referenced stream whose
+// geometry changed. The original packet is restored before rasterization.
+func (g *automaticGI) hostPositions(p *gfx.FramePacket) {
+	if len(g.live) == 0 {
+		return
+	}
+	copied := false
+	for i, in := range p.Instances {
+		id := in.Mesh
+		live := g.live[id]
+		if live == nil {
+			continue
+		}
+		if g.src.Positions[id].IgnoreTint {
+			if !copied {
+				p.Instances = slices.Clone(p.Instances)
+				copied = true
+			}
+			p.Instances[i].Color = mgl32.Vec4{1, 1, 1, 1}
+		}
+		if live.giRevision == live.revision {
+			continue
+		}
+		data := live.host()
+		m := *g.src.Meshes[id]
+		m.Vertices = make([]float32, len(data)/4)
+		for j := range m.Vertices {
+			m.Vertices[j] = readStreamFloat(data[j*4:])
+		}
+		g.src.Meshes[id] = &m
+		live.giRevision = live.revision
+	}
 }

@@ -270,7 +270,7 @@ func (c *compute) upload(s *Scene, budget int) error {
 		c.row(l.Position, math.Float32bits(l.range2))
 		c.row(l.Color, math.Float32bits(l.Intensity))
 		c.row(l.dir, math.Float32bits(l.outerCos))
-		c.row(mgl32.Vec3{l.invSpan}, 0)
+		c.row(mgl32.Vec3{l.invSpan, l.spread, l.sides}, 0)
 	}
 	if len(w.lamps) == 0 {
 		c.scratch = append(c.scratch, make([]byte, 64)...)
@@ -375,6 +375,9 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 	if err := s.prepare(p, src, budget); err != nil {
 		return g.pending, 0, err
 	}
+	if s.packetPose {
+		src.Skin = &Skinning{}
+	}
 	if len(s.skinRecords) > 0 && c.skin.changed(src.Skin) {
 		s.restartProbes()
 	}
@@ -414,6 +417,8 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 		c.builder.submitted(sorted)
 		if c.skin.moved {
 			c.skin.revision, c.skin.palette, c.skin.size = src.Skin.Revision, src.Skin.Joints, uint64(len(s.skinRecords))
+			c.skin.windDirty = false
+			c.skin.jointsDirty, c.skin.streamDirty, c.skin.weightsDirty = false, false, false
 			c.skin.modelCount, c.skin.modelsDirty, c.skin.moved = s.skinModels, false, false
 		}
 	}

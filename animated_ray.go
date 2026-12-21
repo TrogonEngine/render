@@ -15,6 +15,8 @@ import (
 // rtDeform is immutable after the builder publishes it. All parts of
 // the same mesh share the rest vertices, skin and packed deltas.
 type rtDeform struct {
+	rest, uv []byte
+	tips     []float32
 	vertices []rtVertex
 	skin     []gfx.Influence
 	deltas   []uint32
@@ -28,11 +30,17 @@ func newRTDeform(m *gfx.MeshData, deltas []uint32, stop *atomic.Bool) *rtDeform 
 		vertices: make([]rtVertex, len(m.Vertices)/stride),
 		skin:     m.Skin, deltas: deltas,
 	}
+	if stride >= 8 {
+		d.tips = make([]float32, len(d.vertices))
+	}
 	for i := range d.vertices {
 		if stopped(stop, i) {
 			return nil
 		}
 		v := m.Vertices[i*stride:]
+		if stride >= 8 {
+			d.tips[i] = v[7]
+		}
 		d.vertices[i] = rtVertex{mgl32.Vec3(v[:3]), mgl32.Vec3(v[3:6])}
 		if len(d.skin) > 0 {
 			// The worker owns this copy. Normalize exactly as skinVertices.
@@ -105,18 +113,13 @@ func (v rtVertex) skin(inf gfx.Influence, joints []mgl32.Mat4) rtVertex {
 	return v
 }
 
-// Limit both CPU deformation work (even with unused vertices) and the
-// per-frame upload. The renderer falls back to rasterization on overflow.
-const (
-	maxRayPoseVertices = 256 << 10
-	maxRayPoseBytes    = 16 << 20
-	rayTriangleSize    = 3 * 16
-)
+const rayTriangleSize = 3 * 16
 
 type rtPoseKey struct {
 	mesh    gfx.MeshID
 	part    uint32
 	palette uint32
+	wind    uint32
 	morphs  gfx.MorphRange
 }
 
@@ -132,6 +135,7 @@ type portablePose struct {
 }
 
 type rtPoses struct {
+	budget      rayPoseBudget
 	cache       map[rtPoseKey]rtGeometry
 	last        rtPoseKey // last deformed vertices, reusable across submeshes
 	count       int
@@ -155,13 +159,17 @@ func (a *rtPoses) reset(portable bool) {
 	a.uploads = [2]instanceUploads{}
 	clear(a.cache)
 	a.count = 0
+	a.budget = rayPoseBudget{}
 	a.last = rtPoseKey{}
 	a.nodes, a.tris = a.nodes[:0], a.tris[:0]
 }
 
-func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPoseInput, state uint32, data []byte, limit uint64, native bool) (rtGeometry, bool) {
+func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPoseInput, state uint32, data []byte, r *Renderer, native bool) (rtGeometry, bool) {
 	a := &s.poses
 	key := rtPoseKey{mesh: in.Mesh, part: in.Submesh}
+	if input.wind != nil {
+		key.wind = input.wind.id
+	}
 	joints := input.joints
 	if len(joints) > 0 || input.playback.clip != nil {
 		key.palette = in.Palette
@@ -178,8 +186,14 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPos
 		nextNodes = 0 // the hardware builder consumes triangles directly
 	}
 	nextTris := tris + uint64(len(part.corners))*16
-	if nextNodes+nextTris > maxRayPoseBytes ||
-		(!native && s.staticNodes+nextNodes > limit) || s.staticTris+nextTris > limit {
+	if a.budget.limit == 0 {
+		a.budget = r.poseBudget(native)
+	}
+	boundNodes := s.staticNodes + nextNodes
+	if native {
+		boundNodes = 0
+	}
+	if !a.budget.plan(boundNodes, s.staticTris+nextTris, d.count(), s.gpu.enabled) {
 		return rtGeometry{}, false
 	}
 
@@ -188,12 +202,12 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPos
 	vertexKey := key
 	vertexKey.part = 0
 	if a.count == 0 || vertexKey != a.last {
-		if len(d.vertices) > maxRayPoseVertices-a.count {
+		if d.count() > math.MaxInt-a.count {
 			return rtGeometry{}, false
 		}
 		a.last = vertexKey
 		a.verticesReady = false
-		a.count += len(d.vertices)
+		a.count += d.count()
 	}
 
 	g := rtGeometry{triOff: uint32((s.staticTris + tris) / rayTriangleSize)}
@@ -220,18 +234,8 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPos
 	// A cached first part may be followed by a newly visible part of
 	// the same mesh. Its vertices must still be deformed on demand.
 	if !s.gpu.enabled && !a.verticesReady {
-		a.vertices = slices.Grow(a.vertices[:0], len(d.vertices))[:len(d.vertices)]
-		for i, v := range d.vertices {
-			if state != 0 {
-				v = v.morph(uint32(i), d.deltas, active)
-			}
-			if len(joints) > 0 {
-				v = v.skin(d.skin[i], joints)
-			}
-			if !finite(v.pos[:]...) || !finite(v.normal[:]...) {
-				return rtGeometry{}, false
-			}
-			a.vertices[i] = v.pos.Vec4(math.Float32frombits(octNormal(v.normal)))
+		if !a.deformVertices(d, input) {
+			return rtGeometry{}, false
 		}
 		a.verticesReady = true
 	}
@@ -264,6 +268,35 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPos
 	}
 	a.cache[key] = g
 	return g, true
+}
+
+func (a *rtPoses) deformVertices(d *rtDeform, input rayPoseInput) bool {
+	joints, active := input.joints, input.active
+	a.vertices = slices.Grow(a.vertices[:0], d.count())[:d.count()]
+	if d.rest != nil {
+		return a.bendRigid(d, input.wind)
+	}
+	for i, v := range d.vertices {
+		if len(active) != 0 {
+			v = v.morph(uint32(i), d.deltas, active)
+		}
+		height := v.pos[1]
+		if len(joints) > 0 {
+			v = v.skin(d.skin[i], joints)
+		}
+		if input.wind != nil {
+			var tip float32
+			if i < len(d.tips) {
+				tip = d.tips[i]
+			}
+			v.pos = input.wind.apply(v.pos, height, tip)
+		}
+		if !finite(v.pos[:]...) || !finite(v.normal[:]...) {
+			return false
+		}
+		a.vertices[i] = v.pos.Vec4(math.Float32frombits(octNormal(v.normal)))
+	}
+	return true
 }
 
 func (a *rtPoses) reserveTriangles(corners int) []byte {

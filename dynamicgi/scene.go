@@ -8,13 +8,20 @@ import (
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/windfield"
 )
 
 // Sources retains the same immutable CPU assets passed to CreateMesh and
 // CreateMaterial. An instance with material zero uses the white default.
 // Supply all visible handles, including off-camera shadow casters.
 type Sources struct {
-	// Skin supplies GPU palettes when using the GPU tree builder.
+	// Deform enables GPU morphing and skinning from packet weights and
+	// palettes on GPU tree builders. Other builders use host deformation.
+	Deform bool
+	// Positions supplies live GPU mesh positions before morphing and skinning.
+	// Like Skin, it requires GPU tree construction.
+	Positions map[gfx.MeshID]PositionStream
+	// Skin supplies GPU palettes instead of packet joints and enables Deform.
 	Skin *Skinning
 	// SkipStale discards instances whose mesh or material has already
 	// been destroyed after packet extraction, matching raster submission.
@@ -58,8 +65,10 @@ type world struct {
 // A changed light only needs a new settings buffer. Compare mesh identities,
 // instance parameters and animation data before touching vertex buffers.
 type part struct {
+	bend gfx.WindBend
 	gfx.Instance
 	mesh         *gfx.MeshData
+	stream       PositionStream
 	alpha        gfx.AlphaMode
 	params       gfx.MaterialParams
 	maps         textureSet
@@ -70,6 +79,7 @@ type part struct {
 // Scene owns a mesh-based probe grid. Use it on the render thread and
 // Close it before releasing its device.
 type Scene struct {
+	wind           gfx.Wind
 	grid           *Grid
 	bounces        int
 	world          world
@@ -179,10 +189,16 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	if budget < 1 || p == nil {
 		return fmt.Errorf("dynamicgi: expected a packet and a positive probe budget")
 	}
-	skin := src.Skin != nil
-	if skin && (s.gpu == nil || s.gpu.builder == nil || src.Skin.Joints == 0) {
+	builder := s.gpu != nil && s.gpu.builder != nil
+	external := src.Skin != nil
+	if external && (!builder || src.Skin.Joints == 0) {
 		return fmt.Errorf("%w: dynamicgi GPU skinning requires GPU tree construction and a palette", gfx.ErrUnsupported)
 	}
+	if len(src.Positions) > 0 && !builder {
+		return fmt.Errorf("%w: dynamicgi position streams require a GPU tree", gfx.ErrUnsupported)
+	}
+	skin := builder && (src.Deform || external || len(src.Positions) > 0)
+	packetPose := skin && !external
 	sun := p.Sun
 	if !nonnegative(sun.Color) || !finite(sun.Direction.Len()) {
 		return fmt.Errorf("dynamicgi: invalid sun")
@@ -194,6 +210,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	}
 	s.staging = s.staging[:0]
 	repack := false
+	var wind gfx.Wind
 	for i, in := range p.Instances {
 		m := src.Meshes[in.Mesh]
 		if m == nil {
@@ -203,6 +220,15 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 			return fmt.Errorf("dynamicgi: instance %d: missing mesh %d", i, in.Mesh)
 		}
 		item := part{Instance: in, mesh: m, params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}}}
+		if stream, ok := src.Positions[in.Mesh]; ok {
+			if stream.Buffer == 0 || stream.Stride < 12 || stream.Stride%4 != 0 || uint64(stream.Stride/4)*uint64(len(m.Vertices)/m.Format.Floats()) > math.MaxUint32 {
+				return fmt.Errorf("dynamicgi: instance %d: invalid vertex stream", i)
+			}
+			item.stream = stream
+			if stream.IgnoreTint {
+				item.Color = mgl32.Vec4{1, 1, 1, 1}
+			}
+		}
 		if in.Material != 0 {
 			d := src.Materials[in.Material]
 			if d == nil {
@@ -212,6 +238,10 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 				return fmt.Errorf("dynamicgi: instance %d: missing material %d", i, in.Material)
 			}
 			item.alpha, item.params, item.noShadow = d.Alpha, d.Params, d.NoCastShadows
+			item.bend = d.Wind
+			if item.bend != (gfx.WindBend{}) && windfield.Active(p.Environment.Wind) {
+				wind = p.Environment.Wind
+			}
 			var err error
 			item.maps, err = resolveTextures(src, in.Material, d)
 			if err != nil {
@@ -234,7 +264,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	if len(s.parts) != len(s.staging) && len(w.textures) > 0 {
 		repack = true
 	}
-	geometryChanged := !slices.Equal(s.parts, s.staging) || !slices.Equal(s.morphs, p.Morphs) || !slices.Equal(s.palettes, p.Palettes) || skin != s.skinned || !skin && !slices.Equal(s.joints, p.Joints)
+	geometryChanged := wind != s.wind || !slices.Equal(s.parts, s.staging) || !slices.Equal(s.morphs, p.Morphs) || !slices.Equal(s.palettes, p.Palettes) || skin != s.skinned || packetPose != s.packetPose || !external && !slices.Equal(s.joints, p.Joints)
 	lightsChanged := sun != w.sun || len(p.Lights) != len(w.lamps)
 	if !lightsChanged {
 		for j, l := range p.Lights {
@@ -264,7 +294,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 				return fmt.Errorf("dynamicgi: %w", err)
 			}
 		}
-		changed, err := s.updateGeometry(p, skin)
+		changed, err := s.updateGeometry(p, skin, wind != s.wind)
 		if err != nil {
 			return err
 		}
@@ -279,7 +309,9 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		clear(s.staging)
 		s.morphs = append(s.morphs[:0], p.Morphs...)
 		s.palettes = append(s.palettes[:0], p.Palettes...)
-		if skin {
+		s.packetPose = packetPose
+		s.wind = wind
+		if external {
 			s.joints = s.joints[:0]
 		} else {
 			s.joints = append(s.joints[:0], p.Joints...)
@@ -370,17 +402,16 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part, model int) error {
 			return err
 		}
 	}
-	if err := deform(p, in, m, pos, joints, skin); err != nil {
-		return err
+	if skin {
+		if err := checkMorphRange(p, item); err != nil {
+			return err
+		}
+		if err := s.planStream(item, len(indices)/3); err != nil {
+			return err
+		}
 	}
-	for j, v := range pos {
-		world := in.Transform.Mul4x1(v.Vec4(1)).Vec3()
-		if !skin {
-			pos[j] = world
-		}
-		if !valid(world) {
-			return fmt.Errorf("invalid world vertex")
-		}
+	if err := deform(p, item, pos, joints, skin); err != nil {
+		return err
 	}
 	for j := 0; j < len(indices); j += 3 {
 		i0, i1, i2 := indices[j], indices[j+1], indices[j+2]
@@ -395,7 +426,11 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part, model int) error {
 		}
 		if skin {
 			// A degenerate bind triangle can unfold under animation.
-			s.appendSkin(item, p.Palettes[in.Palette-1].First, uint32(model), pos, indices[j:j+3])
+			var first uint32
+			if len(m.Skin) > 0 {
+				first = p.Palettes[in.Palette-1].First
+			}
+			s.appendSkin(item, first, uint32(model), pos, indices[j:j+3])
 		} else if area == 0 {
 			continue
 		}
@@ -446,8 +481,9 @@ func hasDeltas(target *gfx.MorphTarget) bool {
 	return false
 }
 
-func deform(p *gfx.FramePacket, in *gfx.Instance, m *gfx.MeshData, pos []mgl32.Vec3, joints []mgl32.Mat4, gpu bool) error {
-	if r := in.Morphs; r.Count > 0 {
+func deform(p *gfx.FramePacket, item *part, pos []mgl32.Vec3, joints []mgl32.Mat4, gpu bool) error {
+	m, in := item.mesh, &item.Instance
+	if r := in.Morphs; !gpu && r.Count > 0 {
 		if uint64(r.First)+uint64(r.Count) > uint64(len(p.Morphs)) {
 			return fmt.Errorf("invalid morph weights")
 		}
@@ -479,26 +515,46 @@ func deform(p *gfx.FramePacket, in *gfx.Instance, m *gfx.MeshData, pos []mgl32.V
 			}
 		}
 	}
-	for i, inf := range m.Skin {
-		var total float32
-		var v mgl32.Vec3
-		for k, w := range inf.Weights {
-			if w == 0 {
-				continue
+	var wind [10]mgl32.Vec4
+	if !gpu && item.bend != (gfx.WindBend{}) {
+		wind = windfield.Pack(p.Environment.Wind)
+	}
+	for i, point := range pos {
+		// Model and joint motion affect world position. Bend uses local
+		// height after morphing, before the joint matrix in model_of.
+		height := point[1]
+		if len(m.Skin) != 0 {
+			inf := m.Skin[i]
+			var total float32
+			var v mgl32.Vec3
+			for k, w := range inf.Weights {
+				if w == 0 {
+					continue
+				}
+				if w < 0 || !finite(w) || int(inf.Joints[k]) >= len(joints) {
+					return fmt.Errorf("invalid influence")
+				}
+				if !gpu {
+					v = v.Add(joints[inf.Joints[k]].Mul4x1(pos[i].Vec4(1)).Vec3().Mul(w))
+				}
+				total += w
 			}
-			if w < 0 || !finite(w) || int(inf.Joints[k]) >= len(joints) {
-				return fmt.Errorf("invalid influence")
+			if total == 0 || !finite(total) {
+				return fmt.Errorf("empty influence")
 			}
 			if !gpu {
-				v = v.Add(joints[inf.Joints[k]].Mul4x1(pos[i].Vec4(1)).Vec3().Mul(w))
+				point = v.Mul(1 / total)
 			}
-			total += w
 		}
-		if total == 0 || !finite(total) {
-			return fmt.Errorf("empty influence")
-		}
+		world := in.Transform.Mul4x1(point.Vec4(1)).Vec3()
 		if !gpu {
-			pos[i] = v.Mul(1 / total)
+			if item.bend != (gfx.WindBend{}) {
+				world = windfield.Offset(&wind, item.bend, world, height, windTip(m, i))
+			}
+			pos[i] = world
+		}
+		if !valid(world) {
+			return fmt.Errorf("invalid world vertex")
 		}
 	}
 	return nil

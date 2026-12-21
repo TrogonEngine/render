@@ -13,11 +13,32 @@ type face struct {
 	n, u, v mgl32.Vec3
 }
 
+// emitter is a light as the probes see it. An area light is a point at
+// its centre whose light leaves by the cosine of its front (dir), on both
+// sides when sides is 2, and whose falloff starts at its own size:
+// spread is its area over pi, added to the squared distance, which makes
+// a disc exact straight in front of it.
 type emitter struct {
 	gfx.Light
 	range2, outerCos, invSpan float32
+	spread, sides             float32
 	dir                       mgl32.Vec3
 }
+
+// lobe is how much of an emitter's light leaves towards -toLight.
+func (l *emitter) lobe(toLight mgl32.Vec3) float32 {
+	switch l.sides {
+	case 1:
+		return max(0, -toLight.Dot(l.dir))
+	case 2:
+		return abs(toLight.Dot(l.dir))
+	}
+	return 1
+}
+
+func abs(v float32) float32 { return max(v, -v) }
+
+func isArea(t gfx.LightType) bool { return t == gfx.LightRect || t == gfx.LightDisc }
 
 func nonnegative(v mgl32.Vec3) bool {
 	return valid(v) && min(v[0], v[1], v[2]) >= 0
@@ -49,12 +70,35 @@ func prepare(surfaces []Surface, lights []gfx.Light) ([]face, []emitter, error) 
 	lamps := make([]emitter, len(lights))
 	for i, l := range lights {
 		if !valid(l.Position) || !nonnegative(l.Color) || !finite(l.Intensity) || l.Intensity < 0 || !finite(l.Range) || l.Range < 0 ||
-			(l.Type != gfx.LightPoint && l.Type != gfx.LightSpot) {
+			(l.Type != gfx.LightPoint && l.Type != gfx.LightSpot && !isArea(l.Type)) {
 			return nil, nil, fmt.Errorf("dynamicgi: invalid light %d", i)
 		}
 		m := emitter{Light: l, range2: l.Range * l.Range}
 		if l.Range == 0 {
 			m.range2 = max(l.Color[0], l.Color[1], l.Color[2]) * l.Intensity * 100
+		}
+		if isArea(l.Type) {
+			if !finite(l.Direction.Len()) || !finite(l.Width) || !finite(l.Height) || l.Width < 0 || l.Height < 0 {
+				return nil, nil, fmt.Errorf("dynamicgi: invalid area light %d", i)
+			}
+			m.dir = mgl32.Vec3{0, -1, 0}
+			if l.Direction.Len() > 0 {
+				m.dir = l.Direction.Normalize()
+			}
+			// The renderer's sizes (render's areaFrame): half sides of at
+			// least half a millimetre, a disc's both its radius.
+			w, h := max(l.Width, 1e-3)/2, max(l.Height, 1e-3)/2
+			m.spread = 4 * w * h / math.Pi
+			if l.Type == gfx.LightDisc {
+				h, m.spread = w, w*w
+			}
+			// The range is measured from the light's edge.
+			reach := float32(math.Sqrt(float64(m.range2))) + float32(math.Hypot(float64(w), float64(h)))
+			m.range2 = reach * reach
+			m.sides = 1
+			if l.TwoSided {
+				m.sides = 2
+			}
 		}
 		if l.Type == gfx.LightSpot {
 			if !finite(l.Direction.Len()) || !finite(l.Inner) || !finite(l.Outer) {
@@ -159,13 +203,14 @@ func radiance(at, dir mgl32.Vec3, faces []face, lamps []emitter) mgl32.Vec3 {
 		if l.Type == gfx.LightSpot {
 			window *= max(0, min(1, (-toLight.Dot(l.dir)-l.outerCos)*l.invSpan))
 		}
-		if window <= 0 {
+		lobe := l.lobe(toLight)
+		if window <= 0 || lobe <= 0 {
 			continue
 		}
 		if blocker, _ := intersect(position, toLight, length, faces, i); blocker >= 0 {
 			continue
 		}
-		gain := n.Dot(toLight) * l.Intensity * window * window / (math.Pi * max(1e-4, d2))
+		gain := n.Dot(toLight) * l.Intensity * window * window * lobe / (math.Pi * max(1e-4, d2+l.spread))
 		for k := range 3 {
 			out[k] += gain * l.Color[k] * s.Albedo[k]
 		}
