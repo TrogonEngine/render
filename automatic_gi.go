@@ -1,7 +1,6 @@
 package render
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -53,7 +52,7 @@ type automaticGI struct {
 	seed            *gfx.IrradianceVolume
 	poseRevision    uint64
 	hostDeformation bool
-	live            map[gfx.MeshID][]byte
+	live            map[gfx.MeshID]*liveGeometry
 }
 
 func (g *automaticGI) init() {
@@ -339,42 +338,49 @@ func (r *Renderer) SetGIAbsorption(id gfx.MaterialID, coefficient mgl32.Vec3) er
 	return nil
 }
 
-// positions records an already uploaded dynamic mesh. The ocean owns data
-// and keeps it alive until the mesh is destroyed. Only host fallback reads it.
-func (g *automaticGI) positions(id gfx.MeshID, buffer gfx.BufferID, data []byte) {
+// positions binds the same storage that raster and native ray jobs consume.
+func (g *automaticGI) positions(id gfx.MeshID, buffer gfx.BufferID, live *liveGeometry, ignoreTint bool) {
 	if g.src.Meshes == nil {
 		return
 	}
 	if g.src.Positions == nil {
 		g.src.Positions = make(map[gfx.MeshID]dynamicgi.PositionStream)
-		g.live = make(map[gfx.MeshID][]byte)
+		g.live = make(map[gfx.MeshID]*liveGeometry)
 	}
-	stream := g.src.Positions[id]
-	stream.Buffer, stream.Stride, stream.IgnoreTint = buffer, meshVertexStride, true
-	stream.Revision++
-	g.src.Positions[id] = stream
-	g.live[id] = data
+	g.src.Positions[id] = dynamicgi.PositionStream{Buffer: buffer, Stride: meshVertexStride, Revision: live.revision, IgnoreTint: ignoreTint}
+	g.live[id] = live
 }
 
-// A host tree must see current wave heights too. Publish a distinct mesh
-// identity and leave the original packet intact for the following raster pass.
+// A host tree needs a new mesh identity only for a referenced stream whose
+// geometry changed. The original packet is restored before rasterization.
 func (g *automaticGI) hostPositions(p *gfx.FramePacket) {
 	if len(g.live) == 0 {
 		return
 	}
-	p.Instances = slices.Clone(p.Instances)
-	for i := range p.Instances {
-		item := &p.Instances[i]
-		if g.src.Positions[item.Mesh].IgnoreTint {
-			item.Color = mgl32.Vec4{1, 1, 1, 1}
+	copied := false
+	for i, in := range p.Instances {
+		id := in.Mesh
+		live := g.live[id]
+		if live == nil {
+			continue
 		}
-	}
-	for id, data := range g.live {
+		if g.src.Positions[id].IgnoreTint {
+			if !copied {
+				p.Instances = slices.Clone(p.Instances)
+				copied = true
+			}
+			p.Instances[i].Color = mgl32.Vec4{1, 1, 1, 1}
+		}
+		if live.giRevision == live.revision {
+			continue
+		}
+		data := live.host()
 		m := *g.src.Meshes[id]
 		m.Vertices = make([]float32, len(data)/4)
-		for i := range m.Vertices {
-			m.Vertices[i] = math.Float32frombits(binary.LittleEndian.Uint32(data[i*4:]))
+		for j := range m.Vertices {
+			m.Vertices[j] = readStreamFloat(data[j*4:])
 		}
 		g.src.Meshes[id] = &m
+		live.giRevision = live.revision
 	}
 }

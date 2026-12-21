@@ -18,6 +18,8 @@ type instanceChanges struct {
 	previous       []gfx.Instance
 	indices        []int
 	owned          uint64
+	packets        *gfx.Packets
+	first          int
 }
 
 func (c *instanceChanges) checkOrder(order []string) {
@@ -27,7 +29,7 @@ func (c *instanceChanges) checkOrder(order []string) {
 }
 
 func (c *instanceChanges) record(i int, in gfx.Instance) {
-	if i < len(c.previous) && len(c.indices) <= max(128, len(c.previous)/4) && c.previous[i] != in {
+	if i < len(c.previous) && c.previous[i] != in {
 		c.indices = append(c.indices, i)
 	}
 }
@@ -70,20 +72,20 @@ func (p *Plugin) beginTracking(pk *gfx.Packets, r gfx.Renderer) instanceTracker 
 func (p *Plugin) finishTracking(pk *gfx.Packets, t instanceTracker, first int, hit, rebased bool) {
 	c := &p.changes
 	if t != nil {
-		if hit && (c.owned != pk.Published() || first != 0 || rebased) {
+		if hit && (c.packets != pk || c.owned != pk.Published() || first != c.first || rebased) {
 			for i := first; i < len(pk.Back().Instances); i++ {
 				c.record(i, pk.Back().Instances[i])
 			}
 		} else if hit {
 			for _, i := range p.snapshot.patched {
-				c.record(i, pk.Back().Instances[i])
+				c.record(i+first, pk.Back().Instances[i+first])
 			}
 		}
 		t.TrackInstanceChanges(pk, c.indices)
 	}
-	c.owned = 0
-	if t != nil && first == 0 && (!hit || !rebased) {
-		c.owned = p.publishing
+	c.packets = nil
+	if t != nil && (!hit || !rebased) {
+		c.packets, c.owned, c.first = pk, p.publishing, first
 	}
 	p.snapshot.owner = nil
 	c.previous = nil

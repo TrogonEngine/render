@@ -16,6 +16,7 @@ func (r *Renderer) RayInstancesVisited() int { return r.rt.visited }
 // A traceable part can be absent from the draw stream and vice versa.
 // Keep this correspondence independently of BVH leaf order.
 type rayDelta struct {
+	placements      rayPlacementEdits
 	wind            []int
 	field           gfx.Wind
 	live            []rayStreamInstance
@@ -55,9 +56,10 @@ func (d *rayDelta) indexScene(r *Renderer, p *gfx.FramePacket) {
 	for i, v := range s.poses.slots[:s.poses.valid] {
 		d.slots[v.geometry.triOff] = i
 	}
-	// Cached native builds consume a complete placement array, but the
-	// geometry list now needs entries only for the slots being refitted.
 	if d.native {
+		if _, ok := r.dev.(rayPlacementDevice); ok {
+			d.placements.index(&s.native)
+		}
 		for i := range s.native.reuse {
 			s.native.reuse[i] = uint32(i + 1)
 		}
@@ -123,9 +125,10 @@ func (r *Renderer) patchRayScene(p *gfx.FramePacket, scene *Scene, dev gfx.RayQu
 	}
 	c.start()
 	d.refits = d.refits[:0]
+	d.placements.dirty = d.placements.dirty[:0]
 	clear(d.changed)
 	s.poses.uploads = [2]instanceUploads{}
-	moved := false
+
 	for _, i := range d.edits {
 		k := d.index[i] - 1
 		if k < 0 {
@@ -145,19 +148,19 @@ func (r *Renderer) patchRayScene(p *gfx.FramePacket, scene *Scene, dev gfx.RayQu
 			place := &s.native.previous[k]
 			for j := range 3 {
 				row := in.Transform.Row(j)
-				if [4]float32(place.transform[4*j:]) != row {
-					copy(place.transform[4*j:], row[:])
-					moved = true
-				}
+				copy(place.transform[4*j:], row[:])
 			}
-			s.native.instances[k].Transform = place.transform
+			if s.native.instances[k].Transform != place.transform {
+				d.placements.dirty = append(d.placements.dirty, uint32(k))
+				s.native.instances[k].Transform = place.transform
+			}
 		} else {
 			t.lo[k], t.hi[k] = transformBox(in.Transform, g.lo, g.hi)
 			c.touch(t, int(k))
 		}
 	}
 	if d.native {
-		ok, err := r.submitRayEdits(p, dev, moved)
+		ok, err := r.submitRayEdits(p, dev)
 		if !ok || err != nil {
 			return false, err
 		}
@@ -218,7 +221,7 @@ func (r *Renderer) patchRayScene(p *gfx.FramePacket, scene *Scene, dev gfx.RayQu
 	return true, nil
 }
 
-func (r *Renderer) submitRayEdits(p *gfx.FramePacket, dev gfx.RayQueryDevice, moved bool) (bool, error) {
+func (r *Renderer) submitRayEdits(p *gfx.FramePacket, dev gfx.RayQueryDevice) (bool, error) {
 	s := &r.rt
 	d, h := &s.delta, &s.native
 	u := &s.poses.uploads[1]
@@ -227,7 +230,7 @@ func (r *Renderer) submitRayEdits(p *gfx.FramePacket, dev gfx.RayQueryDevice, mo
 			return false, err
 		}
 	}
-	if !moved && len(d.refits) == 0 {
+	if len(d.placements.dirty) == 0 && len(d.refits) == 0 {
 		h.active = true
 		h.stats = RayBuildStats{SceneReused: true, Reused: len(h.slots)}
 		return true, nil
@@ -250,7 +253,7 @@ func (r *Renderer) submitRayEdits(p *gfx.FramePacket, dev gfx.RayQueryDevice, mo
 		slot.input.update(task.input)
 		h.slots[key] = slot
 	}
-	group, err := cached.CreateRayGroupCached(h.layout, h.geometry, h.instances, h.group, h.reuse)
+	group, err := d.placements.create(h, cached, d.refits)
 	for _, i := range d.refits {
 		h.geometry[i] = gfx.RayGeometry{}
 	}

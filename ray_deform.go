@@ -226,6 +226,9 @@ func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) (err error) {
 		if !ok {
 			return gfx.ErrInvalidHandle
 		}
+		if !m.storage {
+			return gfx.ErrUnsupported
+		}
 		corners, err := d.indices(r, rayPartKey{key.mesh, key.part}, task.part)
 		if err != nil {
 			return err
@@ -239,6 +242,9 @@ func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) (err error) {
 		}
 		if task.state != 0 {
 			deltas, active = m.morphs.deltas, r.morphs.buf
+		}
+		if (uint64(len(task.part.corners))+63)/64 > uint64(r.limits.MaxComputeWorkgroupsPerDimension) {
+			return gfx.ErrUnsupported
 		}
 		count := uint32(len(task.part.corners))
 		params := gpuRayPose{Params: [4]uint32{task.triOff * 3, count, palette, task.state}}

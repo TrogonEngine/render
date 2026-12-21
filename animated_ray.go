@@ -113,13 +113,7 @@ func (v rtVertex) skin(inf gfx.Influence, joints []mgl32.Mat4) rtVertex {
 	return v
 }
 
-// Limit both CPU deformation work (even with unused vertices) and the
-// per-frame upload. The renderer falls back to rasterization on overflow.
-const (
-	maxRayPoseVertices = 512 << 10
-	maxRayPoseBytes    = 64 << 20
-	rayTriangleSize    = 3 * 16
-)
+const rayTriangleSize = 3 * 16
 
 type rtPoseKey struct {
 	mesh    gfx.MeshID
@@ -141,6 +135,7 @@ type portablePose struct {
 }
 
 type rtPoses struct {
+	budget      rayPoseBudget
 	cache       map[rtPoseKey]rtGeometry
 	last        rtPoseKey // last deformed vertices, reusable across submeshes
 	count       int
@@ -164,11 +159,12 @@ func (a *rtPoses) reset(portable bool) {
 	a.uploads = [2]instanceUploads{}
 	clear(a.cache)
 	a.count = 0
+	a.budget = rayPoseBudget{}
 	a.last = rtPoseKey{}
 	a.nodes, a.tris = a.nodes[:0], a.tris[:0]
 }
 
-func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPoseInput, state uint32, data []byte, limit uint64, native bool) (rtGeometry, bool) {
+func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPoseInput, state uint32, data []byte, r *Renderer, native bool) (rtGeometry, bool) {
 	a := &s.poses
 	key := rtPoseKey{mesh: in.Mesh, part: in.Submesh}
 	if input.wind != nil {
@@ -190,8 +186,14 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPos
 		nextNodes = 0 // the hardware builder consumes triangles directly
 	}
 	nextTris := tris + uint64(len(part.corners))*16
-	if nextNodes+nextTris > maxRayPoseBytes ||
-		(!native && s.staticNodes+nextNodes > limit) || s.staticTris+nextTris > limit {
+	if a.budget.limit == 0 {
+		a.budget = r.poseBudget(native)
+	}
+	boundNodes := s.staticNodes + nextNodes
+	if native {
+		boundNodes = 0
+	}
+	if !a.budget.plan(boundNodes, s.staticTris+nextTris, d.count(), s.gpu.enabled) {
 		return rtGeometry{}, false
 	}
 
@@ -200,7 +202,7 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPos
 	vertexKey := key
 	vertexKey.part = 0
 	if a.count == 0 || vertexKey != a.last {
-		if d.count() > maxRayPoseVertices-a.count {
+		if d.count() > math.MaxInt-a.count {
 			return rtGeometry{}, false
 		}
 		a.last = vertexKey

@@ -67,7 +67,7 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 		p.moving = len(c.moving) != 0
 		return
 	}
-	c.slots = [2]packetRanges{}
+	prior := c.valid && c.published+1 == p.publishing
 	c.valid = false
 	c.moving = c.moving[:0]
 	views, instances, morphs := len(dst.Views), len(dst.Instances), len(dst.Morphs)
@@ -80,22 +80,22 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 	}
 	f := &c.packet
 	f.Views = append(f.Views[:0], dst.Views[views:]...)
-	f.Instances = append(f.Instances[:0], dst.Instances[instances:]...)
 	f.Morphs = append(f.Morphs[:0], dst.Morphs[morphs:]...)
 	f.Lights = append(f.Lights[:0], dst.Lights[lights:]...)
 	f.Decals = append(f.Decals[:0], dst.Decals[decals:]...)
 	f.Sun, f.Fog = dst.Sun, dst.Fog
 	c.morphBase = uint32(morphs)
+	c.published = p.publishing
+	c.refreshInstances(dst, instances, &p.changes, prior)
 	if journal != nil {
 		journal.ChangedTransforms(changes, nil)
 		c.indexMeshes(f.Instances)
 	}
-	c.valid, c.published = true, p.publishing
+	c.valid = true
 }
 
 func (c *viewportSnapshot) appendTo(dst *gfx.FramePacket) {
 	f := &c.packet
-	dst.Views = append(dst.Views, f.Views...)
 	c.publishRanges(dst)
 	if c.sun {
 		dst.Sun = f.Sun

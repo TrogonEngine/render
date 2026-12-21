@@ -600,6 +600,10 @@ func (r *Renderer) rtEnsure(k int, dst *gfx.BufferID, label string, size uint64)
 	for capacity < size {
 		capacity = min(capacity*2, limit)
 	}
+	// The combined plan can choose exact allocation under memory pressure.
+	if k < 2 && s.poses.budget.planned[k] >= size {
+		capacity = min(capacity, s.poses.budget.planned[k])
+	}
 	create := r.dev.CreateBuffer
 	usage := gfx.BufferStorage | gfx.BufferCopyDst
 	if vertexOutput {
@@ -805,7 +809,7 @@ func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 				input = rayPoseInput{playback: r.animation.rayPose(in.Palette)}
 			}
 			input.wind = wind
-			g, ok = s.pose(source, part, in, input, state, r.morphs.data, r.cullLimit(), native)
+			g, ok = s.pose(source, part, in, input, state, r.morphs.data, r, native)
 			if !ok {
 				// Keep raster shadows and AO for the whole frame if a
 				// pose would exceed the budget or has invalid bounds.

@@ -1,8 +1,11 @@
 package render
 
 import (
+	"encoding/binary"
+	"math"
 	"math/bits"
 	"slices"
+	"sort"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
@@ -19,17 +22,19 @@ type mixedTransparency struct {
 }
 
 type mixedBuffers struct {
+	consumedQuads                        bool // packed billboards are part of this view's mixed draw
 	group                                gfx.BindGroupID
 	blocks, keys, output, args           gfx.BufferID
 	capacity, blockCap, commandCap, idle int
 	blocksMirror, keysMirror             []byte
 	// The sorted instance stream belongs to this view. Retain only group
 	// indices so shader reloads can resolve fresh pipelines on replay.
-	indices  []int
-	frustum  instanceCamera
-	view     mgl32.Mat4
-	count    int
-	commands []uint32
+	indices        []int
+	frustum        instanceCamera
+	view           mgl32.Mat4
+	count, parts   int
+	world, pending bool
+	commands       []uint32
 }
 
 func (b *mixedBuffers) free(r *Renderer) {
@@ -142,9 +147,13 @@ func (s *mixedTransparency) prepare(r *Renderer, reuse bool) {
 		if b.group == 0 {
 			continue
 		}
-		if changed {
+		// An eye skipped after a change missed a generation. Repack it
+		// before replay, even when the next publication is unchanged.
+		canPatch := reuse && b.world && a != nil && a.tail == 0 && r.scenes.patchable && len(a.dirty) <= b.count/4
+		if b.pending || changed && !canPatch {
 			b.indices = b.indices[:0]
 		}
+		b.pending = changed && len(b.indices) > 0
 		b.idle++
 		if b.idle >= instanceTrimFrames {
 			b.free(r)
@@ -152,9 +161,35 @@ func (s *mixedTransparency) prepare(r *Renderer, reuse bool) {
 	}
 }
 
-func (b *mixedBuffers) replay(r *Renderer, ctx *gfx.PassContext) bool {
-	if len(b.indices) == 0 || b.view != ctx.View.View || b.frustum != r.cur.frustum {
-		return false
+// patch updates only the spheres whose mesh slots are in this eye's
+// immutable candidate list. No extra per-scene reverse map is required.
+func (b *mixedBuffers) patch(r *Renderer) error {
+	meta := b.keysMirror[b.count*16:]
+	at := func(i int) uint32 { return binary.LittleEndian.Uint32(meta[8*i+4:]) }
+	var u instanceUploads
+	for _, packet := range r.scenes.source.dirty {
+		slot := r.scenes.slots[packet]
+		i := sort.Search(b.count, func(i int) bool { return at(i) >= slot })
+		if i == b.count || at(i) != slot {
+			continue
+		}
+		v := r.spheres[packet]
+		if updateRecord16(b.keysMirror[i*16:], v[0], v[1], v[2], math.Float32bits(v[3])) {
+			u.add(i*16, (i+1)*16)
+		}
+	}
+	if err := u.write(r.dev, b.keys, b.keysMirror); err != nil {
+		b.keysMirror = b.keysMirror[:0]
+		b.indices = b.indices[:0]
+		return err
+	}
+	return nil
+}
+
+func (b *mixedBuffers) replay(r *Renderer, ctx *gfx.PassContext) (bool, error) {
+	changed := b.view != ctx.View.View || b.frustum != r.cur.frustum
+	if len(b.indices) == 0 || changed && !b.world {
+		return false, nil
 	}
 	s := &r.resident.mixed
 	s.groups = slices.Grow(s.groups[:0], len(b.indices))[:len(b.indices)]
@@ -163,31 +198,140 @@ func (b *mixedBuffers) replay(r *Renderer, ctx *gfx.PassContext) bool {
 	for i, index := range b.indices {
 		groups[i] = mixedGroup{index: index}
 		if !groups[i].resolve(r) {
-			return false
+			return false, nil
 		}
+	}
+	if b.pending {
+		// Stable batch membership means old slots are still sorted. The
+		// packet's edit list is already ordered by packed slot.
+		if err := b.patch(r); err != nil {
+			return false, err
+		}
+		b.pending = false
+		changed = true
+	}
+	if changed {
+		// The stable schedule and world-space spheres do not depend on
+		// the camera. A moving view needs no CPU visibility scan.
+		s.dispatch(r, ctx, b)
+		b.draw(r, ctx, groups)
+		return true, nil
 	}
 	b.draw(r, ctx, groups)
 	if r.resident.stream.active == 0 || r.resident.direct {
 		r.resident.stats.ReusedViews++
 	}
-	return true
+	return true, nil
 }
 
-func (s *mixedTransparency) encode(r *Renderer, ctx *gfx.PassContext, draws []transparentDraw) (bool, error) {
-	n := len(draws)
+func (s *mixedTransparency) eligible(r *Renderer, ctx *gfx.PassContext, n int) bool {
 	limit := min(r.limits.MaxComputeWorkgroupsPerDimension, 1<<32-1)
 	if n < gpuCasterMinBatch || !r.resident.stream.enabled || r.resident.sortActive || s.failed ||
 		r.dev.Caps().Backend != gfx.BackendVulkan || !r.dev.Caps().Features.Has(gfx.FeatureIndirectFirstInstance) ||
 		r.limits.MaxComputeWorkgroupStorageSize < 16384 || limit == 0 ||
 		uint64(r.instCap)*(instanceStride/4) > 1<<32 || uint64(len(ctx.Packet.Instances))+uint64(len(r.quadLayers)) > 1<<32 ||
 		uint64(n)*instanceStride > r.cullLimit() || n > int(^uint(0)>>1)/64 {
-		return false, nil
+		return false
 	}
 	tiles := uint32((n + sortTileSize - 1) / sortTileSize)
 	if uint64(tiles) > limit || uint64((n+casterLanes-1)/casterLanes) > limit*limit {
-		return false, nil
+		return false
 	}
 
+	return true
+}
+
+// encodeWorld tries a camera-independent material schedule before the
+// CPU visits any mesh instance. Billboard runs have already been filtered
+// and packed for the eye. They participate in the same GPU sort.
+func (s *mixedTransparency) encodeWorld(r *Renderer, ctx *gfx.PassContext) (bool, error) {
+	if len(r.blended) == 0 || !r.resident.stream.enabled || r.resident.sortActive || s.failed {
+		return false, nil
+	}
+	n, largest := 0, 0
+	for _, b := range r.blended {
+		if r.resident.indirect(b) {
+			return false, nil
+		}
+		n += int(b.count)
+		largest = max(largest, int(b.count))
+	}
+	for _, q := range r.quadRuns {
+		if q.view == ctx.ViewIndex {
+			n += int(q.size)
+			largest = max(largest, int(q.size))
+		}
+	}
+	if !s.eligible(r, ctx, n) {
+		return false, nil
+	}
+	s.groups = s.groups[:0]
+	for i := range r.blended {
+		s.groups = append(s.groups, mixedGroup{index: i})
+	}
+	clear(s.quads)
+	for run, q := range r.quadRuns {
+		if q.view != ctx.ViewIndex {
+			continue
+		}
+		if _, found := s.quads[q.key]; found {
+			continue
+		}
+		if s.quads == nil {
+			s.quads = make(map[gfx.PipelineKey]int)
+		}
+		s.quads[q.key] = len(s.groups)
+		s.groups = append(s.groups, mixedGroup{index: -1 - run})
+	}
+	if !s.plan.fixed(n, len(s.groups), largest) {
+		return false, nil
+	}
+	size := mixedKeyBytes(n)
+	s.staging = slices.Grow(s.staging[:0], size)[:size]
+	if n%2 != 0 {
+		clear(s.staging[size-8:])
+	}
+	// Reuse the existing 24-byte input. Mesh records carry world bounds
+	// instead of visible depth keys. The second table carries group and
+	// source index, since the global group ID is already the schedule rank.
+	meta := s.staging[n*16:]
+	i := 0
+	for group, b := range r.blended {
+		for j := range b.count {
+			slot := b.first + j
+			sphere := r.spheres[r.order[slot]]
+			putFloats(s.staging[i*16:], sphere[:])
+			putU32(meta[i*8:], uint32(group))
+			putU32(meta[i*8+4:], slot)
+			i++
+		}
+	}
+	for _, q := range r.quadRuns {
+		if q.view != ctx.ViewIndex {
+			continue
+		}
+		group := uint32(s.quads[q.key])
+		for j := range q.size {
+			at := q.first + j
+			pos := r.quadLayers[at]
+			out := s.staging[i*16:]
+			putU32(out, uint32(pos.layer))
+			putF32(out[4:], pos.z)
+			putU32(out[8:], uint32(len(ctx.Packet.Instances))+at)
+			putU32(out[12:], 0)
+			putU32(meta[i*8:], group)
+			putU32(meta[i*8+4:], uint32(len(r.order))+at)
+			i++
+		}
+	}
+	return s.encodePlan(r, ctx, n, true)
+}
+
+func (s *mixedTransparency) encode(r *Renderer, ctx *gfx.PassContext, draws []transparentDraw) (bool, error) {
+	n := len(draws)
+	if !s.eligible(r, ctx, n) {
+		return false, nil
+	}
 	s.groups = s.groups[:0]
 	clear(s.quads)
 	group := -1
@@ -225,16 +369,22 @@ func (s *mixedTransparency) encode(r *Renderer, ctx *gfx.PassContext, draws []tr
 		putU32(out[8:], uint32(d.packet))
 		putU32(out[12:], first)
 	}
-	groups := s.groups
-	defer clear(groups) // release mesh and material pointers after this view
-	if len(groups) < 2 {
+	if len(s.groups) < 2 {
 		return false, nil
 	}
 	if n%2 != 0 {
 		// Padding of the last material pair can contain keys from a larger view.
 		clear(s.staging[keyBytes-8:])
 	}
-	s.plan.build(draws, len(groups), s.staging[n*16:])
+	s.plan.build(draws, len(s.groups), s.staging[n*16:])
+	return s.encodePlan(r, ctx, n, false)
+}
+
+func (s *mixedTransparency) encodePlan(r *Renderer, ctx *gfx.PassContext, n int, world bool) (bool, error) {
+	groups := s.groups
+	defer clear(groups)
+	tiles := uint32((n + sortTileSize - 1) / sortTileSize)
+	limit := min(r.limits.MaxComputeWorkgroupsPerDimension, 1<<32-1)
 	parts := len(s.plan.parts)
 	commands := len(s.plan.commands)
 	blockCount := 1 + len(groups) + parts
@@ -247,6 +397,9 @@ func (s *mixedTransparency) encode(r *Renderer, ctx *gfx.PassContext, draws []tr
 	header := gpuCasterBlock{
 		Span: [4]uint32{uint32(commands), uint32(len(groups)), 0, uint32(parts)},
 		Draw: [4]uint32{0, uint32(bits.Len32(tiles-1)%2) * 4, uint32(n)},
+	}
+	if world {
+		header.Draw[0] = 1
 	}
 	header.Encode(s.blocks)
 	for i := range groups {
@@ -280,6 +433,25 @@ func (s *mixedTransparency) encode(r *Renderer, ctx *gfx.PassContext, draws []tr
 	if err := writeResidentRecords(r.dev, buf.keys, &buf.keysMirror, s.staging, 16); err != nil {
 		return false, err
 	}
+	buf.pending = false
+	buf.world, buf.parts = world, parts
+	buf.count = n
+	buf.commands, s.plan.commands = s.plan.commands, buf.commands
+	if r.resident.revision != 0 && len(ctx.Packet.Billboards) == 0 {
+		for _, g := range groups {
+			buf.indices = append(buf.indices, g.index)
+		}
+	}
+	s.dispatch(r, ctx, buf)
+	buf.draw(r, ctx, groups)
+	return true, nil
+}
+
+func (s *mixedTransparency) dispatch(r *Renderer, ctx *gfx.PassContext, buf *mixedBuffers) {
+	buf.frustum, buf.view = r.cur.frustum, ctx.View.View
+	n, parts := buf.count, buf.parts
+	tiles := uint32((n + sortTileSize - 1) / sortTileSize)
+	limit := min(r.limits.MaxComputeWorkgroupsPerDimension, 1<<32-1)
 	c := ctx.Cmds
 	dispatch := func(pipe gfx.PipelineID, x, y, z uint32) {
 		c.BeginCompute()
@@ -298,21 +470,12 @@ func (s *mixedTransparency) encode(r *Renderer, ctx *gfx.PassContext, draws []tr
 	}
 	x := min(uint32(parts), uint32(limit))
 	dispatch(s.emit, x, (uint32(parts)+x-1)/x, 1)
-	buf.count = n
-	buf.commands, s.plan.commands = s.plan.commands, buf.commands
-	if r.resident.revision != 0 && len(ctx.Packet.Billboards) == 0 {
-		buf.frustum, buf.view = r.cur.frustum, ctx.View.View
-		for _, g := range groups {
-			buf.indices = append(buf.indices, g.index)
-		}
-	}
-	buf.draw(r, ctx, groups)
-	return true, nil
 }
 
 func (buf *mixedBuffers) draw(r *Renderer, ctx *gfx.PassContext, groups []mixedGroup) {
 	c := ctx.Cmds
 	buf.idle = 0
+	buf.consumedQuads = len(ctx.Packet.Billboards) != 0
 	r.resident.stats.Batches += uint32(len(groups))
 	r.resident.stats.Candidates += uint32(buf.count)
 	c.BeginPass(r.viewPass(ctx))

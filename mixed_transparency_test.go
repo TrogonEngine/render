@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/binary"
+	"errors"
 	"math"
 	"os"
 	"slices"
@@ -40,6 +41,7 @@ func TestVulkanMixedTransparency(t *testing.T) {
 		var frames [][]byte
 		for step, n := range []int{257, 1025, 2051, 16384 - 3, 33017, 511, 2209} {
 			p.Instances = p.Instances[:0]
+			rejected := 0
 			for i := range n {
 				mat := a
 				if i%97 == 0 {
@@ -51,6 +53,10 @@ func TestVulkanMixedTransparency(t *testing.T) {
 				x := float32(1)
 				if i%97 == 0 || i%61 == 0 {
 					x = 0
+				}
+				if n == 33017 && i%7 == 0 {
+					x = 200
+					rejected++
 				}
 				z := float32(-3) - float32((i*137)%21)/10
 				p.Instances = append(p.Instances, gfx.Instance{Mesh: id, Material: mat, Color: mgl32.Vec4{1, 1, 1, 1}, Transform: mgl32.Translate3D(x, 0, z).Mul4(mgl32.Scale3D(.2, .2, .03))})
@@ -91,6 +97,60 @@ func TestVulkanMixedTransparency(t *testing.T) {
 					t.Fatal(err)
 				}
 				frames = append(frames, changed, changedSecond)
+				if gpu {
+					// Force a completely empty first eye, then restore it.
+					// Camera-only changes must not rebuild staging or leave
+					// stale commands from a previously visible view.
+					buf := &s.r.views[0].mixed
+					s.r.resident.mixed.staging = nil
+					original := p.Views[0].View
+					p.Views[0].View[12] += 1000
+					checkViewSubmit(t, s.r, p, 2, true)
+					empty := make([]byte, len(buf.commands)*casterDrawBytes)
+					if err := s.r.dev.(gfx.BufferReader).ReadBuffer(buf.args, 0, empty); err != nil {
+						t.Fatal(err)
+					}
+					if !bytes.Equal(empty, make([]byte, len(empty))) || s.r.GPUInstanceStats().Dispatches == 0 {
+						t.Fatal("fully rejected view kept draws")
+					}
+					p.Views[0].View = original
+					checkViewSubmit(t, s.r, p, 2, true)
+					if !bytes.Equal(changed, s.read().Pix) || s.r.resident.mixed.staging != nil {
+						t.Fatal("moving camera repacked or changed restored view")
+					}
+					if s.r.GPUInstanceStats().ReusedViews != 1 {
+						t.Fatal("unmoved eye missed replay")
+					}
+					scene := NewScene(p)
+					drawScene := func() {
+						t.Helper()
+						if drew, err := s.r.RenderScene(scene); err != nil || !drew {
+							t.Fatal(drew, err)
+						}
+					}
+					drawScene()
+					s.r.resident.mixed.staging = nil
+					in := scene.Instance(0)
+					moved := in
+					moved.Transform[12] += 200
+					scene.SetInstance(0, moved)
+					drawScene()
+					if err := s.r.dev.(gfx.BufferReader).ReadBuffer(buf.args, 0, empty); err != nil {
+						t.Fatal(err)
+					}
+					visible := 0
+					for j := 4; j < len(empty); j += casterDrawBytes {
+						visible += int(binary.LittleEndian.Uint32(empty[j:]))
+					}
+					if visible != n-1 {
+						t.Fatal("after sparse update", visible)
+					}
+					scene.SetInstance(0, in)
+					drawScene()
+					if !bytes.Equal(changed, s.read().Pix) || s.r.resident.mixed.staging != nil {
+						t.Fatal("sparse update repacked or changed restored view")
+					}
+				}
 			}
 			if !gpu {
 				continue
@@ -99,6 +159,9 @@ func TestVulkanMixedTransparency(t *testing.T) {
 				buf := s.r.views[eye].mixed
 				if buf.group == 0 || s.r.GPUInstanceStats().Dispatches < 4 {
 					t.Fatalf("step %d eye %d mixed ordering inactive, failed=%v stats=%+v", step, eye, s.r.resident.mixed.failed, s.r.GPUInstanceStats())
+				}
+				if buf.world != (n != 2209) || buf.count != n+len(p.Billboards) {
+					t.Fatalf("step %d eye %d world=%v candidates=%d", step, eye, buf.world, buf.count)
 				}
 				if n == 2209 && (len(buf.commands) <= 2048 || binary.LittleEndian.Uint32(buf.blocksMirror[4:]) <= 16) {
 					t.Fatalf("did not exceed old group and command limits: commands=%d groups=%d", len(buf.commands), binary.LittleEndian.Uint32(buf.blocksMirror[4:]))
@@ -124,7 +187,7 @@ func TestVulkanMixedTransparency(t *testing.T) {
 					}
 					first += count
 				}
-				if int(first) != n+len(p.Billboards) {
+				if int(first) != n-rejected+len(p.Billboards) {
 					t.Fatalf("step %d eye %d count=%d", step, eye, first)
 				}
 			}
@@ -194,6 +257,41 @@ func TestMixedTransparencyFallback(t *testing.T) {
 				if got := len(r.views[0].mixed.commands); got <= 128 || got > 2*len(p.Instances) {
 					t.Fatalf("unexpected command budget %d", got)
 				}
+				scene := NewScene(p)
+				if _, err := r.RenderScene(scene); err != nil {
+					t.Fatal(err)
+				}
+				buf := &r.views[0].mixed
+				if !buf.world || len(buf.indices) != 2 {
+					t.Fatal("missing fixed mesh schedule")
+				}
+				capture := &residentCapture{Device: r.dev, images: map[gfx.BufferID]*residentImage{}}
+				r.dev = capture
+				move := func() error {
+					in := scene.Instance(10)
+					in.Transform[12]++
+					scene.SetInstance(10, in)
+					_, err := r.RenderScene(scene)
+					return err
+				}
+				if err := move(); err != nil {
+					t.Fatal(err)
+				}
+				keys := capture.images[buf.keys]
+				if keys == nil {
+					t.Fatal("missed world bounds edit")
+				}
+				keys.check(t, 1, 16)
+				keys.failAt = 1
+				if err := move(); !errors.Is(err, errSpanWrite) || len(buf.keysMirror) != 0 || len(buf.indices) != 0 {
+					t.Fatal("failed bound write retained stale visibility", err)
+				}
+				keys.check(t, 1, 0)
+				keys.failAt = 0
+				if _, err := r.RenderScene(scene); err != nil {
+					t.Fatal(err)
+				}
+				keys.check(t, 1, mixedKeyBytes(scene.Len()))
 			}
 			if name == "idle" {
 				p.Instances = p.Instances[:1]
@@ -271,4 +369,83 @@ func TestMixedPlan(t *testing.T) {
 			t.Fatal(groups, next, base)
 		}
 	}
+}
+
+// Compare each fixed material cycle against an adversarial GPU order. The
+// visibility prefix can cross a segment boundary or stop inside a cycle.
+func TestMixedFixedPlan(t *testing.T) {
+	var p mixedPlan
+	for _, tc := range []struct {
+		n, groups, largest int
+		ok                 bool
+	}{
+		{257, 2, 129, true}, {65539, 2, 32770, true}, {33017, 3, 32674, true},
+		{2209, 24, 97, false}, {4097, 24, 4032, true}, {256, 1, 256, false},
+	} {
+		if got := p.fixed(tc.n, tc.groups, tc.largest); got != tc.ok {
+			t.Fatal(tc, got)
+		}
+		if !tc.ok {
+			continue
+		}
+		if len(p.commands) > 2*tc.n {
+			t.Fatal(tc, len(p.commands))
+		}
+		remain := tc.n - tc.largest
+		first := 0
+		for _, part := range p.parts {
+			if int(part.Span[0]) != first || part.Span[1] > casterLanes*256 {
+				t.Fatal(tc, part)
+			}
+			first += int(part.Span[1])
+			var last, cycle uint32
+			for i := uint32(0); i < part.Span[1]; i++ {
+				var rank uint32
+				if remain > 0 {
+					rank = part.Draw[0] - 1 - i%part.Draw[0]
+					if rank > 0 {
+						remain--
+					}
+				}
+				if rank < last {
+					cycle++
+				}
+				slot := cycle*part.Draw[0] + rank
+				if slot >= part.Span[3] || p.commands[part.Span[2]+slot] != rank {
+					t.Fatal(tc, part, slot)
+				}
+				last = rank
+			}
+		}
+		if first != tc.n {
+			t.Fatal(tc, first)
+		}
+	}
+}
+
+func BenchmarkMixedCameraSchedule(b *testing.B) {
+	const n = 65536
+	draws := make([]transparentDraw, n)
+	for i := range draws {
+		draws[i] = transparentDraw{depth: float32((i * 137) % 17), packet: i, group: i % 2}
+	}
+	b.Run("depth-partition", func(b *testing.B) {
+		var p mixedPlan
+		meta := make([]byte, 8*n)
+		for b.Loop() {
+			p.reset(n)
+			for i, d := range draws {
+				p.items[i] = mixedItem{original: uint32(i), group: uint32(d.group)}
+			}
+			p.build(draws, 2, meta)
+		}
+	})
+	b.Run("fixed-bindings", func(b *testing.B) {
+		var p mixedPlan
+		for b.Loop() {
+			if !p.fixed(n, 2, n/2) {
+				b.Fatal("unexpected depth partition")
+			}
+		}
+	})
 }
