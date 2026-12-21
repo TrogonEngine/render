@@ -71,6 +71,9 @@ type Config struct {
 	// still pumps updates for safe-point jobs and watchdogs. This callback
 	// runs after FrameUpdate, before gogpu decides whether to draw.
 	NeedsDraw func() bool
+	// RedrawOnChange asks the renderer whether a published scene needs
+	// presentation. NeedsDraw still wakes frames for UI and custom draws.
+	RedrawOnChange bool
 	// OnCloseRequest handles a user request to close the primary window.
 	// Return false to keep it open. For an asynchronous confirmation,
 	// signal the app, return false, then call core.App.RequestQuit after
@@ -239,7 +242,7 @@ func New(cfg Config) *Plugin {
 		WithResizable(!cfg.Fixed).
 		WithVSync(!cfg.NoVSync).
 		WithOptionalFeatures(gpupolicy.OptionalFeatures | optionalRayQueries).
-		WithContinuousRender(cfg.NeedsDraw == nil)
+		WithContinuousRender(!cfg.onDemand())
 	gc.PreferCanvasFormat = cfg.PreferCanvasFormat
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
 	p := &Plugin{cfg: cfg, log: log, gc: gc, gp: gogpu.NewApp(gc)}
@@ -433,7 +436,7 @@ func (p *Plugin) state() core.AppState {
 	switch {
 	case p.suspended.Load():
 		return core.AppSuspended
-	case minimized, p.cfg.NeedsDraw == nil && p.drawStale(time.Now()):
+	case minimized, !p.cfg.onDemand() && p.drawStale(time.Now()):
 		return core.AppOccluded
 	case !p.gp.HasFocus():
 		return core.AppUnfocused
@@ -591,7 +594,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 	var limited int32
 	var browser browserPacer
 	var skipDraw bool
-	useRAF := runtime.GOOS == "js" && p.cfg.NeedsDraw == nil
+	useRAF := runtime.GOOS == "js" && !p.cfg.onDemand()
 
 	p.gp.OnSurfaceLost(func(err error) {
 		p.count(func(s *Stats) { s.SurfaceLosses++ })
@@ -624,7 +627,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 		}
 		// gogpu initializes the animation controller inside Run. Hold a token
 		// for updates while idle, leaving presentation driven by invalidation.
-		if p.cfg.NeedsDraw != nil && token == nil {
+		if p.cfg.onDemand() && token == nil {
 			token = p.gp.StartAnimation()
 		}
 		if p.loseNow.Swap(false) {
@@ -690,7 +693,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 			fail(fmt.Errorf("window: FrameUpdate: %w", err))
 			return
 		}
-		if p.cfg.NeedsDraw != nil && app.Rendering() && p.cfg.NeedsDraw() {
+		if p.cfg.onDemand() && app.Rendering() && p.requestFrame(app, packets) {
 			p.gp.RequestRedraw()
 		}
 		p.count(func(s *Stats) { s.Updates++; s.State = st; s.Scale = p.gp.ScaleFactor() })
@@ -818,3 +821,26 @@ func (p *Plugin) ClipboardRead() (string, error) { return p.gp.ClipboardRead() }
 
 // ClipboardWrite offers text to the system clipboard on the update thread.
 func (p *Plugin) ClipboardWrite(s string) error { return p.gp.ClipboardWrite(s) }
+
+func (c Config) onDemand() bool { return c.NeedsDraw != nil || c.RedrawOnChange }
+
+func (p *Plugin) requestFrame(app *core.App, pk *gfx.Packets) bool {
+	if p.cfg.NeedsDraw != nil && p.cfg.NeedsDraw() {
+		return true
+	}
+	if !p.cfg.RedrawOnChange {
+		return false
+	}
+	renderer, ok := app.Resource[gfx.Renderer]()
+	if !ok || pk == nil {
+		return true
+	}
+	gate, ok := renderer.(interface {
+		NeedsFrame(*gfx.Packets) bool
+		RedrawOnChange() bool
+	})
+	if !ok || !gate.RedrawOnChange() {
+		return p.cfg.NeedsDraw == nil
+	}
+	return gate.NeedsFrame(pk)
+}

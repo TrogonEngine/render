@@ -16,13 +16,19 @@ func programLayout(name string) []gfx.VertexBufferLayout {
 		}
 	}
 	if name == pickShader || name == pickMaskShader {
-		v[1].Attributes = append(v[1].Attributes, gfx.VertexAttribute{Location: 13, Offset: 88, Format: gfx.VertexUint32})
+		// Picking has no reflection probe: its code takes the probe's
+		// location, leaving 13 for the extra mesh attributes.
+		for i, a := range v[1].Attributes {
+			if a.Location == 9 {
+				v[1].Attributes[i].Offset = 88
+			}
+		}
 	}
 	return v
 }
 
-// ReadIDs redraws the prepared batches with independent depth. Direct draws
-// keep the pass independent of indirect culling buffers and temporal history.
+// ReadIDs redraws the prepared batches with independent depth. Only per-instance
+// LOD draws reuse camera commands to match the geometry shown in the view.
 func (r *Renderer) ReadIDs(p *gfx.FramePacket) (*gfx.IDBuffer, error) {
 	return r.ReadIDsExcept(p, nil)
 }
@@ -74,24 +80,22 @@ func (r *Renderer) ReadIDsExcept(p *gfx.FramePacket, exclude map[uuid.UUID]bool)
 		c.SetPipeline(pipe)
 		c.SetBindGroup(2, m.group)
 		if len(exclude) == 0 {
-			r.drawBatch(b, msh, drawDirect)
+			r.drawCameraRun(b, msh, b.first, b.count)
 			continue
 		}
 		// Split only around excluded instances. Neither the original packet
 		// nor the batches used by the color pass may be rearranged here.
-		end := b.first + b.count
+		start, end := b.first, b.first+b.count
 		for j := b.first; j < end; j++ {
 			if exclude[p.Instances[r.order[j]].Entity] {
-				if j > b.first {
-					b.count = j - b.first
-					r.drawBatch(b, msh, drawDirect)
+				if j > start {
+					r.drawCameraRun(b, msh, start, j-start)
 				}
-				b.first = j + 1
+				start = j + 1
 			}
 		}
-		if end > b.first {
-			b.count = end - b.first
-			r.drawBatch(b, msh, drawDirect)
+		if end > start {
+			r.drawCameraRun(b, msh, start, end-start)
 		}
 	}
 	c.EndPass()

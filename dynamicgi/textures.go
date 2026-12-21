@@ -92,7 +92,9 @@ func (t *textureTable) addTexture(data *gfx.TextureData) (uint32, error) {
 }
 
 func (t *textureTable) addUVs(m *gfx.MeshData, submesh uint32) (uint32, error) {
-	if m.Format != gfx.MeshPosNormalUVTangent {
+	// UV set 0, at the same place in both formats that have one.
+	stride := m.Format.Floats()
+	if m.Format != gfx.MeshPosNormalUVTangent && m.Format != gfx.MeshPosNormalUVTangentUV1Color {
 		return 0, nil
 	}
 	indices, err := meshIndices(m, submesh)
@@ -105,10 +107,10 @@ func (t *textureTable) addUVs(m *gfx.MeshData, submesh uint32) (uint32, error) {
 	off := uint32(len(*t))
 	*t = slices.Grow(*t, 2*len(indices))
 	for _, i := range indices {
-		if uint64(i) >= uint64(len(m.Vertices)/gfx.MeshFullVertexFloats) {
+		if uint64(i) >= uint64(len(m.Vertices)/stride) {
 			return 0, fmt.Errorf("invalid UV index")
 		}
-		j := int(i)*gfx.MeshFullVertexFloats + 6
+		j := int(i)*stride + 6
 		u, v := m.Vertices[j], m.Vertices[j+1]
 		if !finite(u) || !finite(v) {
 			return 0, fmt.Errorf("invalid UV coordinates")

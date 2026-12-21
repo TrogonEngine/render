@@ -18,7 +18,7 @@ const (
 
 // The rigid path keeps its original vertex bandwidth and bind groups.
 func (r *Renderer) registerSkin(p gfx.ShaderProgram) error {
-	p.VertexLayouts = [][]gfx.VertexBufferLayout{skinLayout(p.Name)}
+	p.VertexLayouts = meshLayouts(p.Name, skinLayout(p.Name), false)
 	p.Name += ".skin"
 	p.Features = append(slices.Clone(p.Features), "SKINNED")
 	p.BindGroupLayouts = append(slices.Clone(p.BindGroupLayouts), r.lay.skin)
@@ -72,19 +72,28 @@ func skinKey(k gfx.PipelineKey) gfx.PipelineKey {
 func (m *mesh) key(k gfx.PipelineKey, b batch) gfx.PipelineKey {
 	switch {
 	case b.morphed:
-		return morphKey(k, m.joints != 0)
+		k = morphKey(k, m.joints != 0)
 	case m.joints != 0:
-		return skinKey(k)
+		k = skinKey(k)
+	}
+	return m.layout(k)
+}
+
+// layout is k with the vertex layout of m's vertices.
+func (m *mesh) layout(k gfx.PipelineKey) gfx.PipelineKey {
+	if m.extra {
+		k.VertexLayout = 1
 	}
 	return k
 }
 
-func skinVertices(v []byte, skin []gfx.Influence) ([]byte, uint32, error) {
-	out := make([]byte, len(skin)*skinStride)
+// skinVertices appends each vertex's influences to its stride bytes in v.
+func skinVertices(v []byte, stride int, skin []gfx.Influence) ([]byte, uint32, error) {
+	out := make([]byte, len(skin)*(stride+32))
 	var count uint32
 	for i, inf := range skin {
-		b := out[i*skinStride:]
-		copy(b[:meshVertexStride], v[i*meshVertexStride:])
+		b := out[i*(stride+32):]
+		copy(b[:stride], v[i*stride:])
 		var sum float32
 		for j, w := range inf.Weights {
 			if !(w >= 0 && w <= 1) || inf.Joints[j] >= gfx.MaxPaletteJoints {
@@ -92,13 +101,13 @@ func skinVertices(v []byte, skin []gfx.Influence) ([]byte, uint32, error) {
 			}
 			sum += w
 			count = max(count, uint32(inf.Joints[j])+1)
-			putF32(b[meshVertexStride+j*4:], float32(inf.Joints[j]))
+			putF32(b[stride+j*4:], float32(inf.Joints[j]))
 		}
 		if sum < .999 || sum > 1.001 {
 			return nil, 0, fmt.Errorf("render: skin weights sum to %g at vertex %d", sum, i)
 		}
 		for j, w := range inf.Weights {
-			putF32(b[meshVertexStride+16+j*4:], w/sum)
+			putF32(b[stride+16+j*4:], w/sum)
 		}
 	}
 	return out, count, nil
@@ -119,8 +128,32 @@ func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
 		}
 	}
 	joints := p.Joints[:min(len(p.Joints), gfx.MaxFrameJoints)]
+	if r.animation.gpu {
+		// The pose compute pass populates every matrix before the first draw.
+		return nil
+	}
+	if err := r.ensureJointBuffer(uint32(len(joints))); err != nil {
+		return err
+	}
 	s := &r.shared
-	if n := uint32(len(joints)); n > s.jointCap {
+	// A Mat4 is 16 column-major float32s, already in the GPU layout.
+	data := uploadBytes(joints)
+	if binary.NativeEndian.Uint16([]byte{1, 0}) != 1 {
+		r.jointScratch = slices.Grow(r.jointScratch[:0], len(data))[:len(data)]
+		for i := range joints {
+			putFloats(r.jointScratch[i*jointStride:], joints[i][:])
+		}
+		data = r.jointScratch
+	}
+	if handled, err := r.animation.gather(r, p, data); handled || err != nil {
+		return err
+	}
+	return writeResidentRecords(r.dev, s.joints, &r.jointData, data, jointStride)
+}
+
+func (r *Renderer) ensureJointBuffer(n uint32) error {
+	s := &r.shared
+	if n > s.jointCap {
 		capacity := uint32(minJoints)
 		for capacity < n {
 			capacity *= 2
@@ -141,17 +174,9 @@ func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
 			r.morphs.gen++ // skinned meshes bind both buffers
 		}
 		s.joints, s.skinGroup, s.jointCap = b, g, capacity
+		r.jointData = r.jointData[:0]
 	}
-	// A Mat4 is 16 column-major float32s, already in the GPU layout.
-	if binary.NativeEndian.Uint16([]byte{1, 0}) == 1 {
-		return r.dev.WriteBuffer(s.joints, 0, uploadBytes(joints))
-	}
-	size := len(joints) * jointStride
-	r.jointData = slices.Grow(r.jointData[:0], size)[:size]
-	for i := range joints {
-		putFloats(r.jointData[i*jointStride:], joints[i][:])
-	}
-	return r.dev.WriteBuffer(s.joints, 0, r.jointData)
+	return nil
 }
 
 // jointsOf returns the matrices of an instance of a skinned mesh, or none

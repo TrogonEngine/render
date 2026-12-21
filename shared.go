@@ -170,7 +170,7 @@ func (r *Renderer) createShared() error {
 	if s.capShadowU, s.capShadowG, err = r.shadowUniform("capture.shadow"); err != nil {
 		return err
 	}
-	if err = s.capLights.create(dev, "capture"); err != nil {
+	if err = s.capLights.create(dev, "capture", r.cfg.LocalLights); err != nil {
 		return err
 	}
 	if s.capLitG, err = r.litGroup("capture", s.whiteLinear, &s.capLights, s.whiteLinear); err != nil {

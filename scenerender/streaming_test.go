@@ -223,3 +223,28 @@ func TestRepeatedUV(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A base colour on the second UV set is an ordinary texture: pages are
+// chosen and sampled by UV set 0.
+func TestVirtualBaseColorNeedsUV0(t *testing.T) {
+	dev := null.New(null.Config{})
+	defer dev.Close()
+	r, err := render.New(dev, render.Config{VirtualTextures: true, ShadowSize: 64, ProbeSize: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	reg := &roomAssets{t: t, held: map[assets.Handle]bool{}, meshes: meshes{rev: 1}, mat: assets.DefaultMaterial(), tex: assets.Texture{Name: "art", Format: assets.TexRGBA8SRGB, Width: 1024, Height: 1024, Mips: [][]byte{make([]byte, 1024*1024*4)}}}
+	texture := assets.GUID{15: 3}
+	reg.mat.Textures[assets.SlotBaseColor] = assets.TextureRef{Texture: texture, TexCoord: 1}
+	p := New(Config{})
+	p.reg, p.log, p.r = reg, slog.New(slog.DiscardHandler), r
+	defer p.Shutdown(nil)
+	p.refresh()
+	guid := uuid.UUID{15: 2}
+	id := p.materialFor(guid)
+	mat := p.materials[guid]
+	if id == 0 || mat.pages != nil || mat.tex.BaseColor == 0 || mat.tex.UV1 != gfx.TexBaseColor {
+		t.Fatalf("UV1 base colour: pages %v, textures %+v", mat.pages != nil, mat.tex)
+	}
+}

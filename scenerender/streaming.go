@@ -96,7 +96,7 @@ func (p *Plugin) flushMeshes() {
 		for _, in := range s.instances {
 			for _, page := range s.packet.Instances {
 				in.Mesh = page.Mesh
-				p.packet.Instances = append(p.packet.Instances, in)
+				p.appendInstance(in)
 			}
 		}
 		s.packet.Views = s.packet.Views[:0]
@@ -126,8 +126,10 @@ func (p *Plugin) freeMaterial(e *materialEntry) {
 }
 
 func (p *Plugin) virtualBase(m *assets.Material) (gfx.TextureData, uint32) {
+	// Pages are chosen and sampled by UV set 0, so a base colour on the
+	// second set stays a regular texture.
 	g := m.Textures[assets.SlotBaseColor].Texture
-	if !p.virtual || g.IsZero() || m.Shader != assets.ShaderPBR || m.AlphaMode != assets.AlphaOpaque || !m.Textures[assets.SlotMetallicRoughness].Texture.IsZero() {
+	if !p.virtual || g.IsZero() || m.Shader != assets.ShaderPBR || m.AlphaMode != assets.AlphaOpaque || !m.Textures[assets.SlotMetallicRoughness].Texture.IsZero() || m.Textures[assets.SlotBaseColor].TexCoord != 0 {
 		return gfx.TextureData{}, 0
 	}
 	e := p.requestTexture(g)

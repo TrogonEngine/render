@@ -31,6 +31,19 @@ struct VSIn {
 #include "morph.wgsl"
 #endif
 
+#ifdef TROGON_VERTEX_EXTRA
+// The extra attributes of a mesh with a second UV set and vertex colours
+// (vertex layout 1): the UV set's two floats, then the colour as two
+// pack2x16unorm words.
+fn extra_uv1(extra: vec4<u32>) -> vec2<f32> {
+    return bitcast<vec2<f32>>(extra.xy);
+}
+
+fn extra_color(extra: vec4<u32>) -> vec4<f32> {
+    return vec4<f32>(unpack2x16unorm(extra.z), unpack2x16unorm(extra.w));
+}
+#endif
+
 fn model_of(in: VSIn) -> mat4x4<f32> {
     let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
 #ifdef SKINNED

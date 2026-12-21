@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.1.0-alpha.10 - 2026-12-20
+
+### Changed
+
+- Track sparse scene edits, share GPU poses and refit moving ray geometry ([#69](https://github.com/TrogonEngine/render/pull/69))
+- Bin lights on Vulkan, reuse animated geometry and shadows, and reduce GI leaks ([#65](https://github.com/TrogonEngine/render/pull/65))
+- Automate mesh GI, filter probe lighting and refit GPU trees ([#64](https://github.com/TrogonEngine/render/pull/64))
+- Trace animated and transparent meshes, update GI probes and stream scene assets ([#63](https://github.com/TrogonEngine/render/pull/63))
+- Blend PBR decals, support custom morph materials and reclaim scene uploads ([#62](https://github.com/TrogonEngine/render/pull/62))
+- Reduce joint upload copies and accelerate ray tracing bounds and BVH packing ([#61](https://github.com/TrogonEngine/render/pull/61))
+- Stream mesh uploads and guard device recovery and UI rendering ([#60](https://github.com/TrogonEngine/render/pull/60))
+- Stage geometry uploads and reuse sorted draw ranges ([#59](https://github.com/TrogonEngine/render/pull/59))
+- Reduce streamed mesh uploads and BVH construction costs ([#57](https://github.com/TrogonEngine/render/pull/57))
+- Reduce instance packing work for moving forests ([#55](https://github.com/TrogonEngine/render/pull/55))
+- Wait for offscreen warmup and pace browser ray builds on main ([#53](https://github.com/TrogonEngine/render/pull/53))
+- Prevent unused ray builds and timer stalls in browser games ([#51](https://github.com/TrogonEngine/render/pull/51))
+- Connect Trogon Render to the GitHub Pages guides ([#48](https://github.com/TrogonEngine/render/pull/48))
+- Smooth soft shadows and speed up forest and skinned instance preparation ([#47](https://github.com/TrogonEngine/render/pull/47))
+- Reduce CPU cost of preparing animated shadow casters ([#46](https://github.com/TrogonEngine/render/pull/46))
+- Smooth indoor shadows and reuse frustum calculations across render passes ([#44](https://github.com/TrogonEngine/render/pull/44))
+
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0-alpha.9...v0.1.0-alpha.10)
+
 ## v0.1.0-alpha.9 - 2026-12-18
 
 ### Changed

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -49,6 +50,7 @@ type automaticGI struct {
 	remaining      int
 	warned, active bool
 	seed           *gfx.IrradianceVolume
+	poseRevision   uint64
 }
 
 func (g *automaticGI) init() {
@@ -221,8 +223,38 @@ func (r *Renderer) updateAutomaticGI(p *gfx.FramePacket) error {
 		g.src.Specular = c.Specular
 	}
 	g.seed = p.Environment.Irradiance
-	left, err := r.UpdateSceneGI(p, g.scene, g.src, c.ProbeBudget)
-	g.seed = nil
+	defer func() { g.seed = nil }()
+	a, src := &r.animation, g.src
+	if a.gpu && !a.giFailed {
+		skin, err := a.giSkin(r, p, g)
+		if err != nil {
+			if errors.Is(err, gfx.ErrDeviceLost) {
+				return err
+			}
+			a.giFailed = true
+		} else {
+			src.Skin = skin
+		}
+	}
+	original := p.Joints
+	update := func() (int, error) {
+		if a.gpu && a.giFailed {
+			p.Joints = a.giJoints(p, g)
+		}
+		left, err := r.UpdateSceneGI(p, g.scene, src, c.ProbeBudget)
+		p.Joints = original
+		return left, err
+	}
+	before := a.before
+	left, err := update()
+	if src.Skin != nil && errors.Is(err, gfx.ErrUnsupported) {
+		// The builder or descriptor buffer exceeded this device's limits.
+		// A discarded GI command list cannot provide the raster palette.
+		a.giFailed, a.before = true, before
+		a.stats.Dispatches, a.stats.GITriangles, a.stats.GIPoseDispatches = 0, 0, 0
+		src.Skin = nil
+		left, err = update()
+	}
 	if err != nil {
 		return err
 	}
@@ -278,6 +310,7 @@ func (r *Renderer) SetGIAbsorption(id gfx.MaterialID, coefficient mgl32.Vec3) er
 			return fmt.Errorf("render: invalid glass absorption")
 		}
 	}
+	r.invalidateResident()
 	if coefficient == (mgl32.Vec3{}) {
 		delete(src.Absorption, id)
 		return nil
