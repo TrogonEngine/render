@@ -165,7 +165,7 @@ func (s *gpuLight) Encode(b []byte) {
 	}
 }
 
-// gpuProbe is WGSL struct Probe (types.wgsl:15).
+// gpuProbe is WGSL struct Probe (types.wgsl:19).
 type gpuProbe struct {
 	CenterIntensity mgl32.Vec4
 	BoxMinLayer     mgl32.Vec4
@@ -189,7 +189,7 @@ func (s *gpuProbe) Encode(b []byte) {
 	}
 }
 
-// gpuFrame is WGSL struct Frame (types.wgsl:22).
+// gpuFrame is WGSL struct Frame (types.wgsl:26).
 type gpuFrame struct {
 	ViewProj       mgl32.Mat4
 	View           mgl32.Mat4
@@ -489,7 +489,7 @@ func (s *gpuFrame) Encode(b []byte) {
 	putF32(b[3044:], s.TemporalWeight)
 }
 
-// gpuMaterial is WGSL struct Material (types.wgsl:94).
+// gpuMaterial is WGSL struct Material (types.wgsl:98).
 type gpuMaterial struct {
 	WindBend  mgl32.Vec4
 	BaseColor mgl32.Vec4
@@ -529,7 +529,7 @@ func (s *gpuMaterial) Encode(b []byte) {
 	}
 }
 
-// gpuBvhNode is WGSL struct BvhNode (types.wgsl:107).
+// gpuBvhNode is WGSL struct BvhNode (types.wgsl:111).
 type gpuBvhNode struct {
 	Bmin        mgl32.Vec3
 	LeftOrFirst uint32
@@ -553,7 +553,7 @@ func (s *gpuBvhNode) Encode(b []byte) {
 	putU32(b[28:], s.Count)
 }
 
-// gpuRtInstance is WGSL struct RtInstance (types.wgsl:116).
+// gpuRtInstance is WGSL struct RtInstance (types.wgsl:120).
 type gpuRtInstance struct {
 	Inv0    mgl32.Vec4
 	Inv1    mgl32.Vec4
@@ -585,7 +585,7 @@ func (s *gpuRtInstance) Encode(b []byte) {
 	}
 }
 
-// gpuCullMeshlet is WGSL struct CullMeshlet (types.wgsl:125).
+// gpuCullMeshlet is WGSL struct CullMeshlet (types.wgsl:129).
 type gpuCullMeshlet struct {
 	Sphere mgl32.Vec4
 	Cone   mgl32.Vec4
@@ -613,7 +613,7 @@ func (s *gpuCullMeshlet) Encode(b []byte) {
 	}
 }
 
-// gpuCullJob is WGSL struct CullJob (types.wgsl:134).
+// gpuCullJob is WGSL struct CullJob (types.wgsl:138).
 type gpuCullJob struct {
 	Transform mgl32.Mat4
 	Meshlets  [4]uint32
@@ -643,7 +643,7 @@ func (s *gpuCullJob) Encode(b []byte) {
 	}
 }
 
-// gpuHzbInfo is WGSL struct HzbInfo (types.wgsl:144).
+// gpuHzbInfo is WGSL struct HzbInfo (types.wgsl:148).
 type gpuHzbInfo struct {
 	Levels [16][4]uint32
 	Params [4]uint32
@@ -669,7 +669,7 @@ func (s *gpuHzbInfo) Encode(b []byte) {
 	}
 }
 
-// gpuHzbStep is WGSL struct HzbStep (types.wgsl:151).
+// gpuHzbStep is WGSL struct HzbStep (types.wgsl:155).
 type gpuHzbStep struct {
 	Src [4]uint32
 	Dst [4]uint32
@@ -689,7 +689,7 @@ func (s *gpuHzbStep) Encode(b []byte) {
 	}
 }
 
-// gpuBloomPass is WGSL struct BloomPass (types.wgsl:160).
+// gpuBloomPass is WGSL struct BloomPass (types.wgsl:164).
 type gpuBloomPass struct {
 	Texel  mgl32.Vec4
 	Bounds mgl32.Vec4
@@ -709,7 +709,7 @@ func (s *gpuBloomPass) Encode(b []byte) {
 	}
 }
 
-// gpuCasterBlock is WGSL struct CasterBlock (types.wgsl:166).
+// gpuCasterBlock is WGSL struct CasterBlock (types.wgsl:170).
 type gpuCasterBlock struct {
 	Span [4]uint32
 	Draw [4]uint32
@@ -729,7 +729,7 @@ func (s *gpuCasterBlock) Encode(b []byte) {
 	}
 }
 
-// gpuShadowPass is WGSL struct ShadowPass (types.wgsl:173).
+// gpuShadowPass is WGSL struct ShadowPass (types.wgsl:177).
 type gpuShadowPass struct {
 	ViewProj mgl32.Mat4
 	Reach    mgl32.Vec4
@@ -755,7 +755,7 @@ func (s *gpuShadowPass) Encode(b []byte) {
 	}
 }
 
-// gpuEnvPass is WGSL struct EnvPass (types.wgsl:180).
+// gpuEnvPass is WGSL struct EnvPass (types.wgsl:184).
 type gpuEnvPass struct {
 	SkyZenith  mgl32.Vec4
 	SkyHorizon mgl32.Vec4
@@ -789,7 +789,7 @@ func (s *gpuEnvPass) Encode(b []byte) {
 	}
 }
 
-// gpuBlitPass is WGSL struct BlitPass (types.wgsl:189).
+// gpuBlitPass is WGSL struct BlitPass (types.wgsl:193).
 type gpuBlitPass struct {
 	Origin mgl32.Vec4
 }
@@ -805,7 +805,7 @@ func (s *gpuBlitPass) Encode(b []byte) {
 	}
 }
 
-// gpuSurfaceBox is WGSL struct SurfaceBox (types.wgsl:195).
+// gpuSurfaceBox is WGSL struct SurfaceBox (types.wgsl:199).
 type gpuSurfaceBox struct {
 	Inv0   mgl32.Vec4
 	Inv1   mgl32.Vec4
@@ -837,7 +837,7 @@ func (s *gpuSurfaceBox) Encode(b []byte) {
 	}
 }
 
-// gpuSurfaceDecals is WGSL struct SurfaceDecals (types.wgsl:203).
+// gpuSurfaceDecals is WGSL struct SurfaceDecals (types.wgsl:207).
 type gpuSurfaceDecals struct {
 	Boxes [8]gpuSurfaceBox
 	Count uint32
@@ -855,7 +855,7 @@ func (s *gpuSurfaceDecals) Encode(b []byte) {
 	putU32(b[640:], s.Count)
 }
 
-// gpuShadowFace is WGSL struct ShadowFace (types.wgsl:211).
+// gpuShadowFace is WGSL struct ShadowFace (types.wgsl:215).
 type gpuShadowFace struct {
 	Matrix mgl32.Mat4
 	Params mgl32.Vec4
@@ -881,7 +881,7 @@ func (s *gpuShadowFace) Encode(b []byte) {
 	}
 }
 
-// gpuShadowTable is WGSL struct ShadowTable (types.wgsl:216).
+// gpuShadowTable is WGSL struct ShadowTable (types.wgsl:220).
 type gpuShadowTable struct {
 	Faces [96]gpuShadowFace
 }
@@ -1541,6 +1541,7 @@ func layoutLitPass() gfx.BindGroupLayoutDesc {
 		{Binding: 10, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 		{Binding: 11, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
 		{Binding: 12, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 9216},
+		{Binding: 13, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
 	}}
 }
 
@@ -1559,6 +1560,7 @@ type litPassBindings struct {
 	RtReflections gfx.TextureID // @binding(10) rt_reflections: texture_2d<f32>
 	GiProbes      gfx.BufferID  // @binding(11) gi_probes: array<vec4<f32>, 0>
 	ShadowTable   gfx.BufferID  // @binding(12) shadow_table: ShadowTable
+	LtcTable      gfx.BufferID  // @binding(13) ltc_table: array<vec4<u32>, 0>
 }
 
 // entries returns the bind-group entries, in binding order.
@@ -1577,6 +1579,7 @@ func (r *litPassBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 10, Texture: r.RtReflections},
 		{Binding: 11, Buffer: r.GiProbes, Size: 0},
 		{Binding: 12, Buffer: r.ShadowTable, Size: 9216},
+		{Binding: 13, Buffer: r.LtcTable, Size: 0},
 	}
 }
 
@@ -1695,6 +1698,56 @@ func (r *pageComputeBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Buffer: r.PageInput, Size: 0},
 		{Binding: 1, Buffer: r.PageArgs, Size: 0},
+	}
+}
+
+// groupParticleLook is the bind group particle_look.wgsl declares its bindings in.
+const groupParticleLook = 2
+
+// layoutParticleLook is the layout of the bindings declared in particle_look.wgsl.
+func layoutParticleLook() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "particle_look", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingSampler},
+	}}
+}
+
+// particleLookBindings are the resources of the bindings declared in particle_look.wgsl.
+type particleLookBindings struct {
+	LookTexture gfx.TextureID // @binding(0) look_texture: texture_2d<f32>
+	LookSampler gfx.SamplerID // @binding(1) look_sampler: sampler
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *particleLookBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Texture: r.LookTexture},
+		{Binding: 1, Sampler: r.LookSampler},
+	}
+}
+
+// groupParticleScene is the bind group particle_scene.wgsl declares its bindings in.
+const groupParticleScene = 3
+
+// layoutParticleScene is the layout of the bindings declared in particle_scene.wgsl.
+func layoutParticleScene() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "particle_scene", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+	}}
+}
+
+// particleSceneBindings are the resources of the bindings declared in particle_scene.wgsl.
+type particleSceneBindings struct {
+	SceneDistance gfx.TextureID // @binding(0) scene_distance: texture_2d<f32>
+	ParticleLooks gfx.BufferID  // @binding(1) particle_looks: array<vec4<f32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *particleSceneBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Texture: r.SceneDistance},
+		{Binding: 1, Buffer: r.ParticleLooks, Size: 0},
 	}
 }
 

@@ -260,6 +260,7 @@ type Renderer struct {
 	quadOrder                 []quadDepth
 	quadRuns                  []quadRun                     // this frame's draws, view by view
 	particles                 map[gfx.ParticleShader]string // particle shader to program
+	looks                     particleLooks                 // textures, atlases, flipbooks and softness of the looks
 	instLOD                   []uint8                       // each instance's level this frame
 	mirror                    []bool                        // each instance's transform mirrors (negative determinant) this frame
 	spheres                   []mgl32.Vec4                  // each instance's world bounding sphere this frame
@@ -452,6 +453,9 @@ func (r *Renderer) init() error {
 		return fmt.Errorf("render: %w", err)
 	}
 	if r.builtins {
+		if err := r.looks.create(r); err != nil {
+			return fmt.Errorf("render: %w", err)
+		}
 		for _, e := range []struct {
 			order gfx.PassOrder
 			pass  gfx.Pass
@@ -465,6 +469,7 @@ func (r *Renderer) init() error {
 			{passDecals, decalPass{r}},
 			{gfx.PassSky, skyPass{r}},
 			{passFog, fogPass{r}},
+			{passParticleDepth, particleDepthPass{r}},
 			{gfx.PassTransparent, transparentPass{r}},
 			{gfx.PassTransparent, quadPass{r}},
 			{gfx.PassPost, lensPass{r}},
@@ -1888,6 +1893,7 @@ func (r *Renderer) Close() error {
 		r.freeTargets(&r.views[i], false)
 	}
 	r.Defer(r.hud.texture.Resource())
+	r.looks.free(r)
 	r.shared.free(r)
 	r.rt.free(r)
 	r.gi.free(r)

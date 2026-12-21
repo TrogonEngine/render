@@ -11,13 +11,23 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
+// A single indirect draw cannot change its texture between billboards.
+type mixedQuadKey struct {
+	pipe gfx.PipelineKey
+	look gfx.BindGroupID
+}
+
+func (q *quadRun) mixedKey() mixedQuadKey {
+	return mixedQuadKey{q.key, q.look}
+}
+
 type mixedTransparency struct {
 	layout            gfx.BindGroupLayoutID
 	sort, merge, emit gfx.PipelineID
 	failed            bool
 	staging, blocks   []byte
 	groups            []mixedGroup
-	quads             map[gfx.PipelineKey]int
+	quads             map[mixedQuadKey]int
 	plan              mixedPlan
 }
 
@@ -274,13 +284,13 @@ func (s *mixedTransparency) encodeWorld(r *Renderer, ctx *gfx.PassContext) (bool
 		if q.view != ctx.ViewIndex {
 			continue
 		}
-		if _, found := s.quads[q.key]; found {
+		if _, found := s.quads[q.mixedKey()]; found {
 			continue
 		}
 		if s.quads == nil {
-			s.quads = make(map[gfx.PipelineKey]int)
+			s.quads = make(map[mixedQuadKey]int)
 		}
-		s.quads[q.key] = len(s.groups)
+		s.quads[q.mixedKey()] = len(s.groups)
 		s.groups = append(s.groups, mixedGroup{index: -1 - run})
 	}
 	if !s.plan.fixed(n, len(s.groups), largest) {
@@ -310,7 +320,7 @@ func (s *mixedTransparency) encodeWorld(r *Renderer, ctx *gfx.PassContext) (bool
 		if q.view != ctx.ViewIndex {
 			continue
 		}
-		group := uint32(s.quads[q.key])
+		group := uint32(s.quads[q.mixedKey()])
 		for j := range q.size {
 			at := q.first + j
 			pos := r.quadLayers[at]
@@ -344,12 +354,12 @@ func (s *mixedTransparency) encode(r *Renderer, ctx *gfx.PassContext, draws []tr
 		if i == 0 || draws[i-1].group != d.group {
 			group = len(s.groups)
 			if d.group < 0 {
-				key := r.quadRuns[-1-d.group].key
+				key := r.quadRuns[-1-d.group].mixedKey()
 				if id, ok := s.quads[key]; ok {
 					group = id
 				} else {
 					if s.quads == nil {
-						s.quads = make(map[gfx.PipelineKey]int)
+						s.quads = make(map[mixedQuadKey]int)
 					}
 					s.quads[key] = group
 				}
@@ -490,6 +500,9 @@ func (buf *mixedBuffers) draw(r *Renderer, ctx *gfx.PassContext, groups []mixedG
 		}
 		offset := uint64(i) * casterDrawBytes
 		if g.index < 0 {
+			c.SetBindGroup(2, r.quadRuns[-1-g.index].look)
+			// A preceding mesh can use group 3 for skin or morph data.
+			c.SetBindGroup(3, r.looks.sceneGroup(r.cur))
 			c.SetVertexBuffer(0, buf.output, 0)
 			c.DrawIndirect(buf.args, offset)
 		} else {

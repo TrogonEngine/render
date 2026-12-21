@@ -270,7 +270,7 @@ func (c *compute) upload(s *Scene, budget int) error {
 		c.row(l.Position, math.Float32bits(l.range2))
 		c.row(l.Color, math.Float32bits(l.Intensity))
 		c.row(l.dir, math.Float32bits(l.outerCos))
-		c.row(mgl32.Vec3{l.invSpan}, 0)
+		c.row(mgl32.Vec3{l.invSpan, l.spread, l.sides}, 0)
 	}
 	if len(w.lamps) == 0 {
 		c.scratch = append(c.scratch, make([]byte, 64)...)

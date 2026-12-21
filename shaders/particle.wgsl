@@ -14,6 +14,8 @@ struct Particle {
     seconds: f32,      // since birth
     seed: f32,         // 0 to 1, the particle's own
     card: f32,         // 1 for a surface with its own axes, else 0
+    texel: vec4<f32>,  // the look's texture at uv, in its atlas frame; white without one
+    textured: f32,     // 1 when the look has a texture, else 0
 };
 
 struct Surface {
