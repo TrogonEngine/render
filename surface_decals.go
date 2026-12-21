@@ -24,6 +24,7 @@ type surfaceState struct {
 	material          gfx.MaterialID
 	count, restricted int
 	data              [gpuSurfaceDecalsSize]byte
+	resident          []byte
 }
 
 // SetSurfaceDecals routes selected packet decals to the rigid PBR shader.
@@ -125,6 +126,7 @@ func (s *surfaceState) prepare(r *Renderer, p *gfx.FramePacket) error {
 			return err
 		}
 		s.buffer = buf
+		s.resident = s.resident[:0]
 	}
 	if s.group == 0 || id != s.material {
 		m, _ := r.material(id)
@@ -144,7 +146,8 @@ func (s *surfaceState) prepare(r *Renderer, p *gfx.FramePacket) error {
 	}
 	u.Encode(s.data[:])
 	s.count = int(u.Count)
-	return r.dev.WriteBuffer(s.buffer, 0, s.data[:])
+	// The uniform consists of vec4 rows plus a final row for the count.
+	return writeResidentRecords(r.dev, s.buffer, &s.resident, s.data[:], 16)
 }
 
 // Split only batches containing a boundary between eligible and excluded

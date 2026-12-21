@@ -47,6 +47,9 @@ type lightBuffers struct {
 	onGPU                     bool
 	lights, clusters, indices gfx.BufferID
 
+	// Mirrors contain only records successfully written to these buffers.
+	residentLights, residentClusters, residentIndices []byte
+
 	lightData   []byte                 // gpuLight per light
 	clusterData [clusterCount * 8]byte // word offset and occupancy per cluster
 	indexData   []byte                 // light masks, by cluster
@@ -90,6 +93,9 @@ func (s clusterSpan) empty() bool { return s.x1 < s.x0 || s.y1 < s.y0 || s.z1 < 
 
 func (lb *lightBuffers) create(dev gfx.Device, label string, budget int) error {
 	lb.words = clusterWords(budget)
+	lb.residentLights = lb.residentLights[:0]
+	lb.residentClusters = lb.residentClusters[:0]
+	lb.residentIndices = lb.residentIndices[:0]
 	lb.pending = true
 	var err error
 	for _, b := range []struct {
@@ -368,20 +374,16 @@ func (lb *lightBuffers) fill() {
 
 // upload writes the arrays to the buffers.
 func (lb *lightBuffers) upload(dev gfx.Device) error {
-	if len(lb.lightData) > 0 {
-		if err := dev.WriteBuffer(lb.lights, 0, lb.lightData); err != nil {
-			return err
-		}
+	if err := writeResidentRecords(dev, lb.lights, &lb.residentLights, lb.lightData, gpuLightSize); err != nil {
+		return err
 	}
 	if lb.onGPU || !lb.pending {
 		return nil
 	}
-	if len(lb.indexData) > 0 {
-		if err := dev.WriteBuffer(lb.indices, 0, lb.indexData); err != nil {
-			return err
-		}
+	if err := writeResidentRecords(dev, lb.indices, &lb.residentIndices, lb.indexData, 4); err != nil {
+		return err
 	}
-	if err := dev.WriteBuffer(lb.clusters, 0, lb.clusterData[:]); err != nil {
+	if err := writeResidentRecords(dev, lb.clusters, &lb.residentClusters, lb.clusterData[:], 8); err != nil {
 		return err
 	}
 	lb.pending = false
