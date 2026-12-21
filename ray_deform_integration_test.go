@@ -120,3 +120,54 @@ func TestNativeRayDeformation(t *testing.T) {
 		t.Fatal("mesh retained corner buffers")
 	}
 }
+
+// A single deformed triangle is shared by two placements. On each refit
+// both must receive the new BLAS address, leaving the static instances alone.
+func TestNativeRaySharedStream(t *testing.T) {
+	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("requires Vulkan ray queries")
+	}
+	s := newStage(t, 64, 64, Config{AntiAliasing: AAOff, HardwareRayQueries: true,
+		DynamicGI: GIConfig{Enabled: true, Rays: 8, ProbeBudget: 1}})
+	requireRayDevice(t, s)
+	r, p := s.r, s.p
+	p.Environment.RayTracing = true
+	var calls int
+	stream, err := r.NewDeformationStream(cube(), streamEffect(&calls))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	rest := s.mesh(cube())
+	for i := range 10 {
+		mesh := rest
+		if i == 1 || i == 8 {
+			mesh = stream.Mesh()
+		}
+		p.Instances = append(p.Instances, gfx.Instance{Mesh: mesh, Transform: mgl32.Translate3D(float32(i)-5, 0, -6), Color: mgl32.Vec4{1, 1, 1, 1}})
+	}
+	s.draw()
+	scene := NewScene(p)
+	for i, z := range []float32{.25, -.5, .75} {
+		if err := stream.Update(uint64(i), mgl32.Vec4{z}); err != nil {
+			t.Fatal(err)
+		}
+		if drew, err := r.RenderScene(scene); err != nil || !drew {
+			t.Fatal(drew, err)
+		}
+		if !stream.GPU() || !r.HardwareRayQueriesActive() || !r.rt.gpu.enabled || !r.autoGI.active || r.autoGI.hostDeformation || calls != 0 {
+			t.Fatalf("frame %d lost GPU deformation, host calls=%d stats=%+v", i, calls, r.RayBuildStats())
+		}
+		patch := &r.rt.delta.placements
+		if i > 0 && (r.RayBuildStats().Refit != 1 || r.RayInstancesVisited() != 2 || len(patch.values) != 2 || len(patch.dirty) != 2) {
+			t.Fatalf("frame %d shared refit: %+v visited=%d slots=%v", i, r.RayBuildStats(), r.RayInstancesVisited(), patch.dirty)
+		}
+		var data [rayTriangleSize]byte
+		if err := r.dev.(gfx.BufferReader).ReadBuffer(r.rt.blasTris, r.rt.staticTris, data[:]); err != nil {
+			t.Fatal(err)
+		}
+		if got := rayPosition(data[:])[2]; got != z {
+			t.Fatalf("frame %d BLAS vertex z=%v, want %v", i, got, z)
+		}
+	}
+}

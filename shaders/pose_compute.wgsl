@@ -93,6 +93,34 @@ fn pose_blend(a: mat4x4<f32>, b: mat4x4<f32>, w: f32) -> mat4x4<f32> {
                         mix(a[2], b[2], w), mix(a[3], b[3], w));
 }
 
+// Small errors in native trigonometric instructions accumulate as scale
+// drift along deep joint chains. Reduce to the nearest quarter turn and
+// evaluate both terms on [-pi/4, pi/4] using the same reduced angle.
+fn joint_sincos(angle: f32) -> vec2<f32> {
+    if (abs(angle) > 131072.0) {
+        return normalize(vec2<f32>(sin(angle), cos(angle)));
+    }
+    let k = round(angle * 0.63661977237);
+    // Split pi/2 so the first two products (201*k and 127*k
+    // scaled by powers of two) are exact for |k| <= 83443.
+    let hi = angle - k * 1.5703125;
+    let x = (hi - k * 0.000484466552734375) + k * 0.00000063975783782;
+    let z = x * x;
+    // Horner evaluation of sin(x)/x and cos(x) in parallel.
+    var p = vec2<f32>(-1.0/39916800.0, -1.0/3628800.0);
+    p = vec2<f32>( 1.0/362880.0,  1.0/40320.0) + z * p;
+    p = vec2<f32>(-1.0/5040.0,   -1.0/720.0) + z * p;
+    p = vec2<f32>( 1.0/120.0,     1.0/24.0) + z * p;
+    p = vec2<f32>(-1.0/6.0,      -1.0/2.0) + z * p;
+    let s = x + x * z * p.x;
+    let c = 1.0 + z * p.y;
+    let quadrant = i32(k) & 3;
+    if (quadrant == 1) { return vec2<f32>(c, -s); }
+    if (quadrant == 2) { return vec2<f32>(-s, -c); }
+    if (quadrant == 3) { return vec2<f32>(-c, s); }
+    return vec2<f32>(s, c);
+}
+
 fn pose_local(actor: u32, joint: u32, count: u32, cycle: f32) -> mat4x4<f32> {
     let controls = 1u + count + 2u * actor;
     let low = pose_input[controls];
@@ -116,13 +144,14 @@ fn pose_local(actor: u32, joint: u32, count: u32, cycle: f32) -> mat4x4<f32> {
         } else {
             var scale = clamp(weight, -1.0, 1.0);
             if (params[2].w != 0.0) {
-                scale = scale * sin(6.28318530718 * phase);
+                scale = scale * joint_sincos(6.28318530718 * phase).x;
             }
             let axis = params[0].xyz;
             let pivot = params[1].xyz;
             let angle = scale * params[0].w;
-            let s = sin(angle);
-            let c = cos(angle);
+            let sc = joint_sincos(angle);
+            let s = sc.x;
+            let c = sc.y;
             let moved = rotate_joint(local[3].xyz - pivot, axis, s, c) + pivot + params[2].xyz * scale;
             local = mat4x4<f32>(
                 vec4<f32>(rotate_joint(local[0].xyz, axis, s, c), 0.0),

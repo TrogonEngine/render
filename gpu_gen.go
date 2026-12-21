@@ -1263,7 +1263,7 @@ func layoutCameraSortCompute() gfx.BindGroupLayoutDesc {
 type cameraSortComputeBindings struct {
 	SortFrame  gfx.BufferID // @binding(0) sort_frame: Frame
 	SortBlocks gfx.BufferID // @binding(1) sort_blocks: array<CasterBlock, 0>
-	SortBounds gfx.BufferID // @binding(2) sort_bounds: array<vec4<f32>, 0>
+	SortBounds gfx.BufferID // @binding(2) sort_bounds: array<vec4<u32>, 0>
 	SortSource gfx.BufferID // @binding(3) sort_source: array<u32, 0>
 	SortOutput gfx.BufferID // @binding(4) sort_output: array<u32, 0>
 	SortArgs   gfx.BufferID // @binding(5) sort_args: array<atomic<u32>, 0>
