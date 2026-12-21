@@ -195,6 +195,8 @@ type Plugin struct {
 	// acquired: when the current or last draw got its swapchain image, in
 	// Unix nanoseconds (render thread writes, update thread reads).
 	acquired atomic.Int64
+
+	drops fileDrops // OS file drags and drops
 }
 
 // hiddenAfter is how long gogpu may go without calling the draw callback
@@ -610,6 +612,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 		}
 	}()
 	p.bindInput(app.Input())
+	p.bindDrops()
 	p.gp.OnSuspended(func() { p.suspended.Store(true) })
 	p.gp.OnResumed(func() { p.suspended.Store(false) })
 
