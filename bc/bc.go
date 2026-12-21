@@ -1,7 +1,7 @@
 // Package bc decodes and encodes the block-compressed texture formats the
 // renderer accepts (decision 0003, option A: BC1, BC3, BC4, BC5 and BC7).
 // [Decode], [SampleGrid] and [AlphaPlane] also take the ETC2, EAC and ASTC
-// formats, which core/texcodec decodes.
+// formats, which core/contracts/texcodec decodes.
 //
 // Decode is the renderer's fallback for devices without
 // [gfx.FeatureTextureCompressionBC]: it turns a level into RGBA8 at
@@ -19,7 +19,7 @@ import (
 	"fmt"
 
 	"github.com/trogonengine/core/contracts/gfx"
-	"github.com/trogonengine/core/texcodec"
+	"github.com/trogonengine/core/contracts/texcodec"
 )
 
 // ErrUnsupportedMode is returned for a BC7 block in a mode other than 6.

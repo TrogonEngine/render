@@ -22,6 +22,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gogpu/gpucontext"
@@ -125,7 +126,8 @@ type Device struct {
 	adopted bool
 	// Read once for both Open and Adopt so background jobs and rebuilds
 	// keep using the same built-in shader policy.
-	crossSPIRV bool
+	crossSPIRV  bool
+	shadersDisk shaderDisk
 	// fellBack is why Open did not use the primary backend, or nil.
 	fellBack error
 	surface  gfx.Surface
@@ -142,6 +144,8 @@ type Device struct {
 	bindGroups core.Arena[bindGroupObj]
 	samplers   core.Arena[samplerObj]
 	stats      gfx.DeviceStats
+	uploaded   atomic.Uint64
+	waited     atomic.Int64
 	heap       heapReport
 
 	// Render-thread state, used by Submit, Wait and ReadTexture.
@@ -280,8 +284,11 @@ func open(cfg Config) (*Device, error) {
 	}
 	d := &Device{inst: inst, ad: ad, dev: dev, queue: dev.Queue(), devDesc: desc}
 	d.caps = adapterCaps(cfg.Backend, info)
-	d.caps.Limits, d.caps.Clamped, d.caps.Features = granted, clamped, fromFeatures(dev.Features())
+	d.caps.Limits, d.caps.Clamped, d.caps.Features = granted, clamped, grantedFeatures(dev)
 	d.crossSPIRV = crossSPIRVEnabled(d.caps.Backend)
+	if d.caps.Backend == gfx.BackendVulkan || d.crossSPIRV {
+		d.shadersDisk.dir = shaderDirectory(d.caps, d.surfFmt)
+	}
 	d.passDesc.ColorAttachments = d.colorAtt[:]
 	return d, nil
 }
@@ -392,11 +399,14 @@ func Adopt(s gfx.Surface) (*Device, error) {
 	info := ad.Info()
 	d := &Device{ad: ad, dev: dev, queue: dev.Queue(), adopted: true, surface: s, surfFmt: format}
 	d.caps = adapterCaps(backendName(info.Backend), info)
-	d.caps.Limits, d.caps.Features = gpulimits.FromLimits(dev.Limits()), fromFeatures(dev.Features())
+	d.caps.Limits, d.caps.Features = gpulimits.FromLimits(dev.Limits()), grantedFeatures(dev)
 	if err := gpulimits.CheckBaseline(d.caps.Adapter, d.caps.Limits); err != nil {
 		return nil, err
 	}
 	d.crossSPIRV = crossSPIRVEnabled(d.caps.Backend)
+	if d.caps.Backend == gfx.BackendVulkan || d.crossSPIRV {
+		d.shadersDisk.dir = shaderDirectory(d.caps, d.surfFmt)
+	}
 	d.passDesc.ColorAttachments = d.colorAtt[:]
 	return d, nil
 }
@@ -549,7 +559,7 @@ func (d *Device) WriteBuffer(id gfx.BufferID, offset uint64, data []byte) error 
 	if !ok {
 		return d.invalid(id.Resource())
 	}
-	return d.queue.WriteBuffer(b, offset, data)
+	return d.recordUpload(len(data), d.queue.WriteBuffer(b, offset, data))
 }
 
 // CreateTexture implements [gfx.Device].
@@ -668,9 +678,9 @@ func (d *Device) WriteTexture(id gfx.TextureID, mip, layer uint32, data []byte) 
 	extent := &gw.Extent3D{Width: bw * b, Height: bh * b, DepthOrArrayLayers: 1}
 	rowBytes := bw * uint32(t.format.BlockBytes())
 	if t.format.IsCompressed() && d.caps.Backend != gfx.BackendSoftware && d.caps.Backend != gfx.BackendGLES {
-		return d.copyBlocks(dst, extent, data, rowBytes, bh)
+		return d.recordUpload(len(data), d.copyBlocks(dst, extent, data, rowBytes, bh))
 	}
-	return d.queue.WriteTexture(dst, data, &gw.ImageDataLayout{BytesPerRow: rowBytes, RowsPerImage: bh}, extent)
+	return d.recordUpload(len(data), d.queue.WriteTexture(dst, data, &gw.ImageDataLayout{BytesPerRow: rowBytes, RowsPerImage: bh}, extent))
 }
 
 // copyBlocks uploads block-compressed data through a staging buffer of its
@@ -1056,7 +1066,10 @@ func (d *Device) Completed() gfx.SubmissionIndex { return gfx.SubmissionIndex(d.
 // completed yet.
 func (d *Device) Wait(i gfx.SubmissionIndex) error {
 	if d.Completed() < i {
-		if err := d.dev.WaitIdle(); err != nil {
+		start := time.Now()
+		err := d.dev.WaitIdle()
+		d.waited.Add(int64(time.Since(start)))
+		if err != nil {
 			return fmt.Errorf("wgpu: wait for submission %d: %w", i, err)
 		}
 	}
@@ -1246,4 +1259,19 @@ func compressionFeature(f gfx.TextureFormat) string {
 		return "texture-compression-astc"
 	}
 	return "texture-compression-bc"
+}
+
+func (d *Device) recordUpload(size int, err error) error {
+	if err == nil {
+		d.uploaded.Add(uint64(size))
+	}
+	return err
+}
+
+// ProfileCounters reports the submitted upload payload, live tracked bytes
+// and time blocked on outstanding submissions. No driver query or readback.
+func (d *Device) ProfileCounters() (uint64, uint64, time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.uploaded.Load(), d.stats.Memory.Total(), time.Duration(d.waited.Load())
 }

@@ -55,6 +55,10 @@ type coverageKey struct {
 	part      *rtPart
 	texture   gfx.TextureID
 	threshold float32
+	maps      [3]gfx.TextureID // base, emission, metallic/roughness
+	uv1       gfx.TextureSet
+	root      gfx.BufferID
+	clampBase bool
 }
 
 // The first word enables layered traversal. Each material header points
@@ -62,6 +66,7 @@ type coverageKey struct {
 // Instance opacity stays in the instance buffer so fading and animated
 // poses never force a texture upload.
 type rayCoverage struct {
+	tiles   rayTiles
 	warned  bool
 	buffer  gfx.BufferID
 	headers map[coverageKey]uint32
@@ -81,21 +86,34 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 		in := &p.Instances[s.instOrder[k]]
 		m, ok := r.material(in.Material)
 		key := coverageKey{}
-		if ok && (m.mask || m.blend) {
-			key.threshold = max(0, m.cutoff)
-			if m.blend {
-				key.threshold = -1
+		if ok {
+			part := &s.meshes[in.Mesh].parts[in.Submesh]
+			if m.mask || m.blend {
+				key.threshold = max(0, m.cutoff)
+				if m.blend {
+					key.threshold = -1
+				}
+				key.texture = m.maps.BaseColorTex
+				s.inst[i].Offsets[2] = math.Float32bits(m.base[3] * in.Color[3])
 			}
-			key.texture = m.maps.BaseColorTex
-			if _, ok := s.alpha[key.texture]; ok && len(s.meshes[in.Mesh].parts[in.Submesh].uv) > 0 {
-				key.part = &s.meshes[in.Mesh].parts[in.Submesh]
+			key.maps = [3]gfx.TextureID{m.rayMaps.BaseColor, m.rayMaps.Emissive, m.rayMaps.MetallicRoughness}
+			if m.virtualBase {
+				key.root, key.clampBase = m.uniform, m.clampBase
 			}
+			if len(part.extra) > 0 {
+				key.uv1 = m.rayMaps.UV1
+				key.part = part
+			}
+			if len(part.uv) > 0 && key.maps != ([3]gfx.TextureID{}) {
+				key.part = part
+			}
+		}
+		if key != (coverageKey{}) {
 			if c.active == nil {
 				c.active = make(map[coverageKey]uint32)
 			}
 			c.active[key] = c.headers[key]
 			dirty = dirty || c.active[key] == 0
-			s.inst[i].Offsets[2] = math.Float32bits(m.base[3] * in.Color[3])
 		}
 		c.keys = append(c.keys, key)
 	}
@@ -109,7 +127,8 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 			s.native.active = false
 			return nil
 		}
-		if err := r.rtEnsure(4, &c.buffer, "rt.coverage", uint64(len(c.data))); err != nil {
+		c.tiles.prepare(uint64(len(c.data)), uint64(r.dev.Caps().Limits.MinStorageBufferOffsetAlignment), min(r.cullLimit(), uint64(math.MaxUint32)), c.keys, c.active, c.data)
+		if err := r.rtEnsure(4, &c.buffer, "rt.coverage", c.tiles.end); err != nil {
 			return err
 		}
 		if err := r.dev.WriteBuffer(c.buffer, 0, c.data); err != nil {
@@ -127,7 +146,7 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool {
 	// Preflight before allocating. Count each texture and UV stream once,
 	// even when materials have different thresholds or share a submesh.
-	size := uint64(4) + uint64(len(c.active))*20
+	size := uint64(4) + uint64(len(c.active))*40
 	images := make(map[gfx.TextureID]uint32)
 	coords := make(map[*rtPart]uint32)
 	for k := range c.active {
@@ -137,7 +156,7 @@ func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool 
 			images[k.texture] = 1
 		}
 		if k.part != nil && coords[k.part] == 0 {
-			size += uint64(len(k.part.uv))
+			size += uint64(len(k.part.uv)) + uint64(len(k.part.extra))
 			coords[k.part] = 1
 		}
 	}
@@ -148,7 +167,7 @@ func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool 
 	clear(coords)
 	c.data = slices.Grow(c.data[:0], int(size))
 
-	c.data = binary.LittleEndian.AppendUint32(c.data[:0], uint32(len(c.active)))
+	c.data = binary.LittleEndian.AppendUint32(c.data[:0], 0)
 
 	for _, k := range c.keys {
 		if off, ok := c.active[k]; !ok || off != 0 {
@@ -159,13 +178,25 @@ func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool 
 		if k.part != nil && coords[k.part] == 0 {
 			coords[k.part] = uint32(len(c.data) / 4)
 			c.data = append(c.data, k.part.uv...)
+			c.data = append(c.data, k.part.extra...)
 		}
 		if len(a.pixels) != 0 && images[k.texture] == 0 {
 			images[k.texture] = uint32(len(c.data) / 4)
 			c.data = append(c.data, a.pixels...)
 		}
+		if k.texture != 0 {
+			putU32(c.data, 1)
+		}
+		var extra uint32
+		if k.part != nil && len(k.part.extra) > 0 {
+			extra = coords[k.part] + uint32(len(k.part.uv)/4)
+		}
 		c.active[k] = uint32(len(c.data) / 4)
-		for _, v := range [...]uint32{math.Float32bits(k.threshold), coords[k.part], images[k.texture], a.width, a.height} {
+		flags := uint32(k.uv1)
+		if k.clampBase {
+			flags |= 1 << 31
+		}
+		for _, v := range [...]uint32{math.Float32bits(k.threshold), coords[k.part], images[k.texture], a.width, a.height, extra, flags, 0, 0, 0} {
 			c.data = binary.LittleEndian.AppendUint32(c.data, v)
 		}
 	}

@@ -2,6 +2,7 @@
 // shader. Feature key: LIT adds the scene's light (sun and light shadows,
 // environment, irradiance volume).
 #include "frame.wgsl"
+#include "optical_weight.wgsl"
 #include "lit_pass.wgsl"
 #include "particle_look.wgsl"
 #include "particle_scene.wgsl"
@@ -28,6 +29,9 @@ struct QuadOut {
     @location(10) @interpolate(flat) extra: u32,
     // The mip level of the texture (particle_lod).
     @location(11) @interpolate(flat) lod: f32,
+#ifdef PARTICLE_MOTION
+    @location(12) prior_clip: vec4<f32>,
+#endif
 };
 
 // flipbook fills a particle's frames from the look's settings (see
@@ -60,12 +64,39 @@ fn vs_main(@builtin(vertex_index) i: u32, @location(0) center: vec3<f32>,
            @location(1) half_size: vec2<f32>, @location(2) color: vec4<f32>,
            @location(3) right: vec3<f32>, @location(4) up: vec3<f32>,
            @location(5) params: vec4<f32>, @location(6) life: vec3<f32>,
-           @location(7) spin: f32, @location(8) shading: u32, @location(9) look: u32) -> QuadOut {
+           @location(7) spin: f32, @location(8) shading: u32, @location(9) look: u32,
+#ifdef PARTICLE_MOTION
+           @location(10) old_center: vec3<f32>, @location(11) old_size: vec2<f32>,
+           @location(12) old_right: vec3<f32>, @location(13) old_up: vec3<f32>,
+           @location(14) old_spin: vec2<f32>,
+#endif
+           ) -> QuadOut {
     var corner = vec2<f32>(-1.0, -1.0);
     if (i == 1u || i == 4u || i == 5u) { corner.x = 1.0; }
     if (i == 2u || i == 3u || i == 5u) { corner.y = 1.0; }
     var out: QuadOut;
     out.local = corner;
+#ifdef PARTICLE_MOTION
+    if (old_spin.y>0.0) {
+        let local = corner*old_size;
+        if (dot(old_right,old_right)>0.0) {
+            out.prior_clip = frame.motion_previous*vec4<f32>(old_center+old_right*local.x+old_up*local.y,1.0);
+        } else {
+            let prior_eye = frame.prior_view*vec4<f32>(old_center,1.0);
+            var side = vec3<f32>(cos(old_spin.x),sin(old_spin.x),0.0);
+            var along = vec3<f32>(-side.y,side.x,0.0);
+            if (dot(old_up,old_up)>0.0) {
+                along = (frame.prior_view*vec4<f32>(old_up,0.0)).xyz;
+                side = cross(along,-prior_eye.xyz);
+                if (dot(side,side)<1e-8) {side=vec3<f32>(1.0,0.0,0.0);}
+                side = normalize(side);
+            }
+            let shift = side*local.x+along*local.y;
+            let previous = frame.proj*(prior_eye+vec4<f32>(shift,0.0));
+            out.prior_clip = previous-vec4<f32>(frame.temporal_jitter.xy*previous.w,0.0,0.0);
+        }
+    }
+#endif
     out.color = color;
     out.params = params;
     out.shading = shading;
@@ -94,7 +125,7 @@ fn vs_main(@builtin(vertex_index) i: u32, @location(0) center: vec3<f32>,
         side = normalize(side);
     }
     let offset = side * (corner.x * half_size.x) + along * (corner.y * half_size.y);
-    out.life = vec4<f32>(life, 0.0);
+    out.life = vec4<f32>(life, f32((shading >> 29u) & 1u));
     out.clip = frame.proj * (eye + vec4<f32>(offset, 0.0));
     let turn = transpose(mat3x3<f32>(frame.view[0].xyz, frame.view[1].xyz, frame.view[2].xyz));
     out.world = center + turn * offset;
@@ -179,9 +210,11 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
         sum = sum + frame.sun_color.rgb * (sun * sun_shadow(world, n, view_dist, spin));
     }
     let cl = clusters[cluster_of(pos, view_dist)];
-    for (var words = cl.y; words != 0u; words = words & (words - 1u)) {
+    var left=select(1024u,frame.pixel_lights,frame.pixel_lights>0u);
+    for (var words = cl.y; words != 0u && left>0u; words = words & (words - 1u)) {
         let word = firstTrailingBit(words);
-        for (var bits = light_index[cl.x + word]; bits != 0u; bits = bits & (bits - 1u)) {
+        for (var bits = light_index[cl.x + word]; bits != 0u && left>0u; bits = bits & (bits - 1u)) {
+            left--;
             let k = word * 32u + firstTrailingBit(bits);
             let at = lights[k].position_range;
             if (lights[k].direction_type.w > 1.5) {
@@ -195,7 +228,7 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
             let dir = d * inverseSqrt(max(dist2, 1e-6));
             // A light may sit inside the smoke: the falloff stops at 20 cm.
             let window = 1.0 - f * f;
-            var atten = scattered(n, dir, scatter) * window * window / max(dist2, 0.04);
+            var atten = scattered(n, dir, scatter) * window * window / max(dist2, 0.04) * beam_attenuation(lights[k],dir);
             var slot = lights[k].color_shadow.w;
             let spot = lights[k].direction_type;
             if (spot.w > 0.5) {
@@ -256,6 +289,13 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
             color = color * fade;
         }
     }
+#ifdef PARTICLE_MOTION
+    if (alpha<0.25) {discard;}
+    if (in.prior_clip.w<=0.0) {return vec4<f32>(0.0,0.0,0.0,-1.0);}
+    let prior_ndc = in.prior_clip.xyz/in.prior_clip.w;
+    let now = in.clip.xy*frame.viewport.zw*vec2<f32>(2.0,-2.0)+vec2<f32>(-1.0,1.0)-frame.temporal_jitter.xy;
+    return vec4<f32>(prior_ndc.xy-now,prior_ndc.z,clamp(sqrt(in.clip.z),0.0001,0.999));
+#else
     if (frame.fog.x > 0.0) {
         // What an additive particle is laid over has its fog already.
         let ray = in.world - frame.camera_pos.xyz;
@@ -266,6 +306,11 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
         }
         color = mix(color, through, fog_cover(dir, length(ray)));
     }
+    if (frame.optical_blend != 0u && !additive) {
+        if (premultiplied) { color /= max(alpha, 0.00001); }
+        return optical_weight(color, alpha);
+    }
     // Adding ignores the output's alpha: bit 31 applies it here.
     return vec4<f32>(color * select(1.0, alpha, additive), alpha);
+#endif
 }

@@ -8,7 +8,7 @@ struct Lamp {
     position_range2: vec4<f32>,
     color_intensity: vec4<f32>,
     direction_outer: vec4<f32>,
-    cone: vec4<f32>,
+    cone: vec3<f32>, profile:u32,
 };
 struct Settings {
     lo: vec3<f32>, start: u32,
@@ -181,6 +181,7 @@ fn direct(accumulated: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, throughput: vec3
         }
         if (window <= 0.0 || lobe <= 0.0) { continue; }
         let tr = visibility(pos,light,distance,skip);
+        if l.cone.z==0.0 {lobe*=beam_gain(l.profile&65535u,l.profile>>16u,-light,l.direction_outer.xyz,l.direction_outer.w);}
         let gain = tr*dot(n,light)*l.color_intensity.w*window*window*lobe/(PI*max(1e-4,d2+l.cone.y));
         sum += throughput*l.color_intensity.xyz*gain;
     }
@@ -357,6 +358,27 @@ fn support(o: vec3<f32>, lane: u32, radius: f32) {
     }
 }
 
+// Keep the visibility records at the grid node, but give radiance rays
+// clearance when the node almost touches a surface. Choose one of the six
+// measured segments so a corner cannot push the origin through a diagonal
+// wall. Stop well short of the opposing wall in narrow gaps.
+fn radiance_origin(at: vec3<f32>, cell: vec3<f32>) -> vec3<f32> {
+    var shift = vec3<f32>(0.0);
+    var best = 0.0;
+    for (var i=0u; i<3u; i++) {
+        let front = reach[i];
+        let back = reach[i+3u];
+        let clear = min(cell[i]*0.08, 0.08);
+        let distance = min(clear-min(front,back), max(front,back)*0.25);
+        if (distance>best && abs(front-back)>clear) {
+            best = distance;
+            shift = vec3<f32>(0.0);
+            shift[i] = select(-distance,distance,front>back);
+        }
+    }
+    return at+shift;
+}
+
 // Store the octahedral normal and the distance as three ten-bit values.
 // Bias the bit pattern into the normal finite f32 range. Zero stays empty.
 fn packPlane(wall: vec4<f32>, radius: f32) -> f32 {
@@ -417,7 +439,12 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let r = cfg.res;
     let count = r.x*r.y*r.z;
     let filtered = arrayLength(&probes)>count;
-    let k = (cfg.start+slot)%count;
+    let cursor = (cfg.start+slot)%count;
+    var k = cursor;
+    if (filtered) {
+        let ids = dirs[cfg.rays+cursor/4u];
+        k = u32(ids[cursor%4u]);
+    }
     let ijk = vec3<u32>(k%r.x,(k/r.x)%r.y,k/(r.x*r.y));
     let fraction = select(vec3<f32>(ijk)/vec3<f32>(max(r-vec3<u32>(1u),vec3<u32>(1u))),
                           vec3<f32>(0.5),r==vec3<u32>(1u));
@@ -437,6 +464,8 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     // Finish all reads of previous history before lane zero publishes.
     storageBarrier();
     workgroupBarrier();
+    var origin = at;
+    if (filtered && slot<cfg.budget) { origin = radiance_origin(at,cell); }
     let testingPlane = filtered && slot<cfg.budget && lane<SUPPORT_RAYS;
     var confirmed = false;
     if (testingPlane) { confirmed = confirmedPlane(lane); }
@@ -462,7 +491,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 d = vec3<f32>(d.x*u-d.z*v,d.y*y-q*z,d.y*z+q*y);
                 seed += 1664525u*(k+phase*count);
             }
-            let light = path(at,d,seed);
+            let light = path(origin,d,seed);
             let basis = vec4<f32>(0.2820947918,d.yzx*0.3257350079);
             a += basis*light.r;
             b += basis*light.g;

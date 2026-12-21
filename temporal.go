@@ -14,11 +14,15 @@ type temporalFrame struct {
 
 type temporalCamera struct {
 	lensHistory
-	jitter mgl32.Vec2
-	age    uint64
+	jitter       mgl32.Vec2
+	age          uint64
+	raySize      mgl32.Vec4
+	wind, phase  mgl32.Vec4
+	paths, flows [4]mgl32.Vec4
 }
 
 type temporalTargets struct {
+	adapterFrame   TemporalDispatch
 	generated      gfx.TextureID
 	generatedFrame uint64
 	velocity       gfx.TextureID
@@ -65,9 +69,9 @@ var temporalOffsets = [8]mgl32.Vec2{
 	{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7},
 }
 
-func (h *temporalTargets) fill(f *gpuFrame, v *gfx.View, frame uint64) {
+func (h *temporalTargets) fill(f *gpuFrame, v *gfx.View, frame uint64, multisampled bool) {
 	c := h.last
-	h.next = temporalCamera{lensHistory: lensHistory{frame, v.View, v.Proj, v.Lens.Origin, f.OutputSize, v.Target}}
+	h.next = temporalCamera{wind: f.Wind, phase: f.WindPhase, paths: f.WindPaths, flows: f.WindFlows, lensHistory: lensHistory{frame, v.View, v.Proj, v.Lens.Origin, f.OutputSize, v.Target}}
 	// Use a centred, spatially filtered first frame. Projection changes,
 	// discontinuities and missing views start a new sequence.
 	if c.frame == 0 || c.frame+1 != frame || v.Lens.Cut || c.target != v.Target || c.size != f.OutputSize || c.proj != v.Proj {
@@ -85,9 +89,22 @@ func (h *temporalTargets) fill(f *gpuFrame, v *gfx.View, frame uint64) {
 		}
 		f.TemporalClip = c.proj.Mul4(relative).Mul4(f.InvProj)
 	}
+	f.PriorWind, f.PriorWindPhase = c.wind, c.phase
+	f.PriorWindPaths, f.PriorWindFlows = c.paths, c.flows
 	f.TemporalWeight = min(.9, float32(c.age+1)/float32(c.age+2))
 	offset := temporalOffsets[c.age%uint64(len(temporalOffsets))]
-	j := mgl32.Vec2{offset[0] * f.OutputSize[2] / 8, -offset[1] * f.OutputSize[3] / 8}
+	// Cover one complete input pixel even at half resolution.
+	grid := f.OutputSize
+	if f.TemporalUpscale != 0 {
+		grid = f.Viewport
+	}
+	j := mgl32.Vec2{offset[0] * grid[2] / 8, -offset[1] * grid[3] / 8}
+	// Four coverage samples already span the pixel. Jitter within a
+	// quarter-pixel stratum to keep fine geometry from oscillating across
+	// neighbouring pixels. Upscaling still needs the full input footprint.
+	if multisampled && f.TemporalUpscale == 0 {
+		j = j.Mul(.25)
+	}
 	h.next.jitter, h.next.age = j, c.age+1
 	f.TemporalJitter = mgl32.Vec4{j[0], j[1], c.jitter[0], c.jitter[1]}
 	// Apply only to the raster camera. Culling, shadow fits and lens motion
@@ -126,7 +143,11 @@ func (r *Renderer) resolveTemporal(ctx *gfx.PassContext, t *viewTargets, group *
 		if velocity == 0 {
 			velocity = r.shared.white
 		}
-		b := temporalPassBindings{TaaMotion: velocity, TaaScene: t.edges.color, TaaDepth: t.depth, TaaPrevious: h.frames[1-h.write].color}
+		scene := t.edges.color
+		if r.fidelity != nil {
+			scene = r.fidelity.views[ctx.ViewIndex].images[0]
+		}
+		b := temporalPassBindings{TaaMotion: velocity, TaaScene: scene, TaaDepth: t.depth, TaaPrevious: h.frames[1-h.write].color}
 		id, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "taa.input", Layout: r.lay.temporalPass, Entries: b.entries()})
 		if err != nil {
 			return false, err
@@ -134,7 +155,7 @@ func (r *Renderer) resolveTemporal(ctx *gfx.PassContext, t *viewTargets, group *
 		dst.input = id
 	}
 	// On a cut, seed history but present the normal spatial AA result.
-	if r.frame.TemporalWeight > 0 {
+	if r.frame.TemporalWeight > 0 || r.adapter.Upscale != nil {
 		g, prompt := &dst.plain, r.shared.white
 		if t.surface && r.hud.scale > 0 {
 			g, prompt = &dst.hud, r.hud.texture
@@ -151,6 +172,16 @@ func (r *Renderer) resolveTemporal(ctx *gfx.PassContext, t *viewTargets, group *
 		*group = *g
 	}
 	c := ctx.Cmds
+	if r.adapter.Generate != nil || r.adapter.Upscale != nil {
+		h.adapterFrame = r.adapterFrame(ctx, t, dst)
+		if r.adapter.Upscale != nil {
+			if err := encodeAdapter(c, r.adapter.Upscale, h.adapterFrame); err != nil {
+				return false, err
+			}
+			h.encoded = true
+			return true, nil
+		}
+	}
 	c.BeginPass(gfx.RenderPassDesc{Label: "aa.temporal", Color: gfx.ColorAttachment{Target: dst.color}, Width: ctx.Width, Height: ctx.Height})
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)

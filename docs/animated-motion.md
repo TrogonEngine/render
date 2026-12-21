@@ -1,7 +1,7 @@
 # Animated motion vectors
 
 Enable `render.AATemporal` or `render.AATemporal4x` and give each moving
-opaque or alpha-masked part a stable, unique `gfx.Instance.MotionID`.
+opaque, alpha-masked or glass part a stable, unique `gfx.Instance.MotionID`.
 Submit the current transform, palette and morph range as usual. The renderer
 retains its own copy of the last submitted pose. Packet order and palette
 offsets can change every frame.
@@ -26,7 +26,108 @@ resolve share one scene-resolution RGBA16F texture. The shutter uses the
 existing sample and pixel limits. With temporal AA disabled, the lens uses
 camera motion alone.
 
-Untagged parts and blended surfaces contribute no object vectors. The pass
-does not retain previous procedural wind, particle or custom vertex shader
-state. The first tracked skin or morph in a frame also requires storage
-for the previous and current joint or active-weight streams.
+The first tracked skin or morph in a frame requires storage for the
+previous and current joint or active-weight streams. Fixed-topology GPU
+deformation streams save 12 bytes per vertex on the GPU after all views
+finish drawing. Multiple instances share the snapshot. A stream updated
+several times between frames uses its last submitted positions. Unchanged
+streams skip the capture dispatch.
+
+Give a built-in alpha billboard a stable `gfx.Billboard.MotionID`. The
+Effects system supplies these IDs automatically. They are separate from
+instance IDs. A reused emitter ID with a decreasing age, or two particles
+sharing an ID in a frame, invalidates the previous position. Additive and
+custom particle shaders have no tracked motion.
+
+Alpha-blended glass with a positive glass IOR and tracked billboards
+contribute motion in front of opaque geometry. Faint or discarded fragments
+leave the underlying motion alone. Each pixel stores one vector, so where
+several transparent layers overlap, the last participating fragment wins.
+Ordinary blended meshes, arbitrary vertex shaders and untagged objects
+receive camera motion only.
+
+Tagged parts with wind bending use each view’s previous wind velocity,
+gust, time, origin and local tunnels. A change to the material’s bending
+parameters invalidates the old pose. The first frame after a camera cut
+starts new wind history.
+
+With temporal AA active, setting the scene resolution scale to 0.5 or
+0.75 enables reconstruction from jittered input pixels. The first frame
+after a scale change or camera cut starts with spatial filtering. Later
+frames weight observations by distance to the source texel center and
+reject mismatched depth. Motion and depth sample the same raster position.
+HUD compositing occurs at output resolution after reconstruction. An
+explicit FSR 1 selection retains its own spatial upscaling path.
+
+## Optional GPU providers
+
+Call `Renderer.SetTemporalAdapter` between frames with a matching backend,
+an optional PCI vendor ID and the required feature mask. The renderer
+requires temporal AA on a physical GPU. An explicit FSR 1 selection is
+incompatible. A nil provider restores built-in processing. Changing the
+provider invalidates temporal history.
+
+The [dispatch contract](../adapter.go) borrows per-view inputs only for
+the callback. Upscale receives the internal scene, reverse-Z depth, HDR,
+camera reprojection, jitter and optional motion vectors. The prior result
+is invalid when Reset is set. Write a native-size display-linear RGBA16F
+attachment with square root of reverse-Z in alpha. Generate runs on request
+through InterpolateView with two resolved frames and writes a pre-HUD sRGB
+midpoint to RGBA8Unorm. It requires a valid pair and skips camera cuts.
+Encode all passes in the supplied list, specify the output viewport and
+leave submission to the renderer. The application owns provider pipelines.
+
+[TestPlatformDelivery](../delivery_test.go) exercises both callbacks using
+the engine's own shaders. [TestFidelityFXNative](../fidelity_test.go)
+runs the optional AMD implementation.
+
+## AMD FSR 3 on Vulkan
+
+On Linux x86-64, build the optional provider separately using CMake, a C++20
+compiler and Vulkan development libraries. The [pinned Vulkan
+port](https://github.com/FireBurn/UniversalScalers-Vulkan/tree/35cc0a591a5d828b374d198f2c12801883043bed)
+supplies the FidelityFX 3.1.6 upscaler, optical flow and interpolation.
+The Go engine loads the shared library only on request. No third-party
+runtime is bundled. See the port's [notices](https://github.com/FireBurn/UniversalScalers-Vulkan/blob/35cc0a591a5d828b374d198f2c12801883043bed/NOTICE.md)
+before redistributing a build.
+
+Run from the renderer directory with a clean checkout of that revision.
+
+```sh
+git clone https://github.com/FireBurn/UniversalScalers-Vulkan.git /tmp/usvk
+git -C /tmp/usvk checkout --detach 35cc0a591a5d828b374d198f2c12801883043bed
+tools/fsr3/build.sh /tmp/usvk /tmp/fsr3-build
+tools/fsr3/verify.sh /tmp/fsr3-build/libtrogon_fsr3.so both
+```
+
+Verification needs Vulkan tools and the Khronos validation layer. Select
+a physical device with `VK_DRIVER_FILES` when multiple drivers are installed.
+Use `upscale` in place of `both` on devices lacking unformatted storage reads.
+
+Create the renderer with `AATemporal`, no FSR 1 and a scene scale of 0.5,
+0.75 or 1. Pass an absolute path to a trusted local build. Loading a
+provider executes native code in the process. Never use a path from a scene.
+The second argument enables frame generation.
+
+```go
+if err := r.SetFSR3("/tmp/fsr3-build/libtrogon_fsr3.so", true); err != nil {
+    return err
+}
+```
+
+- Supply an SDR view with `gfx.PerspectiveReverseZ`, stable motion IDs
+  and frame duration in seconds in `FramePacket.Elapsed`. Mark cuts with
+  `View.Lens.Cut`. Each view has its own history. Resizing starts a new pair.
+- `gfx.FeatureNativeStorage` is required for upscaling. Interpolation
+  additionally requires `gfx.FeatureNativeStorageRead`. Unsupported requests
+  return an error. No CPU rendering or alternate scaler is selected.
+- The [provider](../fidelity.go) records directly into the renderer's Vulkan
+  command buffer. It converts depth, velocity and pre-HUD color on the GPU.
+  The [bridge](../tools/fsr3/provider.cpp) keeps image views alive until
+  outstanding submissions finish. SDK-private allocations are outside the
+  renderer's texture counters.
+- When enabled, interpolation runs on every rendered frame to maintain
+  optical flow. Use `r.InterpolateView(i)` after a successful draw to obtain
+  the midpoint if available. The application schedules it before the newest
+  frame and adds the HUD separately. Automatic presentation pacing is outside
+  this adapter. Call `r.SetTemporalAdapter(nil)` between frames to detach.

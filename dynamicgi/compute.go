@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/photometry"
 )
 
 //go:embed probes.wgsl
@@ -22,6 +23,7 @@ const (
 )
 
 type compute struct {
+	queue                probeQueue
 	builder              *treeBuilder
 	skin                 skinPass
 	dev                  gfx.Device
@@ -43,7 +45,7 @@ type compute struct {
 
 func newCompute(dev gfx.Device) (*compute, error) {
 	c := &compute{dev: dev, dirty: true}
-	shader, err := dev.CreateShader(&gfx.ShaderDesc{Label: "dynamicgi.paths", WGSL: geometryShader + probeShader})
+	shader, err := dev.CreateShader(&gfx.ShaderDesc{Label: "dynamicgi.paths", WGSL: geometryShader + photometry.WGSL + probeShader})
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +122,9 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 	outSize := sizes[4]
 	if c.filtered {
 		outSize *= 2
+		// Pack four exact float indices in each vector after the ray directions.
+		c.queue.init(len(s.grid.base))
+		sizes[3] += 16 * uint64((len(s.grid.base)+3)/4)
 	}
 	if sizes == c.sizes && outSize == c.outSize && out == c.out && c.group != 0 && !replan {
 		return nil
@@ -270,7 +275,7 @@ func (c *compute) upload(s *Scene, budget int) error {
 		c.row(l.Position, math.Float32bits(l.range2))
 		c.row(l.Color, math.Float32bits(l.Intensity))
 		c.row(l.dir, math.Float32bits(l.outerCos))
-		c.row(mgl32.Vec3{l.invSpan, l.spread, l.sides}, 0)
+		c.row(mgl32.Vec3{l.invSpan, l.spread, l.sides}, photometry.Pack(&l.Light))
 	}
 	if len(w.lamps) == 0 {
 		c.scratch = append(c.scratch, make([]byte, 64)...)
@@ -305,6 +310,14 @@ func (c *compute) upload(s *Scene, budget int) error {
 			c.row(d, 0)
 		}
 		if err := c.write(3, 0); err != nil {
+			return err
+		}
+	}
+	if c.filtered && (c.dirsDirty || c.queue.dirty) {
+		for _, k := range c.queue.order {
+			c.word(math.Float32bits(float32(k)))
+		}
+		if err := c.write(3, uint64(len(g.dirs))*16); err != nil {
 			return err
 		}
 	}
@@ -413,6 +426,7 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 		return g.pending, 0, err
 	}
 	c.submitted = idx
+	c.queue.dirty = false
 	if c.builder != nil {
 		c.builder.submitted(sorted)
 		if c.skin.moved {

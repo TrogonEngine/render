@@ -133,17 +133,19 @@ func (r *Renderer) exposure(p *gfx.FramePacket) float32 {
 
 // SceneOptions are the live viewport and player controls for scene reuse.
 type SceneOptions struct {
-	GPUInstances, AdaptiveInstances         bool
-	GPUClusters, VirtualShadows             bool
-	GPUShadowCulling, GPUShadowInvalidation bool
-	RedrawOnChange                          bool
+	OrderIndependentTransparency                   bool
+	PixelLights                                    int
+	GPUInstances, AdaptiveInstances                bool
+	GPUClusters, VirtualShadows, VirtualSunShadows bool
+	GPUShadowCulling, GPUShadowInvalidation        bool
+	RedrawOnChange                                 bool
 }
 
 // SceneOptions extracts the settings that can change between frames.
 func (c Config) SceneOptions() SceneOptions {
-	return SceneOptions{
+	return SceneOptions{OrderIndependentTransparency: c.OrderIndependentTransparency, PixelLights: c.PixelLights,
 		GPUInstances: c.GPUInstances, AdaptiveInstances: c.AdaptiveInstances,
-		GPUClusters: c.GPUClusters, VirtualShadows: c.VirtualShadows,
+		GPUClusters: c.GPUClusters, VirtualShadows: c.VirtualShadows, VirtualSunShadows: c.VirtualSunShadows,
 		GPUShadowCulling: c.GPUShadowCulling, GPUShadowInvalidation: c.GPUShadowInvalidation,
 		RedrawOnChange: c.RedrawOnChange,
 	}
@@ -160,11 +162,17 @@ func (r *Renderer) SetSceneOptions(o SceneOptions) error {
 	if r.cfg.ShadowSize < 2 {
 		o.VirtualShadows = false
 	}
+	if r.cfg.ShadowSize%2 != 0 {
+		o.VirtualSunShadows = false
+	}
+	if o.PixelLights < 0 || o.PixelLights > MaxLights {
+		return fmt.Errorf("render: invalid PixelLights %d", o.PixelLights)
+	}
 	old := r.SceneOptions()
 	if old == o {
 		return nil
 	}
-	if old.VirtualShadows != o.VirtualShadows || old.GPUClusters != o.GPUClusters {
+	if old.OrderIndependentTransparency != o.OrderIndependentTransparency || old.PixelLights != o.PixelLights || old.VirtualSunShadows != o.VirtualSunShadows || old.VirtualShadows != o.VirtualShadows || old.GPUClusters != o.GPUClusters {
 		for i := range r.views {
 			r.freeTargets(&r.views[i], false)
 		}
@@ -182,10 +190,16 @@ func (r *Renderer) SetSceneOptions(o SceneOptions) error {
 		r.gpuCasters.pages.free(r)
 	}
 	r.cfg.GPUInstances, r.cfg.AdaptiveInstances = o.GPUInstances, o.AdaptiveInstances
+	r.cfg.PixelLights = o.PixelLights
+	r.cfg.OrderIndependentTransparency = o.OrderIndependentTransparency
+	if o.OrderIndependentTransparency {
+		r.cache.Request(r.sceneKey(opticalKey(), false))
+	}
+	r.cfg.VirtualSunShadows = o.VirtualSunShadows
 	r.cfg.GPUClusters, r.cfg.VirtualShadows = o.GPUClusters, o.VirtualShadows
 	r.cfg.GPUShadowCulling, r.cfg.GPUShadowInvalidation = o.GPUShadowCulling, o.GPUShadowInvalidation
 	r.cfg.RedrawOnChange = o.RedrawOnChange
-	if o.VirtualShadows || o.GPUShadowInvalidation {
+	if o.VirtualShadows || o.VirtualSunShadows || o.GPUShadowInvalidation {
 		r.cache.Request(shadowClearKey())
 	}
 	if !o.RedrawOnChange {

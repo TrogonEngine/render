@@ -11,34 +11,36 @@ const (
 	// LitShader is the built-in opaque material shader: metallic-roughness
 	// PBR with shadows, image-based lighting, room probes and ambient
 	// occlusion (lit.wgsl). Materials with Shader "" use it.
-	LitShader       = "god3.pbr"
-	pickShader      = "god3.pick"
-	pickMaskShader  = "god3.pick_mask"
-	depthShader     = "god3.depth"
-	depthMaskShader = "god3.depth_mask"
-	shadowShader    = "god3.shadow"
-	shadowMask      = "god3.shadow_mask"
-	shadowClear     = "god3.shadow_clear"
-	ssaoShader      = "god3.ssao"
-	skyShader       = "god3.sky"
-	volumeShader    = "god3.atmosphere"
-	temporalShader  = "trogon.temporal"
-	airFilterShader = "trogon.air_filter"
-	spatialShader   = "trogon.spatial"
-	tonemapShader   = "god3.tonemap"
-	tonemapMSShader = "trogon.tonemap_ms"
-	rtShader        = "god3.rt_trace"
-	cullShader      = "god3.cull"
-	hzbShader       = "god3.hzb"
-	rtResolveAO     = "god3.rt_resolve_ao"
-	rtResolveRefl   = "god3.rt_resolve_refl"
-	bloomDownShader = "god3.bloom_down"
-	bloomUpShader   = "god3.bloom_up"
-	envSkyShader    = "god3.env_sky"
-	envSpecShader   = "god3.env_prefilter"
-	envIrrShader    = "god3.env_irradiance"
-	errorShader     = "god3.error"
-	blitShader      = "god3.blit"
+	LitShader        = "god3.pbr"
+	pickShader       = "god3.pick"
+	pickMaskShader   = "god3.pick_mask"
+	depthShader      = "god3.depth"
+	depthMaskShader  = "god3.depth_mask"
+	shadowShader     = "god3.shadow"
+	shadowMask       = "god3.shadow_mask"
+	shadowClear      = "god3.shadow_clear"
+	ssaoShader       = "god3.ssao"
+	skyShader        = "god3.sky"
+	opticalShader    = "trogon.optical"
+	refractionShader = "god3.refraction"
+	volumeShader     = "god3.atmosphere"
+	temporalShader   = "trogon.temporal"
+	airFilterShader  = "trogon.air_filter"
+	spatialShader    = "trogon.spatial"
+	tonemapShader    = "god3.tonemap"
+	tonemapMSShader  = "trogon.tonemap_ms"
+	rtShader         = "god3.rt_trace"
+	cullShader       = "god3.cull"
+	hzbShader        = "god3.hzb"
+	rtResolveAO      = "god3.rt_resolve_ao"
+	rtResolveRefl    = "god3.rt_resolve_refl"
+	bloomDownShader  = "god3.bloom_down"
+	bloomUpShader    = "god3.bloom_up"
+	envSkyShader     = "god3.env_sky"
+	envSpecShader    = "god3.env_prefilter"
+	envIrrShader     = "god3.env_irradiance"
+	errorShader      = "god3.error"
+	blitShader       = "god3.blit"
 )
 
 // Feature keys of [LitShader], as bits of [gfx.PipelineKey.Features].
@@ -223,6 +225,12 @@ func builtinPrograms() []builtinProgram {
 		{airFilterShader, "air_filter.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.airFilterPass}
 		}, false, nil},
+		{opticalShader, "optical.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
+		}, false, nil},
+		{refractionShader, "refraction.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
+		}, false, nil},
 		{volumeShader, "volume.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
 		}, false, nil},
@@ -235,6 +243,9 @@ func builtinPrograms() []builtinProgram {
 		{interpolateShader, "interpolate.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.temporalPass}
 		}, false, nil},
+		{fidelityShader, "fidelity.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.temporalPass}
+		}, false, []string{"DEPTH", "MOTION", "MIDPOINT"}},
 		{temporalShader, "temporal.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.temporalPass}
 		}, false, nil},
@@ -357,7 +368,7 @@ func (r *Renderer) tonemapKey(out gfx.TextureFormat) gfx.PipelineKey {
 
 func tonemapKey(out gfx.TextureFormat, fxaa bool) gfx.PipelineKey {
 	var f uint32
-	if !out.IsSRGB() {
+	if !out.IsSRGB() && out != hdrFormat {
 		f = 1 // SRGB_OUT: encode in the shader
 	}
 	if fxaa {

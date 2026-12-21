@@ -9,6 +9,8 @@ import (
 // A caller revision covers the bulk scene arrays. Keep the cheap, per-view
 // inputs separately so that moving a camera can reuse the same instance data.
 type residentViewKey struct {
+	effectTick                                  uint64
+	effectAlpha                                 float32
 	revision, world, reloads, irradiance, grain uint64
 	sun                                         gfx.DirectionalLight
 	fog                                         gfx.Fog
@@ -117,6 +119,9 @@ func (r *Renderer) viewKey(p *gfx.FramePacket, revision uint64) residentViewKey 
 		revision: revision, world: p.Revision, reloads: r.stats.Shaders.Reloads,
 		sun: p.Sun, fog: p.Fog, environment: p.Environment,
 		gi: r.DynamicGI(), passes: r.passes.seq,
+	}
+	if len(p.GPUEmitters) > 0 {
+		k.effectTick, k.effectAlpha = p.Tick, p.Alpha
 	}
 	if r.scenes.source != nil {
 		k.world = 0

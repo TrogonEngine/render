@@ -31,7 +31,7 @@ func (r *Renderer) rememberCaster(slot uint32, in *gfx.Instance, old *[instanceS
 		s.enabled = false
 		return
 	}
-	if m.joints != 0 || m.morphs != nil {
+	if m.joints != 0 || m.morphs != nil || m.dynamic || mat.margin > 0 || mat.mask {
 		s.moved = append(s.moved, slot)
 		return
 	}

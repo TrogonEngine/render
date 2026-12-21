@@ -383,7 +383,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		if _, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored); !ok && !failed {
 			return false, nil
 		}
-		if _, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading), b)); !ok {
+		if _, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading || r.cfg.VirtualSunShadows), b)); !ok {
 			return false, nil
 		}
 	}
@@ -408,6 +408,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		}
 		// The capture borrows the first sun cascade of the shared atlas.
 		r.shadowCache.layers[0].valid = false
+		clear(r.shadowCache.layers[sunPageStart : sunPageStart+4])
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: gfx.DepthAttachment{Target: s.shadowMap, Layer: 0}})
 		c.SetBindGroup(0, s.capFrameG[0])
 		c.SetBindGroup(1, s.capShadowG)

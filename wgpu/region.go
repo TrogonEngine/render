@@ -31,5 +31,5 @@ func (d *Device) WriteTextureRegion(id gfx.TextureID, x, y, width, height uint32
 	dst := gw.ImageCopyTexture{Texture: t.t, Origin: gw.Origin3D{X: x, Y: y}}
 	layout := gw.ImageDataLayout{BytesPerRow: width * 4, RowsPerImage: height}
 	size := gw.Extent3D{Width: width, Height: height, DepthOrArrayLayers: 1}
-	return d.queue.WriteTexture(&dst, data, &layout, &size)
+	return d.recordUpload(len(data), d.queue.WriteTexture(&dst, data, &layout, &size))
 }

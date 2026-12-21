@@ -334,3 +334,18 @@ The four spherical harmonic coefficients per channel approximate diffuse
 irradiance. The directional term is limited to the average term to keep
 each channel nonnegative for every unit normal. This prevents artificial
 complementary colours on the side facing away from a strong bounce.
+
+### Scheduling local edits
+
+Filtered GPU updates prioritize nearby probes after light, transform or
+material edits. A move includes the old and new positions. Up to eight
+distinct centers can influence the next dispatch. Broad edits and sunlight
+changes keep the rolling order. At least one probe and about a quarter of
+a multi-probe budget stay in age order. A single-probe budget alternates
+between local edits and age order. Each sweep still covers the whole grid
+because indirect paths can carry changes beyond a light’s direct range.
+No update reads coefficients back to the host.
+
+Visibility uses both the receiver and its normal-biased sample. When a grid node almost touches a surface, radiance rays start up to eight percent of a cell or eight centimeters away along a measured clear axis. The shift stops at a quarter of the distance to the opposite blocker. Visibility stays anchored at the grid node. This helps a thin wall block a bright
+probe even when the offset alone would cross the wall. Short obstacles
+that the visibility rays miss remain a limitation.

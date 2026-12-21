@@ -1,3 +1,5 @@
+#include "reflection_direction.wgsl"
+#include "photometry.wgsl"
 // Metallic-roughness BRDF, shadows and lights for the opaque pass.
 #include "cloud_shadow.wgsl"
 
@@ -38,16 +40,66 @@ fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse:
     return (diffuse * (vec3<f32>(1.0) - f) + spec) * radiance * nl;
 }
 
+struct Layers {
+    axis: vec3<f32>,
+    finish: vec4<f32>, // wet film, tangent stretch, sheen and clearcoat
+    transmission: vec3<f32>,
+};
+
+// Elliptical GGX distribution with height-correlated visibility. Swapping
+// the sign swaps the long and short axes without changing lobe area.
+fn brushed(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, a: f32, layers: Layers) -> f32 {
+    let stretch = layers.finish.y;
+    let aspect = sqrt(1.0 - 0.9 * abs(stretch));
+    let axes = vec2<f32>(a / aspect, a * aspect);
+    let width = max(vec2<f32>(0.001), select(axes, axes.yx, stretch < 0.0));
+    let t = layers.axis;
+    let b = cross(n, t);
+    let hw = vec3<f32>(vec2<f32>(dot(h,t), dot(h,b)) / width, dot(n,h));
+    let vw = vec3<f32>(vec2<f32>(dot(v,t), dot(v,b)) * width, dot(n,v));
+    let lw = vec3<f32>(vec2<f32>(dot(l,t), dot(l,b)) * width, dot(n,l));
+    let d = dot(hw,hw);
+    let vis = 0.5 / max(lw.z * length(vw) + max(vw.z, 1e-4) * length(lw), 1e-5);
+    return vis / (width.x * width.y * d * d);
+}
+
 // Normalized wrap approximates diffuse scattering around a terminator.
 // At zero strength the original specular and diffuse terms are unchanged.
-fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, scatter: vec4<f32>) -> vec3<f32> {
-    let surface = shade(n, v, l, radiance, diffuse, f0, rough);
-    if (scatter.w <= 0.0) { return surface; }
+fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
     let nl = dot(n, l);
+    let body = diffuse * (vec3<f32>(1.0) - layers.transmission);
+    var surface = shade(n, v, l, radiance, body, f0, rough);
+    if (nl < 0.0) {
+        surface += diffuse * layers.transmission * radiance * (-nl);
+    }
+    if (nl > 0.0 && any(layers.finish.yzw != vec3<f32>(0.0))) {
+        let h = normalize(v + l);
+        let nv = max(dot(n,v), 1e-4);
+        let nh = clamp(dot(n,h), 0.0, 1.0);
+        let vh = clamp(dot(v,h), 0.0, 1.0);
+        let a = rough * rough;
+        if (layers.finish.y != 0.0) {
+            let iso = d_ggx(nh,a) * v_smith(nv,nl,a) * PI;
+            surface += (brushed(n,v,l,h,a,layers) - iso) * f_schlick(f0,vh) * radiance * nl;
+        }
+        if (layers.finish.z > 0.0) {
+            // Charlie distribution and Neubelt visibility for woven fibres.
+            let inv = 1.0 / max(a, 0.07);
+            let cloth = (1.0 + 0.5 * inv) * pow(max(1.0 - nh*nh, 0.0), 0.5 * inv);
+            let vis = 0.25 / max(nv + nl - nv*nl, 1e-4);
+            surface += layers.finish.z * cloth * vis * sqrt(body) * radiance * nl;
+        }
+        if (layers.finish.w > 0.0) {
+            let fresnel = (0.04 + 0.96 * pow(1.0 - vh, 5.0)) * layers.finish.w;
+            let coat = d_ggx(nh, 0.04) * v_smith(nv, nl, 0.04) * PI * nl;
+            surface = mix(surface, radiance * coat, fresnel);
+        }
+    }
+    if (scatter.w <= 0.0) { return surface; }
     let wrapped = max(0.0, nl + 0.5) / 2.25;
     let delta = wrapped - max(nl, 0.0);
     let fresnel = f_schlick(f0, sqrt(clamp(0.5 + 0.5 * dot(v,l), 0.0, 1.0)));
-    return surface + diffuse * (vec3<f32>(1.0) - fresnel) * radiance * scatter.rgb * delta;
+    return surface + body * (vec3<f32>(1.0) - fresnel) * radiance * scatter.rgb * delta;
 }
 
 // Soft shadows: percentage-closer soft shadows (Fernando, NVIDIA 2005).
@@ -315,70 +367,7 @@ fn ltc_cell(c: vec4<u32>) -> vec4<f32> {
     return vec4<f32>(unpack2x16float(c.x), unpack2x16float(c.y));
 }
 
-// ltc_edge is the vector form factor of the arc from a to b, unit vectors:
-// cross(a, b) times a rational fit of acos(x) / sin(acos(x)) / 2pi.
-fn ltc_edge(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
-    let x = dot(a, b);
-    let y = abs(x);
-    let p = 0.8543985 + (0.4965155 + 0.0145206 * y) * y;
-    let q = 3.4175940 + (4.1616724 + y) * y;
-    var th = p / q;
-    if (x <= 0.0) {
-        th = 0.5 * inverseSqrt(max(1.0 - x * x, 1e-7)) - th;
-    }
-    return cross(a, b) * th;
-}
-
-// area_form_factor is the integral of the clamped cosine over the polygon
-// of count corners (around the light's front, relative to the shaded
-// point, in the frame of its normal and view) after minv; front says the
-// point is in front of the light. A polygon across the horizon is clipped
-// to it first.
-fn area_form_factor(minv: mat3x3<f32>, corners: array<vec3<f32>, 8>, count: u32, front: bool) -> f32 {
-    var p: array<vec3<f32>, 9>;
-    var lo = 1e30;
-    var hi = -1e30;
-    for (var i = 0u; i < count; i = i + 1u) {
-        p[i] = minv * corners[i];
-        lo = min(lo, p[i].z);
-        hi = max(hi, p[i].z);
-    }
-    if (hi <= 0.0) {
-        return 0.0;
-    }
-    var n = count;
-    if (lo < 0.0) {
-        // Sutherland-Hodgman against z = 0.
-        var c: array<vec3<f32>, 9>;
-        n = 0u;
-        for (var i = 0u; i < count; i = i + 1u) {
-            let a = p[i];
-            let b = p[(i + 1u) % count];
-            if (a.z >= 0.0) {
-                c[n] = a;
-                n = n + 1u;
-            }
-            if ((a.z >= 0.0) != (b.z >= 0.0)) {
-                c[n] = mix(a, b, a.z / (a.z - b.z));
-                n = n + 1u;
-            }
-        }
-        p = c;
-    }
-    var f = vec3<f32>(0.0);
-    var a = normalize(p[0]);
-    let first = a;
-    for (var i = 1u; i <= n; i = i + 1u) {
-        var b = first;
-        if (i < n) {
-            b = normalize(p[i]);
-        }
-        f = f + ltc_edge(a, b);
-        a = b;
-    }
-    // Corners around the light's front turn the other way seen from it.
-    return max(select(f.z, -f.z, front), 0.0);
-}
+#include "area_geometry.wgsl"
 
 // area_light adds the area light at index k. Its shadow is seen from its
 // centre, its front's in its slot and its back's in the next.
@@ -415,34 +404,9 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
             return vec3<f32>(0.0);
         }
     }
-    var corners: array<vec3<f32>, 8>;
-    var count = 4u;
-    let c = -to;
-    if (kind >= 4u) {
-        // An octagon of the disc's area: its corners sqrt(pi / (2 sqrt 2))
-        // of the radius out.
-        count = 8u;
-        for (var i = 0u; i < 8u; i = i + 1u) {
-            let t = f32(i) * 0.7853982;
-            corners[i] = c + (right * cos(t) + up * sin(t)) * 1.0539074;
-        }
-    } else {
-        corners[0] = c - right - up;
-        corners[1] = c + right - up;
-        corners[2] = c + right + up;
-        corners[3] = c - right + up;
-    }
-    // The frame of the normal and the view.
+    let corners = area_corners(to, right, up, kind, n, v);
+    let count = select(4u, 8u, kind >= 4u);
     let nv = dot(n, v);
-    var t1 = v - n * nv;
-    if (dot(t1, t1) < 1e-8) {
-        t1 = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9) - n * select(n.x, n.y, abs(n.x) > 0.9);
-    }
-    t1 = normalize(t1);
-    let frame_t = transpose(mat3x3<f32>(t1, cross(n, t1), n));
-    for (var i = 0u; i < count; i = i + 1u) {
-        corners[i] = frame_t * corners[i];
-    }
     // The table's cells, bilinearly: 64 roughnesses by 64 view angles.
     let at = clamp(vec2<f32>(rough, sqrt(1.0 - clamp(nv, 0.0, 1.0))), vec2<f32>(0.0), vec2<f32>(1.0)) * 63.0;
     let c0 = vec2<u32>(floor(at));
@@ -464,7 +428,7 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
 // reads each field where it is used: a light behind the surface or out of
 // reach costs one read, and fewer values are held while the shadow is
 // filtered.
-fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>) -> vec3<f32> {
+fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
     if (lights[k].direction_type.w > 1.5) {
         return area_light(k, world, n, v, diffuse, f0, rough, spin);
     }
@@ -472,12 +436,12 @@ fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     let d = at.xyz - world;
     let dist2 = max(dot(d, d), 1e-4);
     let f = dist2 / (at.w * at.w);
-    if (f >= 1.0 || (scatter.w == 0.0 && dot(n, d) <= 0.0)) {
+    if (f >= 1.0 || (scatter.w == 0.0 && !any(layers.transmission > vec3<f32>(0.0)) && dot(n, d) <= 0.0)) {
         return vec3<f32>(0.0);
     }
     let dir = d * inverseSqrt(dist2);
     let window = 1.0 - f * f;
-    var atten = window * window / dist2;
+    var atten = window * window / dist2 * beam_attenuation(lights[k],dir);
     var slot = lights[k].color_shadow.w;
     let spot = lights[k].direction_type;
     if (spot.w > 0.5) {
@@ -493,7 +457,7 @@ fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     if (atten <= 0.0) {
         return vec3<f32>(0.0);
     }
-    return shade_scatter(n, v, dir, lights[k].color_shadow.rgb * atten, diffuse, f0, rough, scatter);
+    return shade_scatter(n, v, dir, lights[k].color_shadow.rgb * atten, diffuse, f0, rough, scatter, layers);
 }
 
 // The light cluster of a pixel at a view distance.
@@ -518,74 +482,4 @@ fn box_project(world: vec3<f32>, dir: vec3<f32>, p: Probe) -> vec3<f32> {
 }
 #include "screen_shadows.wgsl"
 
-// The four angled blockers use the encoding in dynamicgi.packPlane.
-fn gi_wall_weight(wall: f32, delta: vec3<f32>, cell: vec3<f32>, radius: f32) -> f32 {
-    let bits = bitcast<u32>(wall)-0x00800000u;
-    let distance = f32(bits>>20u)*(radius/1023.0);
-    let e = vec2<f32>(f32(bits&1023u),f32((bits>>10u)&1023u))*(2.0/1023.0)-1.0;
-    var n = vec3<f32>(e,1.0-abs(e.x)-abs(e.y));
-    if (n.z<0.0) {
-        let signXY = select(vec2<f32>(-1.0),vec2<f32>(1.0),e>=vec2<f32>(0.0));
-        n = vec3<f32>((1.0-abs(e.yx))*signXY,n.z);
-    }
-    n = normalize(n);
-    let thickness = max(length(cell*n),0.001);
-    let crossed = dot(delta,n)-distance;
-    return 1.0-smoothstep(0.005,0.12,crossed/thickness);
-}
-
-// E(n)/pi from the irradiance volume at p: its probes' coefficients
-// interpolated trilinearly (clamped to the box), evaluated at n.
-fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let res = vec3<i32>(frame.gi_res.xyz);
-    let ext = frame.gi_max.xyz - frame.gi_min.xyz;
-    let top = vec3<f32>(max(res - vec3<i32>(1), vec3<i32>(0)));
-    let cell = ext/max(top,vec3<f32>(1.0));
-    let radius = length(cell);
-    // Sample on the lit side. Probes behind a curved receiver can sit
-    // inside the object and see none of the surrounding illumination.
-    let samplePos = select(p,p+n*cell*0.45,frame.gi_res.w!=0u);
-    let g = clamp((samplePos - frame.gi_min.xyz) / max(ext, vec3<f32>(1e-6)) * top, vec3<f32>(0.0), top);
-    let i0 = min(vec3<i32>(floor(g)), max(res - vec3<i32>(2), vec3<i32>(0)));
-    let f = g - vec3<f32>(i0);
-    let i1 = min(i0 + vec3<i32>(1), res - vec3<i32>(1));
-    // The basis at n, applied probe by probe: the sum is that of the
-    // interpolated coefficients, with fewer values held.
-    let basis = vec4<f32>(0.282095, 0.488603 * n.yzx);
-    var sum = vec3<f32>(0.0);
-    var total = 0.0;
-    for (var corner = 0; corner < 8; corner = corner + 1) {
-        let bit = vec3<i32>(corner & 1, (corner >> 1u) & 1, (corner >> 2u) & 1);
-        let at = select(i0, i1, bit == vec3<i32>(1));
-        let wv = select(vec3<f32>(1.0) - f, f, bit == vec3<i32>(1));
-        let k = u32(at.x + res.x * (at.y + res.y * at.z)) * 3u;
-        let c = vec3<f32>(dot(gi_probes[k], basis), dot(gi_probes[k + 1u], basis), dot(gi_probes[k + 2u], basis));
-        var weight = wv.x * wv.y * wv.z;
-        if (frame.gi_res.w != 0u) {
-            let hist = u32(res.x*res.y*res.z)*3u+k;
-            let pos = gi_probes[hist];
-            let neg = gi_probes[hist+1u];
-            if (pos.w>0.0) {
-                let delta = samplePos - (frame.gi_min.xyz+vec3<f32>(at)*cell);
-                let reach = select(neg.xyz,pos.xyz,delta>=vec3<f32>(0.0));
-                // Fade the contribution of probes across opaque walls.
-                let beyond = (abs(delta)-reach)/max(cell,vec3<f32>(0.001));
-                weight *= 1.0-smoothstep(0.01,0.23,max(beyond.x,max(beyond.y,beyond.z)));
-                // A diagonal wall can cut a cell before any single
-                // coordinate of the receiver exceeds the axial reach.
-                let walls = gi_probes[hist+2u];
-                // Keep component reads static for the native shader reader.
-                if (walls.x!=0.0) {
-                    weight *= gi_wall_weight(walls.x,delta,cell,radius);
-                    if (walls.y!=0.0) { weight *= gi_wall_weight(walls.y,delta,cell,radius); }
-                    if (walls.z!=0.0) { weight *= gi_wall_weight(walls.z,delta,cell,radius); }
-                    if (walls.w!=0.0) { weight *= gi_wall_weight(walls.w,delta,cell,radius); }
-                }
-            }
-            total += weight;
-        }
-        sum = sum + c * weight;
-    }
-    if (frame.gi_res.w != 0u) { sum /= max(total,0.1); }
-    return max(vec3<f32>(0.0), sum);
-}
+#include "irradiance.wgsl"

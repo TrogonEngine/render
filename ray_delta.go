@@ -200,8 +200,8 @@ func (r *Renderer) patchRayScene(p *gfx.FramePacket, scene *Scene, dev gfx.RayQu
 		record := r.rayRecord(in, s.geometry[k])
 		if mat, ok := r.material(in.Material); ok && (mat.mask || mat.blend) {
 			record.Offsets[2] = math.Float32bits(mat.base[3] * in.Color[3])
-			record.Offsets[3] = s.inst[slot].Offsets[3]
 		}
+		record.Offsets[3] = s.inst[slot].Offsets[3]
 		if s.inst[slot] == record {
 			continue
 		}

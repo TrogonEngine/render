@@ -8,15 +8,20 @@ import (
 )
 
 // PassSample records render-thread CPU time and recorded commands for one
-// pass in one view. Encode excludes submission, device execution and waits.
+// pass in one view. Encode includes synchronous waits and excludes frame submission.
 // A draw or dispatch counts once, even when indirect.
 type PassSample struct {
 	Name                        string
 	View                        int
 	Encode                      time.Duration
-	GPU                         time.Duration // sum of measured GPU pass intervals, only for ProfileFrame
+	GPU                         time.Duration // sum of measured GPU pass intervals, for timed captures
 	GPUIntervals                int           // zero if no pass was timed
 	Commands, Draws, Dispatches int
+	UploadBytes                 uint64 // successful host writes during the pass
+	LiveBytes                   uint64 // tracked buffer and texture bytes at pass end
+	PipelineHits                uint64
+	Wait                        time.Duration // blocked on outstanding submissions
+	Residency                   Residency
 }
 
 // SetPassProfiler installs an optional synchronous observer. Set it between
@@ -27,17 +32,28 @@ func (r *Renderer) SetPassProfiler(observe func(PassSample)) {
 }
 
 type passTimer struct {
-	begin time.Time
-	first int
+	begin  time.Time
+	first  int
+	before profileCounters
 }
 
 func (p *passTimer) start(r *Renderer) {
 	p.first = len(r.cmds.Cmds)
+	p.before = r.counters()
 	p.begin = time.Now()
 }
 
 func (p *passTimer) finish(r *Renderer, name string, view int) {
+	p.record(r, name, view, true)
+}
+
+func (p *passTimer) finishCaptureStage(r *Renderer, name string, view int) {
+	p.record(r, name, view, false)
+}
+
+func (p *passTimer) record(r *Renderer, name string, view int, observe bool) {
 	sample := PassSample{Name: name, View: view, Encode: time.Since(p.begin), Commands: len(r.cmds.Cmds) - p.first}
+	sample.measure(r, p.before)
 	for _, cmd := range r.cmds.Cmds[p.first:] {
 		switch cmd.Op {
 		case gfx.OpDraw, gfx.OpDrawIndexed, gfx.OpDrawIndirect, gfx.OpDrawIndexedIndirect:
@@ -46,7 +62,7 @@ func (p *passTimer) finish(r *Renderer, name string, view int) {
 			sample.Dispatches++
 		}
 	}
-	if r.profile != nil {
+	if observe && r.profile != nil {
 		r.profile(sample)
 	}
 	if f := r.captureProfile; f != nil {
@@ -65,6 +81,7 @@ type frameProfile struct {
 	samples []PassSample
 	starts  []int
 	readErr error
+	done    func([]PassSample, error)
 }
 
 // ProfileFrame renders one frame and returns CPU and, on devices with
@@ -130,5 +147,85 @@ func (f *frameProfile) assign(starts []int, times []time.Duration) {
 			s.GPUIntervals++
 			k++
 		}
+	}
+}
+
+type profileCounters struct {
+	uploads, live, hits uint64
+	wait                time.Duration
+}
+
+func (r *Renderer) counters() profileCounters {
+	var c profileCounters
+	if d, ok := r.dev.(interface {
+		ProfileCounters() (uint64, uint64, time.Duration)
+	}); ok {
+		c.uploads, c.live, c.wait = d.ProfileCounters()
+	} else {
+		c.live = r.dev.Stats().Memory.Total()
+	}
+	c.hits = r.cache.Stats().Hits
+	return c
+}
+
+func (s *PassSample) measure(r *Renderer, before profileCounters) {
+	after := r.counters()
+	s.UploadBytes = after.uploads - before.uploads
+	s.LiveBytes = after.live
+	s.PipelineHits = after.hits - before.hits
+	s.Wait = after.wait - before.wait
+}
+
+// CaptureNextFrame requests one timed frame during normal scene publication.
+// The callback runs on the render thread after encoding and timing readback.
+// Pass nil to cancel a pending request. Call only between frames.
+func (r *Renderer) CaptureNextFrame(done func([]PassSample, error)) error {
+	if r.inFrame || (r.captureProfile != nil && r.captureProfile.done == nil) {
+		return fmt.Errorf("render: profiling in progress")
+	}
+	if r.closed {
+		return gfx.ErrClosed
+	}
+	if done == nil {
+		r.captureProfile = nil
+		return nil
+	}
+	if r.captureProfile != nil {
+		return fmt.Errorf("render: frame capture already requested")
+	}
+	r.captureProfile = &frameProfile{done: done}
+	r.viewCache.valid = false
+	return nil
+}
+
+func (r *Renderer) finishCapture(err error) {
+	f := r.captureProfile
+	r.captureProfile = nil
+	if err == nil {
+		err = f.readErr
+	}
+	f.done(f.samples, err)
+}
+
+// Residency counts page activity across the assets used by one streaming pass.
+type Residency struct {
+	Resident, Pending, Evicted, Denied int
+}
+
+// BeginStreamingProfile times a scene extraction stage when a frame capture
+// is pending. Call the returned function with the residency counters.
+// A nil return keeps ordinary extraction free of per-frame timing and allocation.
+func (r *Renderer) BeginStreamingProfile(name string) func(Residency) {
+	f := r.captureProfile
+	if f == nil || f.done == nil {
+		return nil
+	}
+	before := r.counters()
+	begin := time.Now()
+	return func(pages Residency) {
+		s := PassSample{Name: name, View: -1, Encode: time.Since(begin), Residency: pages}
+		s.measure(r, before)
+		f.samples = append(f.samples, s)
+		f.starts = append(f.starts, 0)
 	}
 }

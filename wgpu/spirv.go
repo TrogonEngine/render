@@ -3,6 +3,7 @@
 package wgpu
 
 import (
+	"crypto/sha256"
 	"fmt"
 
 	"github.com/trogonengine/core/contracts/gfx"
@@ -21,6 +22,21 @@ func (d *Device) BuiltinSPIRV() bool {
 // and layouts. Applications should use CreateShader so the backend can
 // check their WGSL interface against the pipeline and bind groups.
 func (d *Device) CreateBuiltinShader(desc *gfx.ShaderDesc) (gfx.ShaderID, error) {
+	if !d.BuiltinSPIRV() {
+		return d.CreateShader(desc)
+	}
+	var key [32]byte
+	cache := &d.shadersDisk
+	if cache.dir != "" {
+		key = sha256.Sum256([]byte(desc.WGSL))
+		if words := cache.load(key); words != nil {
+			if id, err := d.createModule(&gw.ShaderModuleDescriptor{Label: desc.Label, SPIRV: words}); err == nil {
+				cache.hits.Add(1)
+				return id, nil
+			}
+		}
+		cache.misses.Add(1)
+	}
 	words, err := builtinshader.Compile(d.caps.Backend, d.crossSPIRV, desc.WGSL)
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: shader %q: SPIR-V: %w", desc.Label, err)
@@ -28,5 +44,9 @@ func (d *Device) CreateBuiltinShader(desc *gfx.ShaderDesc) (gfx.ShaderID, error)
 	if words == nil {
 		return d.CreateShader(desc)
 	}
-	return d.createModule(&gw.ShaderModuleDescriptor{Label: desc.Label, SPIRV: words})
+	id, err := d.createModule(&gw.ShaderModuleDescriptor{Label: desc.Label, SPIRV: words})
+	if err == nil {
+		cache.save(key, words)
+	}
+	return id, err
 }

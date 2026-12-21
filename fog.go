@@ -65,3 +65,37 @@ func fillWeather(f *gpuFrame, w gfx.Wind, clouds gfx.CloudLayer) {
 }
 
 const defaultCloudScale = 180
+
+// Each volume sample evaluates at most four local beams. Rank only lights
+// with explicit scattering. The direct-light list and its order are untouched.
+func fillFogLamps(f *gpuFrame, lights []gfx.Light) {
+	if f.AirColor[3] <= 0 {
+		return
+	}
+	var scores [4]float32
+	for i := range lights {
+		l := &lights[i]
+		if !(l.Volumetric > 0) || isArea(l) {
+			continue
+		}
+		distance := l.Position.Sub(f.CameraPos.Vec3()).Len()
+		reach := effectiveRange(l)
+		if distance > reach+f.FogLayer[3] {
+			continue
+		}
+		gain := min(l.Volumetric, 16)
+		score := max(l.Color[0], l.Color[1], l.Color[2]) * l.Intensity * gain / (1 + distance*distance)
+		if !(score > scores[3]) {
+			continue
+		}
+		at := 3
+		for at > 0 && score > scores[at-1] {
+			scores[at] = scores[at-1]
+			f.FogLamps[at] = f.FogLamps[at-1]
+			at--
+		}
+		scores[at] = score
+		encodeLight(&f.FogLamps[at], l, gain)
+		f.FogLampCount = min(4, f.FogLampCount+1)
+	}
+}

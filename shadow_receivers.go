@@ -21,7 +21,10 @@ type shadowReceivers struct {
 // still shadow these receivers and are culled separately by drawCasters.
 func (s *shadowReceivers) collect(r *Renderer, p *gfx.FramePacket, t *viewTargets) {
 	s.bounds = s.bounds[:0]
-	s.full = false
+	s.full = len(p.GPUEmitters) > 0
+	if s.full {
+		return
+	}
 	for i := range p.Billboards {
 		if lookOf(p, &p.Billboards[i]).Light > 0 {
 			s.full = true

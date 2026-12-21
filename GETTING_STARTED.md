@@ -239,6 +239,9 @@ The caller controls presentation timing. This is Trogon's motion-based
 interpolator. Newly exposed areas and large movements can produce artifacts.
 It does not invoke NVIDIA DLSS, Reflex or AMD FSR Frame Generation.
 
+For temporal upscaling and optional frame generation on Linux amd64, see
+[AMD FSR 3 on Vulkan](docs/animated-motion.md#amd-fsr-3-on-vulkan).
+
 ## World-space UI
 
 [worldui](worldui) shows screens on panels in the 3D scene, such as a

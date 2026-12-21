@@ -490,7 +490,7 @@ func (buf *mixedBuffers) draw(r *Renderer, ctx *gfx.PassContext, groups []mixedG
 	r.resident.stats.Candidates += uint32(buf.count)
 	c.BeginPass(r.viewPass(ctx))
 	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, r.cur.litGroup)
+	c.SetBindGroup(1, r.cur.transparentGroup)
 	var bound gfx.PipelineID
 	for i, id := range buf.commands {
 		g := &groups[id]

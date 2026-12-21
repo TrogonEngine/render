@@ -91,6 +91,7 @@ type Config struct {
 	// it, a frame waits for the GPU to free the oldest objects first. 0
 	// means DefaultDeferredBytes.
 	DeferredBytes uint64
+	Display       Display
 	ColorFormat   gfx.TextureFormat // offscreen view outputs; 0 means RGBA8Unorm
 	MaxVariants   int               // per shader; 0 means DefaultMaxVariants
 	Logger        *slog.Logger      // nil means slog.Default()
@@ -129,6 +130,9 @@ type Config struct {
 	// VirtualShadows pages local light shadows on demand. Sun cascades
 	// keep their usual resolution. The default uses fixed full-size maps.
 	VirtualShadows bool
+	// VirtualSunShadows caches four independently refreshed quadrants of
+	// each directional cascade. Requires an even shadow map resolution.
+	VirtualSunShadows bool
 	// GPUShadowCulling compacts large caster batches on the GPU before each
 	// shadow layer. GPUShadowInvalidation also includes small draws.
 	GPUShadowCulling bool
@@ -150,6 +154,12 @@ type Config struct {
 	// capture. Zero uses DefaultLocalLights. Values 1 to MaxLights select
 	// the brightest lights in range. Shadow slots have a separate budget.
 	LocalLights int
+	// PixelLights caps local-light evaluations per surface, decal or
+	// particle fragment. Zero evaluates the entire cluster.
+	PixelLights int
+	// OrderIndependentTransparency accumulates optical depths of overlapping
+	// built-in surfaces and particles in a fixed-size HDR target per view.
+	OrderIndependentTransparency bool
 	// GPUClusters bins lights in compute on supported Vulkan devices for
 	// perspective views of packets with at least 64 local lights.
 	GPUClusters bool
@@ -231,6 +241,11 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
+	adapter                   TemporalAdapter
+	fidelity                  *fidelityProvider
+	reference                 [2]gfx.PipelineID
+	effects                   effectPipeline
+	feedback                  feedbackPipeline
 	clusterCompute            clusterPipeline
 	shadowCache               shadowCache
 	virtual                   virtualShadow
@@ -339,6 +354,9 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 		return nil, err
 	}
 	cfg.DynamicGI = giConfig
+	if cfg.PixelLights < 0 || cfg.PixelLights > MaxLights {
+		return nil, fmt.Errorf("render: invalid PixelLights %d", cfg.PixelLights)
+	}
 	if cfg.LocalLights < 0 || cfg.LocalLights > MaxLights {
 		return nil, fmt.Errorf("render: LocalLights must be between 0 and %d, got %d", MaxLights, cfg.LocalLights)
 	}
@@ -351,6 +369,12 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	if cfg.FramesInFlight <= 0 {
 		cfg.FramesInFlight = DefaultFramesInFlight
 	}
+	if cfg.Display == (Display{}) {
+		cfg.Display = Display{PaperWhite: 203, Peak: 1000, UI: 160}
+	}
+	if err := cfg.Display.validate(); err != nil {
+		return nil, err
+	}
 	if cfg.ColorFormat == gfx.FormatUndefined {
 		cfg.ColorFormat = gfx.FormatRGBA8Unorm
 	}
@@ -361,6 +385,9 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 		cfg.ShadowSize = DefaultShadowSize
 	} else if cfg.ShadowSize < 2 {
 		cfg.VirtualShadows = false // A single texel cannot be subdivided.
+	}
+	if cfg.ShadowSize%2 != 0 {
+		cfg.VirtualSunShadows = false
 	}
 	if cfg.Cascades <= 0 {
 		cfg.Cascades = DefaultCascades
@@ -428,6 +455,9 @@ func (r *Renderer) init() error {
 	if err := r.cache.registerBuiltin(r.particleProgram(quadShader, disc)); err != nil {
 		return err
 	}
+	if err := r.cache.registerBuiltin(r.particleMotionProgram(disc)); err != nil {
+		return err
+	}
 	for _, b := range builtinPrograms() {
 		text, ok := builtinFile(b.file)
 		if !ok {
@@ -439,6 +469,11 @@ func (r *Renderer) init() error {
 			p.VertexLayouts = meshLayouts(b.name, programLayout(b.name), false)
 		} else if b.name == decalShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
+		}
+		if b.name == motionShader {
+			if err := r.cache.registerBuiltin(streamMotionProgram(*p)); err != nil {
+				return err
+			}
 		}
 		if b.mesh && b.name != errorShader {
 			if err := r.registerSkin(*p); err != nil {
@@ -470,8 +505,10 @@ func (r *Renderer) init() error {
 			{gfx.PassSky, skyPass{r}},
 			{passFog, fogPass{r}},
 			{passParticleDepth, particleDepthPass{r}},
+			{gfx.PassTransparent, effectPass{r}},
 			{gfx.PassTransparent, transparentPass{r}},
 			{gfx.PassTransparent, quadPass{r}},
+			{gfx.PassTransparent, effectDrawPass{r}},
 			{gfx.PassPost, lensPass{r}},
 			{gfx.PassPost, bloomPass{r}},
 			{gfx.PassPost, tonemapPass{r}},
@@ -555,9 +592,12 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(ssaoShader, 0, aoFormat), r.defMat.lit, r.defMat.capture, skyKey(), quadKey(),
 		fullscreenKey(envSkyShader, 0, hdrFormat), fullscreenKey(envSpecShader, 0, hdrFormat),
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
-		volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
+		refractionKey(), volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
 	}
-	if r.cfg.VirtualShadows || r.cfg.GPUShadowInvalidation {
+	if r.cfg.OrderIndependentTransparency {
+		keys = append(keys, r.sceneKey(opticalKey(), false))
+	}
+	if r.cfg.VirtualShadows || r.cfg.VirtualSunShadows || r.cfg.GPUShadowInvalidation {
 		keys = append(keys, shadowClearKey())
 	}
 	if !r.cfg.DisableRayTracing {
@@ -570,7 +610,7 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		}
 	}
 	if r.temporal() {
-		keys = append(keys, temporalKey(), motionKey(), skinKey(motionKey()))
+		keys = append(keys, temporalKey(), particleMotionKey(), motionKey(), streamMotionKey(), skinKey(motionKey()))
 	}
 	if r.cfg.TemporalAtmosphere {
 		keys = append(keys, airFilterKey())
@@ -930,6 +970,13 @@ func (r *Renderer) Render(p *gfx.FramePacket) error {
 }
 
 func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error) {
+	var setup passTimer
+	capturing := r.captureProfile != nil && r.captureProfile.done != nil
+	if capturing {
+		defer func() { r.finishCapture(err) }()
+		setup.start(r)
+		setup.first = 0
+	}
 	r.viewCache.valid = false
 	if r.closed {
 		return gfx.ErrClosed
@@ -1054,6 +1101,22 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		}
 	}
 	if r.builtins {
+		if len(p.GPUEmitters) > 0 {
+			if len(p.Billboards) == 0 {
+				r.looks.prepare(r, p)
+			}
+			for _, e := range p.GPUEmitters {
+				if e.Look > 0 && int(e.Look) <= len(p.Looks) && p.Looks[e.Look-1].Soft > 0 {
+					for i := range r.looks.soft {
+						r.looks.soft[i] = true
+					}
+					break
+				}
+			}
+		}
+		if r.temporal() {
+			r.motion.addParticles(r, p)
+		}
 		if err := r.motion.upload(r); err != nil {
 			return err
 		}
@@ -1078,7 +1141,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 				return fmt.Errorf("render: shadow culling: %w", err)
 			}
 		} else {
-			if r.animation.gpu && r.animation.changed || r.morphs.uploads.count != 0 || len(r.shadowCache.moved) > 0 {
+			if r.shadowCache.mutable || r.animation.gpu && r.animation.changed || r.morphs.uploads.count != 0 || len(r.shadowCache.moved) > 0 {
 				r.shadowCache.prepare(r, p)
 			}
 			r.gpuCasters.stats.Layers = 0
@@ -1092,7 +1155,16 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		return fmt.Errorf("render: ray tracing: %w", err)
 	}
 	r.cmds.Reset()
+	if capturing {
+		setup.finishCaptureStage(r, "Frame preparation", -1)
+		setup.start(r)
+	}
 	r.animation.dispatch(r)
+	if r.rt.on {
+		if err := r.rt.coverage.tiles.encode(r, r.rt.coverage.buffer); err != nil {
+			return fmt.Errorf("render: ray material textures: %w", err)
+		}
+	}
 	r.casters.data = r.casters.data[:0]
 	r.frameSurf.acquired = false
 	if r.builtins {
@@ -1101,6 +1173,12 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		if err := r.prepareEnvironment(p, &captures); err != nil {
 			return err
 		}
+	}
+	if capturing {
+		setup.finishCaptureStage(r, "Environment", -1)
+	}
+	if len(r.feedback.streams) > 0 {
+		r.feedback.observe(p, r.animation.gpu && r.animation.changed)
 	}
 	for i := range p.Views {
 		if err := r.encodeView(p, i); err != nil {
@@ -1111,16 +1189,27 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if len(r.cmds.Cmds) == 0 {
 		return nil // every view was skipped: nothing to submit
 	}
+	if capturing {
+		setup.start(r)
+	}
 	if len(r.casters.data) != 0 {
 		if err := r.dev.WriteBuffer(r.casters.buf, 0, r.casters.data); err != nil {
 			r.ctx.Packet = nil
 			return fmt.Errorf("render: compact shadow instances: %w", err)
 		}
 	}
+	r.motion.snapshots.encode(r)
+	if capturing {
+		setup.finishCaptureStage(r, "Frame finalization", -1)
+	}
 	idx, err := r.submitFrame()
+	r.motion.snapshots.finish(err == nil)
 	if err != nil {
 		r.ctx.Packet = nil
 		return fmt.Errorf("render: submit frame %d: %w", p.Frame, err)
+	}
+	if r.rt.on {
+		r.rt.coverage.tiles.jobs = r.rt.coverage.tiles.jobs[:0]
 	}
 	r.last = idx
 	r.inflight = append(r.inflight, idx)
@@ -1658,6 +1747,11 @@ func (r *Renderer) acquireSurface() (gfx.SurfaceTexture, bool, error) {
 // freed, so ReadView reports it as not rendered instead of returning an
 // older picture.
 func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
+	var setup passTimer
+	capturing := r.captureProfile != nil && r.captureProfile.done != nil
+	if capturing {
+		setup.start(r)
+	}
 	v := &p.Views[i]
 	var t *viewTargets
 	var err error
@@ -1744,6 +1838,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 	}
 	ctx := &r.ctx
 	post := false
+	if capturing {
+		setup.finishCaptureStage(r, "View preparation", i)
+	}
 	for k := range r.passes.entries {
 		e := &r.passes.entries[k]
 		// The single-sample prepass feeds SSAO and the depth pyramid.
@@ -1753,15 +1850,7 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		}
 		if r.builtins && !post && e.order >= gfx.PassPost {
 			if ctx.Samples > 1 {
-				// Resolve only the final HDR pass. Earlier passes load and
-				// store the multisample attachment without losing coverage.
-				for j := len(r.cmds.Passes) - 1; j >= 0; j-- {
-					pass := &r.cmds.Passes[j]
-					if pass.Color.Target == t.msColor {
-						pass.Color.Resolve = t.hdr
-						break
-					}
-				}
+				t.resolveScene(ctx.Cmds)
 				ctx.DepthTarget, ctx.Samples = t.depth, 1
 			}
 			post = true
@@ -1787,11 +1876,19 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 			return fmt.Errorf("render: pass %q, view %d: %w", e.pass.Name(), i, err)
 		}
 	}
+	if capturing {
+		setup.start(r)
+		defer setup.finishCaptureStage(r, "View output", i)
+	}
 	if ctx.ColorLoad == gfx.LoadClear && (!r.builtins || post) {
 		// No pass drew the output: still clear it (colour alone: it may be
 		// the swapchain image, of another size than the depth target).
 		r.cmds.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: ctx.Color, Clear: ctx.ClearColor}})
 		r.cmds.EndPass()
+	}
+	if len(r.feedback.streams) > 0 {
+		t.feedbackFrame = r.stats.Frames + 1
+		t.feedbackKey = feedbackKey{r.feedback.depthRevision, v.View, v.Proj, t.w, t.h, len(p.Instances), i}
 	}
 	if t.swap != 0 {
 		return r.encodeBlit(t)
@@ -1818,6 +1915,9 @@ func (r *Renderer) ReadView(i int, dst []byte) error {
 		return fmt.Errorf("%w: view %d draws to the window surface and cannot be read back", gfx.ErrUnsupported, i)
 	}
 	t := &r.views[i]
+	if t.outFormat == hdrFormat {
+		return r.readSDR(i, dst)
+	}
 	return gfx.ReadPixelsRegion(r.dev, t.out, t.outFormat, t.nativeW, t.nativeH, dst) // the view's part of its bucket-sized output
 }
 
@@ -1863,6 +1963,10 @@ func (r *Renderer) Close() error {
 	if r.last != 0 {
 		errs = append(errs, r.dev.Wait(r.last))
 	}
+	if r.fidelity != nil {
+		errs = append(errs, r.fidelity.close())
+		r.fidelity = nil
+	}
 	errs = append(errs, r.autoGI.stop(), r.cache.close(), r.rt.bvh.close())
 	r.autoGI = automaticGI{}
 	var handles []core.Handle[mesh]
@@ -1895,8 +1999,13 @@ func (r *Renderer) Close() error {
 	r.Defer(r.hud.texture.Resource())
 	r.looks.free(r)
 	r.shared.free(r)
+	for _, id := range r.reference {
+		r.Defer(id.Resource())
+	}
 	r.rt.free(r)
 	r.gi.free(r)
+	r.feedback.free(r)
+	r.effects.free(r)
 	r.cull.free(r)
 	r.animation.free(r)
 	r.resident.free(r)

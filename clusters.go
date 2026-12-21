@@ -50,7 +50,8 @@ type lightBuffers struct {
 	// Mirrors contain only records successfully written to these buffers.
 	residentLights, residentClusters, residentIndices []byte
 
-	lightData   []byte                 // gpuLight per light
+	lightData   []byte // visible lights followed by unclustered ray lights
+	rayOnly     int
 	clusterData [clusterCount * 8]byte // word offset and occupancy per cluster
 	indexData   []byte                 // light masks, by cluster
 	bins        []lightBin             // intersections by selected light slot
@@ -133,6 +134,7 @@ func (lb *lightBuffers) free(r *Renderer) {
 // reset empties the lights.
 func (lb *lightBuffers) reset() {
 	lb.lightData = lb.lightData[:0]
+	lb.rayOnly = 0
 	lb.bounded = false
 }
 
@@ -312,7 +314,11 @@ func (lb *lightBuffers) add(l *gfx.Light, slot float32, s clusterSpan) {
 		}
 		lb.dirty = true
 	}
-	// Color, intensity and shadow slot can change without moving a light.
+	lb.appendRecord(l, slot)
+}
+
+// Color, intensity and shadow slot can change without moving a light.
+func (lb *lightBuffers) appendRecord(l *gfx.Light, slot float32) {
 	var g gpuLight
 	encodeLight(&g, l, slot)
 	n := len(lb.lightData)
@@ -320,8 +326,8 @@ func (lb *lightBuffers) add(l *gfx.Light, slot float32, s clusterSpan) {
 	g.Encode(lb.lightData[n:])
 }
 
-// len is the number of lights.
-func (lb *lightBuffers) len() int { return len(lb.lightData) / gpuLightSize }
+// len counts clustered lights. Reflections may also see lights outside the camera.
+func (lb *lightBuffers) len() int { return len(lb.lightData)/gpuLightSize - lb.rayOnly }
 
 // clusterGrid returns the frame's cluster fields for a view: the grid,
 // and the slice of a view distance d as log(d) * scale + bias.
@@ -380,6 +386,9 @@ func (lb *lightBuffers) fill() {
 
 // upload writes the arrays to the buffers.
 func (lb *lightBuffers) upload(dev gfx.Device) error {
+	if lb.gpu != nil && lb.gpu.rank.active {
+		return nil
+	}
 	if err := writeResidentRecords(dev, lb.lights, &lb.residentLights, lb.lightData, gpuLightSize); err != nil {
 		return err
 	}

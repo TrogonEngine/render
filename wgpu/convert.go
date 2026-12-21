@@ -9,6 +9,20 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
+func grantedFeatures(dev *gw.Device) gfx.Features {
+	out := fromFeatures(dev.Features())
+	if v, ok := any(dev).(interface{ VulkanStorageFeatures() (bool, bool) }); ok {
+		write, read := v.VulkanStorageFeatures()
+		if write {
+			out |= gfx.FeatureNativeStorage
+		}
+		if read {
+			out |= gfx.FeatureNativeStorageRead
+		}
+	}
+	return out
+}
+
 func fromFeatures(f gputypes.Features) gfx.Features {
 	var out gfx.Features
 	if f.Contains(gputypes.FeatureTextureCompressionBC) {
@@ -100,6 +114,7 @@ func formatPairs() [gfx.NumTextureFormats]gputypes.TextureFormat {
 	t[gfx.FormatRGBA8UnormSRGB] = gputypes.TextureFormatRGBA8UnormSrgb
 	t[gfx.FormatBGRA8Unorm] = gputypes.TextureFormatBGRA8Unorm
 	t[gfx.FormatBGRA8UnormSRGB] = gputypes.TextureFormatBGRA8UnormSrgb
+	t[gfx.FormatR32Float] = gputypes.TextureFormatR32Float
 	t[gfx.FormatRGBA16Float] = gputypes.TextureFormatRGBA16Float
 	t[gfx.FormatDepth32Float] = gputypes.TextureFormatDepth32Float
 	t[gfx.FormatDepth24Plus] = gputypes.TextureFormatDepth24Plus
@@ -237,6 +252,9 @@ func textureUsage(u gfx.TextureUsage) gputypes.TextureUsage {
 	}
 	if u&gfx.TextureCopyDst != 0 {
 		out |= gputypes.TextureUsageCopyDst
+	}
+	if u&gfx.TextureStorage != 0 {
+		out |= gputypes.TextureUsageStorageBinding
 	}
 	if u&gfx.TextureSampled != 0 {
 		out |= gputypes.TextureUsageTextureBinding

@@ -82,6 +82,24 @@ func (r *Renderer) fillLens(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 		}
 		return min(max(x, 0), 1)
 	}
+	sensor := float32(sensorHeight)
+	if v.Optics.SensorHeight > 0 && finite(v.Optics.SensorHeight) {
+		sensor = v.Optics.SensorHeight
+	}
+	if v.Optics.Gain > 0 && finite(v.Optics.Gain) {
+		f.Env[1] *= v.Optics.Gain
+	}
+	f.Optics = mgl32.Vec4{v.Optics.Distortion, v.Optics.Glare, v.Optics.Meter}
+	if v.Optics.UseCurve {
+		f.Optics[3] = 1
+		for i, rgb := range v.Optics.Curve {
+			f.ToneCurve[i] = rgb.Vec4(1)
+		}
+	}
+	if t.outFormat == hdrFormat {
+		d := r.cfg.Display
+		f.Display = mgl32.Vec4{d.PaperWhite / d.Peak, d.Peak / 80, d.UI / 80}
+	}
 	f.Lens = mgl32.Vec4{unit(l.Vignette), unit(l.Grain), float32(p.Frame & 0xffff)}
 	if l.AutoExposure {
 		lo, hi := l.MinEV, l.MaxEV
@@ -109,11 +127,11 @@ func (r *Renderer) fillLens(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 	if l.FStop > 0 && l.FocusDistance > 0 && finite(l.FStop, l.FocusDistance) && !r.low() && v.Proj[5] > 0 {
 		// The thin lens: the focal length that gives the view's angle on the
 		// sensor, and the disk a point at infinity spreads to.
-		focal := sensorHeight / 2 * v.Proj[5]
+		focal := sensor / 2 * v.Proj[5]
 		focus := max(l.FocusDistance, focal*1.01)
 		disk := focal * focal / (l.FStop * (focus - focal))
 		h := float32(t.h)
-		f.Focus = mgl32.Vec4{focus, disk / 2 / sensorHeight * h, max(maxBlur*h, 1)}
+		f.Focus = mgl32.Vec4{focus, disk / 2 / sensor * h, max(maxBlur*h, 1)}
 	}
 }
 

@@ -65,17 +65,8 @@ func (r *Renderer) SetPostProcess(base PostProcess, volumes ...PostProcessVolume
 	if err := r.optionAllowed("post processing"); err != nil {
 		return err
 	}
-	if !base.valid() {
-		return fmt.Errorf("render: invalid base post-process settings")
-	}
-	for i, v := range volumes {
-		h := v.HalfExtents
-		sphere := v.Radius > 0 && h == (mgl32.Vec3{})
-		box := v.Radius == 0 && h[0] > 0 && h[1] > 0 && h[2] > 0
-		if !finite(v.Center[0], v.Center[1], v.Center[2], h[0], h[1], h[2], v.Radius, v.BlendRadius, v.Weight) ||
-			!(sphere || box) || v.BlendRadius < 0 || v.Weight < 0 || v.Weight > 1 || !v.Look.valid() {
-			return fmt.Errorf("render: invalid post-process volume %d", i)
-		}
+	if err := validateLooks(base, volumes); err != nil {
+		return err
 	}
 	list := slices.Clone(volumes)
 	slices.SortStableFunc(list, func(a, b PostProcessVolume) int { return cmp.Compare(a.Priority, b.Priority) })
@@ -150,4 +141,25 @@ func (r *Renderer) fillPostProcess() {
 	f.DarkGrade = p.Shadows.Vec4(p.Contrast)
 	f.MidGrade = p.Midtones.Vec4(p.Saturation)
 	f.BrightGrade = p.Highlights.Vec4(p.Sharpen)
+}
+
+func validateLooks(base PostProcess, volumes []PostProcessVolume) error {
+	if !base.valid() {
+		return fmt.Errorf("render: invalid base post-process settings")
+	}
+	for i, v := range volumes {
+		h := v.HalfExtents
+		sphere := v.Radius > 0 && h == (mgl32.Vec3{})
+		box := v.Radius == 0 && h[0] > 0 && h[1] > 0 && h[2] > 0
+		if !finite(v.Center[0], v.Center[1], v.Center[2], h[0], h[1], h[2], v.Radius, v.BlendRadius, v.Weight) ||
+			!(sphere || box) || v.BlendRadius < 0 || v.Weight < 0 || v.Weight > 1 || !v.Look.valid() {
+			return fmt.Errorf("render: invalid post-process volume %d", i)
+		}
+	}
+	return nil
+}
+
+// PostProcessSettings returns an independent snapshot in priority order.
+func (r *Renderer) PostProcessSettings() (PostProcess, []PostProcessVolume) {
+	return r.post.base, slices.Clone(r.post.volumes)
 }

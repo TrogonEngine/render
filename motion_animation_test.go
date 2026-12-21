@@ -148,3 +148,46 @@ func TestMotionAnimationLifetime(t *testing.T) {
 		t.Fatal("animation resources retained without temporal AA")
 	}
 }
+
+// A steady 10 m/s field with no gust moves the whole panel by a known
+// distance. It should generate velocity only on the start and stop frames.
+func TestMotionWindHistory(t *testing.T) {
+	const w, h = 96, 64
+	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
+	r, p := s.r, s.p
+	d := defaultMaterialDesc()
+	d.Wind.Sway = .25 / p.Views[0].Proj[0] / .43
+	id, err := r.CreateMaterial(&d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel := &gfx.MeshData{Format: gfx.MeshPosNormalUVTangentUV1Color}
+	white := mgl32.Vec4{1, 1, 1, 1}
+	extraQuad(panel, 0, 0, mgl32.Vec2{}, mgl32.Vec2{}, white)
+	p.Instances = []gfx.Instance{{Mesh: s.mesh(standardOf(panel)), Material: id, MotionID: 1, Transform: mgl32.Translate3D(0, 0, -2), Color: white}}
+	s.draw()
+	vel := make([]byte, w*h*8)
+	check := func(wind gfx.Wind, want uint16) {
+		t.Helper()
+		p.Environment.Wind = wind
+		p.Frame++
+		s.draw()
+		if err := r.dev.ReadTextureRegion(r.views[0].taa.velocity, w, h, vel); err != nil {
+			t.Fatal(err)
+		}
+		b := vel[8*(h/2*w+w/2):]
+		val := binary.LittleEndian.Uint16(b)
+		if binary.LittleEndian.Uint16(b[6:]) != 0x3c00 || (want == 0 && val&0x7fff > 0x0400) || (want != 0 && (val+1 < want || val > want+1)) {
+			t.Fatalf("frame %d expected velocity %04x got %x", p.Frame, want, b[:8])
+		}
+	}
+	wind := gfx.Wind{Velocity: mgl32.Vec2{10, 0}}
+	check(wind, 0xb000)
+	check(wind, 0)
+	check(gfx.Wind{}, 0x3000)
+	wind = gfx.Wind{}
+	wind.Tunnels[0] = gfx.WindTunnel{Start: mgl32.Vec2{-2, -2}, End: mgl32.Vec2{2, -2}, Radius: 1, Speed: 10}
+	check(wind, 0xb000)
+	check(wind, 0)
+	check(gfx.Wind{}, 0x3000)
+}

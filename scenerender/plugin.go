@@ -795,7 +795,7 @@ func (p *Plugin) drawLight(e world.Entity) bool {
 		Shadows:   l.Shadows,
 		Width:     l.Width,
 		Height:    l.Height,
-		TwoSided:  l.TwoSided,
+		TwoSided:  l.TwoSided, Profile: l.Profile, Pattern: l.Pattern, Volumetric: l.Volumetric,
 	})
 	return true
 }

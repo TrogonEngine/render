@@ -31,10 +31,13 @@ func (r *Renderer) InterpolateView(i int) (id gfx.TextureID, ok bool, err error)
 	if err := r.throttle(); err != nil {
 		return 0, false, err
 	}
-	key := fullscreenKey(interpolateShader, 0, gfx.FormatRGBA8Unorm)
-	pipe, err := r.cache.Get(key)
-	if err != nil {
-		return 0, false, err
+	var pipe gfx.PipelineID
+	if r.adapter.Generate == nil {
+		key := fullscreenKey(interpolateShader, 0, gfx.FormatRGBA8Unorm)
+		pipe, err = r.cache.Get(key)
+		if err != nil {
+			return 0, false, err
+		}
 	}
 	if h.generated == 0 {
 		h.generated, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: "interpolated", Width: t.nativeBW, Height: t.nativeBH, Format: gfx.FormatRGBA8Unorm, Usage: gfx.TextureRenderTarget | gfx.TextureSampled | gfx.TextureCopySrc, Tag: gfx.MemRenderTarget})
@@ -57,12 +60,20 @@ func (r *Renderer) InterpolateView(i int) (id gfx.TextureID, ok bool, err error)
 	}
 	c := &r.cmds
 	c.Reset()
-	c.BeginPass(gfx.RenderPassDesc{Label: "interpolate", Color: gfx.ColorAttachment{Target: h.generated, Load: gfx.LoadClear}, Width: t.nativeW, Height: t.nativeH})
-	c.SetPipeline(pipe)
-	c.SetBindGroup(0, t.frameGroup)
-	c.SetBindGroup(groupTemporalPass, latest.pair)
-	c.Draw(3, 1, 0, 0)
-	c.EndPass()
+	if r.adapter.Generate != nil {
+		d := h.adapterFrame
+		d.Scene, d.Previous, d.Output, d.OutputFormat, d.InputGroup = latest.color, h.frames[h.write].color, h.generated, gfx.FormatRGBA8Unorm, latest.pair
+		if err := encodeAdapter(c, r.adapter.Generate, d); err != nil {
+			return 0, false, err
+		}
+	} else {
+		c.BeginPass(gfx.RenderPassDesc{Label: "interpolate", Color: gfx.ColorAttachment{Target: h.generated, Load: gfx.LoadClear}, Width: t.nativeW, Height: t.nativeH})
+		c.SetPipeline(pipe)
+		c.SetBindGroup(0, t.frameGroup)
+		c.SetBindGroup(groupTemporalPass, latest.pair)
+		c.Draw(3, 1, 0, 0)
+		c.EndPass()
+	}
 	idx, err := r.dev.Submit(c)
 	if err != nil {
 		return 0, false, err

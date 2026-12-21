@@ -22,6 +22,8 @@ type OceanConfig struct {
 // XZ coordinate of the packet origin, keeping swells stable across rebases.
 // Bed returns terrain Y at packet coordinates x,z. Nil means deep water.
 type OceanFrame struct {
+	Channel []WaterNode
+	Wakes   []Wake
 	Center  mgl32.Vec3
 	Origin  [2]float64
 	Seconds float64
@@ -146,6 +148,9 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 	if !ok {
 		return gfx.ErrInvalidHandle
 	}
+	if err := f.validate(); err != nil {
+		return err
+	}
 	c := f.Center
 	// Separate wave phase into X and Z components. The grid needs
 	// only two sin/cos evaluations per axis sample per wave.
@@ -171,9 +176,11 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 			row[i].sin, row[i].cos = math.Sincos(float64(z) * w.z * w.k)
 		}
 		for col, x := range o.axis {
+			px, pz := c[0]+x, c[2]+z
+			level := f.Surface(px, pz)
 			depth := float32(60)
 			if f.Bed != nil {
-				depth = c[1] - f.Bed(c[0]+x, c[2]+z)
+				depth = level - f.Bed(px, pz)
 			}
 			var y, dx, dz, sx, sz, xx, zz, xz, trail float64
 			r2 := float64(x*x + z*z)
@@ -205,6 +212,12 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 				y *= factor
 				sx *= factor * factor * factor
 				sz *= factor * factor * factor
+			}
+			if len(f.Wakes)+len(f.Channel) > 0 {
+				y += float64(level - c[1])
+				sx += float64((f.Surface(px+.05, pz) - f.Surface(px-.05, pz)) * 10)
+				sz += float64((f.Surface(px, pz+.05) - f.Surface(px, pz-.05)) * 10)
+				depth -= level - c[1]
 			}
 			// Cross the displaced surface tangents. Their XZ determinant
 			// measures local compression, including intersecting crests.

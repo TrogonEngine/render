@@ -4,8 +4,8 @@
 
 ## Automatic partitioning
 
-Call `Partition` once at load time or during baking. Supply a rigid
-world-space triangle mesh and one renderer material ID for each input
+Call `Partition` once at load time or during baking. Supply a rigid or skinned
+triangle mesh and one renderer material ID for each input
 submesh. Supply nil to use the default material throughout.
 
 ```go
@@ -34,19 +34,39 @@ are discarded.
 If simplification cannot meet the limit safely, the siblings remain
 independent roots. `h.Roots` gives the minimum slot count. Leave extra
 slots for refinements. Small page limits and meshes made of disconnected
-triangles can force every leaf to remain pinned. The minimum budget is
+triangles can force every leaf to remain pinned. The minimum budget for a standard rigid layout is
 156 bytes, enough for three widened vertices and three indices.
 
-The in-memory example retains every page on the CPU. To bound CPU memory
-at runtime, bake `h.Pages` and each mesh returned by `h.Load(i)` into your
-own storage, then supply a custom loader as below. Rebind material IDs
-after loading assets in a new renderer.
+## Bake once and stream from a file
+
+Call `geometrypages.Bake(writer, source, 64 << 10)` offline. Open the resulting file with a fresh set of material handles, one per source submesh. Keep the file open until the stream closes.
+
+```go
+archive, err := geometrypages.OpenArchive(file, size, materials)
+if err != nil {
+    return err
+}
+cfg := archive.Config(archive.Roots+128, 1.5, 4)
+cfg.GPURequests = true
+cfg.UploadTime = 2 * time.Millisecond
+stream, err := geometrypages.New(r, cfg)
+if err != nil {
+    return err
+}
+defer stream.Close()
+```
+
+The directory contains error bounds, material ordinals, sizes and checksums. The reader verifies the directory first and each payload on demand. One worker reads up to four outstanding detail pages in this example. A stale read can finish after camera travel. The streamer discards its result if no longer requested. Closing waits for an active read. A zero decode limit uses synchronous reads.
+
+`GPURequests` requires the native Vulkan renderer with built-in passes. The first frame draws the roots. Compute passes project conservative page bounds against the last submitted depth pyramid across all active views. One pending readback returns four bytes per page. Continue ticking while `FeedbackPending` or `Pending` is nonzero. Stable geometry and camera data stop new requests. The engine enables this path for eligible Vulkan scene meshes.
+
+Use `AppendInstances(packet, placements, bytes)` to share a hierarchy between placements. Each placement is a `gfx.Instance` with a model matrix, tint, optional material override and optional palette. Provide a unique motion ID per moving copy. Each copy draws the finest level needed by any view or placement. Include palettes in the packet and set `MotionRadius` to a conservative displacement in local units across the clip. The streamer adds the material's wind margin in world units. Use orthogonal model axes. Morph targets require ordinary meshes.
 
 ## Preparing a custom hierarchy
 
-Store one world-space mesh per page. Start with a root at index 0. Give every root parent −1. Other pages name an earlier parent index. Its bounding sphere must enclose the entire patch at every detail level. Set `Error` to the maximum deviation in metres from the most detailed surface. A leaf usually has zero error. A group of children must cover the same region as its parent. Match boundary vertices between adjacent patches at every level to avoid cracks.
+Store one object-space mesh per page. Start with a root at index 0. Give every root parent −1. Other pages name an earlier parent index. Its bounding sphere must enclose the entire patch at every detail level. Set `Error` to the maximum deviation in metres from the most detailed surface. A leaf usually has zero error. A group of children must cover the same region as its parent. Match boundary vertices between adjacent patches at every level to avoid cracks.
 
-`Load` receives a page index and supplies one immutable rigid `gfx.MeshData`. A page may contain meshlets. Use one material per page and assign it to `Page.Material`. The loader can read independently stored patches from disk or supply cached meshes. Keep slow I/O off the renderer thread by serving prepared pages and returning a temporary error on a cache miss.
+`Load` receives a page index and supplies one immutable `gfx.MeshData`. A page may contain meshlets. Use one material per page and assign it to `Page.Material`. The loader can read independently stored patches from disk or supply cached meshes. Keep slow I/O off the renderer thread by serving prepared pages and returning a temporary error on a cache miss.
 
 ## Rendering
 
@@ -74,6 +94,6 @@ All roots load synchronously during `New`. Each frame ranks possible refinements
 
 ## Limits and verification
 
-A page's transfer size is 48 bytes per vertex plus four bytes per index. The resident payload bound is `Slots × PageBytes`. It excludes staging, CPU mesh data, auxiliary ray tracing or meshlet buffers, and resources waiting for in-flight draws to finish. Mesh decoding, validation and buffer allocation time are outside the byte budget. Only rigid geometry is supported. Source cracks and UV distortion require asset fixes.
+Each vertex costs 48 bytes or 72 with UV1 and color. Skinning adds 32 bytes. Each index costs four bytes. The resident payload bound is `Slots × PageBytes`. It excludes staging, CPU mesh data, auxiliary ray tracing or meshlet buffers, and resources waiting for in-flight draws to finish. Mesh decoding, validation and buffer allocation time are outside the byte budget. `UploadTime` checks a soft deadline between writes of at most 64 KiB. A driver call may overrun it. `Denied` counts pages held back when a complete sibling group cannot fit in shared GPU headroom. Source cracks and UV distortion require asset fixes.
 
 Run `go test ./geometrypages` in the render module. The automatic partitioning tests verify original triangle coverage, matched borders, UV and tangent preservation, and rendered material coverage at mixed detail levels. The rendered sibling-swap test checks readback before and after the second half of a surface arrives. Use `GOD3_GFX_BACKEND=vulkan go test ./geometrypages -count=1` to run it with Vulkan.

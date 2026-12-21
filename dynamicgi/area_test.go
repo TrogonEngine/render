@@ -82,3 +82,32 @@ func TestSceneAreaLight(t *testing.T) {
 		t.Fatalf("area light facing up gave the probe %v, facing down %v", up, lit)
 	}
 }
+
+func TestVulkanProjectedLightGI(t *testing.T) {
+	p, src := room()
+	src.Materials[2].Params.Emissive = vec{}
+	p.Lights = []gfx.Light{{Type: gfx.LightSpot, Position: vec{0, .4, 0}, Direction: vec{0, -1, 0}, Color: vec{1, 1, 1}, Intensity: 3, Range: 3, Inner: .65, Outer: 1.1}}
+	ref, gpu := sceneForTest(t, 1), sceneForTest(t, 1)
+	dev, out := probeTreeTarget(t, gpu)
+	check := func(stage string) float32 {
+		t.Helper()
+		n := len(ref.Volume().SH)
+		if left, err := ref.Update(&p, src, n); err != nil || left != 0 {
+			t.Fatal(err, left)
+		}
+		if left, _, err := gpu.Compute(dev, out, &p, src, n, false); err != nil || left != 0 {
+			t.Fatal(err, left)
+		}
+		checkProbeTreeSH(t, stage, dev, out, ref.Volume().SH)
+		return ref.Volume().SH[1][0][0]
+	}
+	base := check("spot")
+	p.Lights[0].Profile = mgl32.Vec4{.2, .4, .4, .6}
+	reduced := check("angular curve")
+	p.Lights[0].Pattern = 0x3333
+	split := check("projection")
+	if !(base > reduced && reduced > split) {
+		t.Fatal(base, reduced, split)
+	}
+	t.Log("spot, profiled, projected", base, reduced, split)
+}

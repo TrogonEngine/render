@@ -136,3 +136,74 @@ func TestProfileSubpasses(t *testing.T) {
 		}
 	}
 }
+
+func TestVulkanPassCapture(t *testing.T) {
+	// Exercise both compute and raster intervals with enough pixels to
+	// exceed the device timestamp quantum, even on discrete adapters.
+	s := newStage(t, 640, 384, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
+	s.p.Environment.RayTracing = true
+	s.p.Sun = gfx.DirectionalLight{Direction: mgl32.Vec3{-.1, -1, -1}, Color: mgl32.Vec3{1, 1, 1}, Shadows: true}
+	r, p := s.r, s.p
+	p.Instances = []gfx.Instance{{Mesh: s.mesh(testscene.CubeMesh()), Transform: mgl32.Translate3D(0, 0, -3), Color: mgl32.Vec4{1, 1, 1, 1}}}
+	s.draw()
+	var samples []PassSample
+	calls := 0
+	capture := func(rows []PassSample, err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls++
+		samples = rows
+	}
+	if err := r.CaptureNextFrame(capture); err != nil {
+		t.Fatal(err)
+	}
+	if r.CaptureNextFrame(capture) == nil {
+		t.Fatal("replaced capture")
+	}
+	profile := r.BeginStreamingProfile("Geometry streaming")
+	id, err := r.dev.CreateBuffer(&gfx.BufferDesc{Size: 128, Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemMesh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Defer(id.Resource())
+	if err = r.dev.WriteBuffer(id, 0, make([]byte, 128)); err != nil {
+		t.Fatal(err)
+	}
+	profile(Residency{Pending: 3, Evicted: 1})
+	p.Frame++
+	s.draw()
+	if len(samples) < r.Stats().Passes+4 || samples[0].UploadBytes != 128 || samples[0].Residency.Pending != 3 || samples[0].Residency.Evicted != 1 {
+		t.Fatalf("missing streaming stage: %+v", samples)
+	}
+	var hits, bytes uint64
+	var gpu time.Duration
+	var draws, dispatches int
+	for _, s := range samples {
+		if s.LiveBytes == 0 || s.Wait < 0 || s.Wait > s.Encode {
+			t.Errorf("invalid memory or wait: %+v", s)
+		}
+		hits += s.PipelineHits
+		bytes += s.UploadBytes
+		gpu += s.GPU
+		draws += s.Draws
+		dispatches += s.Dispatches
+	}
+	t.Logf("%d stages, %v GPU, %d draws, %d dispatches, %d upload bytes, %d pipeline hits", len(samples), gpu, draws, dispatches, bytes, hits)
+	if hits == 0 || bytes <= 128 || draws == 0 || dispatches == 0 || (r.dev.Caps().Features.Has(gfx.FeatureTimestampQuery) && gpu <= 0) {
+		t.Fatal("missing per-pass measurements")
+	}
+	if r.BeginStreamingProfile("ignored") != nil {
+		t.Fatal("capture persisted")
+	}
+	if err := r.CaptureNextFrame(capture); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CaptureNextFrame(nil); err != nil {
+		t.Fatal(err)
+	}
+	s.draw()
+	if calls != 1 {
+		t.Fatal("duplicate or cancelled capture", calls)
+	}
+}

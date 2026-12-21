@@ -27,12 +27,7 @@ func (r *Renderer) poseBudget(native bool) rayPoseBudget {
 }
 
 func (b *rayPoseBudget) available(stats gfx.DeviceStats, budget uint64) {
-	if budget != 0 {
-		b.free = budget - min(budget, stats.Memory.Total())
-	}
-	if stats.HeapBudget != 0 {
-		b.free = min(b.free, stats.HeapBudget-min(stats.HeapUsage, stats.HeapBudget))
-	}
+	b.free = streamingHeadroom(stats, budget)
 }
 
 func (b *rayPoseBudget) plan(nodes, triangles uint64, vertices int, gpu bool) bool {

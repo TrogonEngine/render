@@ -90,8 +90,27 @@ struct Frame {
     temporal_clip: mat4x4<f32>, // current stable clip space to prior stable clip space
     temporal_jitter: vec4<f32>, // XY current, ZW previous raster shift in NDC
     motion_previous: mat4x4<f32>, // prior stable view-projection in the prior local origin
+    prior_view: mat4x4<f32>, // previous billboard orientation
+    prior_wind: vec4<f32>,
+    prior_wind_phase: vec4<f32>,
+    prior_wind_paths: array<vec4<f32>, 4>,
+    prior_wind_flows: array<vec4<f32>, 4>,
+    temporal_upscale: u32, // reconstruct internal samples at the output grid
     motion_active: u32,
     temporal_weight: f32, // zero for a new sequence or camera cut
+    ray_history: u32, // one when the previous ray targets match this viewport
+    pixel_lights: u32,
+    optical_blend: u32,
+    fog_lamp_count: u32,
+    fog_lamps: array<Light,4>,
+    ray_light_count: u32, // includes the off-camera tail of the light buffer
+    climate: vec4<f32>, // wetness, snow, puddles, seconds
+    immersion: vec4<f32>, // extinction and submerged fraction
+    water_tint: vec4<f32>, // inscatter and water level
+    display: vec4<f32>, // white / peak, peak / 80, UI / 80
+    optics: vec4<f32>, // distortion, glare, metering, curves enabled
+    tone_curve: array<vec4<f32>,17>,
+    water_light: vec4<f32>, // caustic gain
 };
 
 // A material's parameters: bind group 2.
@@ -102,7 +121,10 @@ struct Material {
     params: vec4<f32>,         // metallic, roughness, normal scale, occlusion strength
     alpha: vec4<f32>,          // x alpha cutoff, y XY normal (1 in game presets, 2 in all views), z mask 1 / blend -1, w glass IOR
     scatter: vec4<f32>,        // wrapped diffuse strengths RGB, w maximum
-    uv_sets: vec4<u32>,        // x: the textures that sample UV set 1 (gfx.TextureSet bits)
+    transmission: vec4<f32>, // RGB absorption per metre, w slab thickness
+    surface: vec4<f32>,      // wetness, anisotropy, sheen, coating
+    subsurface: vec4<f32>,   // RGB diffusion distances, w maximum
+    uv_sets: vec4<u32>,        // x: the textures that sample UV set 1 (gfx.TextureSet bits), y: virtual root tile width, or zero
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children
@@ -123,6 +145,7 @@ struct RtInstance {
     inv2: vec4<f32>,
     offsets: vec4<u32>, // x first node, y first triangle
     albedo: vec4<f32>,
+    emission: vec4<f32>, // rgb emitted radiance, w metallic
 };
 
 // A meshlet of the cluster-culling pass, in its mesh's object space.

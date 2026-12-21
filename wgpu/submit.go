@@ -69,6 +69,28 @@ func (d *Device) submit(l *gfx.CommandList, queries passQueries) (gfx.Submission
 	st := &d.state
 	for i := range l.Cmds {
 		c := &l.Cmds[i]
+		if c.Op == gfx.OpNativeCompute {
+			if pass != nil || cpass != nil || uint64(c.Index) >= uint64(len(l.NativePasses)) {
+				return fail(i, fmt.Errorf("invalid native pass"))
+			}
+			job := l.NativePasses[c.Index]
+			if job.Backend != gfx.BackendVulkan || d.caps.Backend != job.Backend || job.Record == nil {
+				return fail(i, gfx.ErrUnsupported)
+			}
+			images := make([]*gw.Texture, len(job.Storage))
+			for j, id := range job.Storage {
+				tex, ok := d.textures.Get(core.Handle[textureObj](id))
+				if !ok || tex.t == nil || tex.borrowed {
+					return fail(i, d.invalid(id.Resource()))
+				}
+				images[j] = tex.t
+			}
+			if err := enc.VulkanStoragePass(images, job.Record); err != nil {
+				return fail(i, err)
+			}
+			calls++
+			continue
+		}
 		begin := c.Op == gfx.OpBeginPass || c.Op == gfx.OpBeginCompute
 		if !begin && pass == nil && cpass == nil {
 			if c.Op == gfx.OpEndPass {
