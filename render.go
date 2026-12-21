@@ -963,7 +963,10 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	r.shadowCache.exhausted = false
 	r.shadowCache.beginPageChanges(r, p)
 	reuse := r.resident.begin(r, p, revision)
-	if reuse {
+	if reuse && r.scenes.needsLayout() {
+		r.scenes.layout.begin(r, p)
+		reuse = false
+	} else if reuse {
 		if reuse, err = r.scenes.patch(r, p); err != nil {
 			// Partial writes can leave more than one mirror ahead of the device.
 			r.instValid = 0
@@ -972,15 +975,26 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			return err
 		}
 		if !reuse {
-			r.resident.invalidate()
-			r.resident.stats = GPUInstanceStats{}
+			if source := r.scenes.source; source != nil && source.tail != 0 {
+				r.scenes.layout.begin(r, p)
+			} else {
+				r.resident.invalidate()
+				r.resident.levels.requested = false
+				r.resident.stats = GPUInstanceStats{}
+			}
 		}
 	}
 	if !reuse {
-		if err := r.prepareInstances(p); err != nil {
+		err = r.prepareInstances(p)
+		r.scenes.layout.active = false
+		if err != nil {
 			return err
 		}
 		r.resident.remember(r, p, revision)
+	} else if r.temporal() {
+		if err := r.motion.replay(r, p); err != nil {
+			return err
+		}
 	}
 	if r.builtins {
 		if err := r.motion.upload(r); err != nil {
@@ -1007,7 +1021,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 				return fmt.Errorf("render: shadow culling: %w", err)
 			}
 		} else {
-			if r.animation.gpu && r.animation.changed {
+			if r.animation.gpu && r.animation.changed || r.morphs.uploads.count != 0 || len(r.shadowCache.moved) > 0 {
 				r.shadowCache.prepare(r, p)
 			}
 			r.gpuCasters.stats.Layers = 0
@@ -1017,7 +1031,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			return fmt.Errorf("render: decals: %w", err)
 		}
 	}
-	if err := r.prepareRayTracing(p); err != nil {
+	if err := r.prepareFrameRays(p, reuse); err != nil {
 		return fmt.Errorf("render: ray tracing: %w", err)
 	}
 	r.cmds.Reset()
@@ -1025,6 +1039,8 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	r.casters.data = r.casters.data[:0]
 	r.frameSurf.acquired = false
 	if r.builtins {
+		// Reflection captures and their shadow maps consume LOD commands too.
+		r.resident.levels.dispatch(r)
 		if err := r.prepareEnvironment(p, &captures); err != nil {
 			return err
 		}
@@ -1167,7 +1183,9 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	if err := r.uploadJoints(p); err != nil {
 		return err
 	}
+	layout := &r.scenes.layout
 	r.order = r.order[:0]
+	r.motion.slots = r.motion.slots[:0]
 	r.draws.reset()
 	r.morphs.reset()
 	r.instLOD = slices.Grow(r.instLOD[:0], len(p.Instances))[:len(p.Instances)]
@@ -1190,6 +1208,15 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	}
 	for i := range p.Instances {
 		in := &p.Instances[i]
+		if layout.active && !r.scenes.source.marked[i] {
+			old := layout.old(r.scenes.source, i)
+			r.instLOD[i], r.spheres[i], r.mirror[i] = 0, layout.bounds[old], layout.winding[old]
+			r.order = append(r.order, int32(i))
+			m, _ := r.meshes.Get(meshHandle(in.Mesh))
+			r.draws.add(m, newGroupKey(in, 0, r.mirror[i], false))
+			r.resident.stats.Reused++
+			continue
+		}
 		if indexed != nil && indexed.reject(i, in) {
 			r.instLOD[i] = 0
 			hits++
@@ -1313,6 +1340,12 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		// the full byte comparison to catch changes in every field.
 		offset := j * instanceStride
 		dst := (*[instanceStride]byte)(r.instData[offset:])
+		if layout.active && !r.scenes.source.marked[i] && offset < oldValid && i == layout.old(r.scenes.source, int(i)) && r.scenes.slots[i] == uint32(j) {
+			cached := j != batchEnd && in.Fade == 0 && (in.MotionID == 0 || !r.temporal())
+			if cached {
+				continue
+			}
+		}
 		changed := offset >= oldValid || binary.LittleEndian.Uint32(dst[56:]) != math.Float32bits(in.Transform[14])
 		record := &packed
 		if changed {
@@ -1358,6 +1391,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			current.fading = true
 		}
 		if in.MotionID != 0 && !current.shadowOnly && r.temporal() {
+			r.motion.slots = append(r.motion.slots, uint32(j))
 			if err := r.motion.add(r, p, in, current.lod, dst[:], palette, shape); err != nil {
 				return err
 			}

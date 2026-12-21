@@ -10,9 +10,10 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
-// PoseClip is an immutable, uniformly sampled loop of skinning matrices.
+// PoseClip is an immutable sampled or procedural loop of skinning matrices.
 // All actors share the sample buffer and may play it at different rates.
 type PoseClip struct {
+	procedural                         bool
 	samples                            []mgl32.Mat4
 	joints, frames                     int
 	translation, displacement, stretch float32
@@ -72,9 +73,9 @@ type PoseTrack struct {
 // wakes RenderIfChanged even if the scene revision stays the same.
 //
 // Vulkan samples directly into the skinning buffer, including temporal
-// motion history and supported native ray builds. Automatic GI samples
-// only needed palettes on the CPU. Other devices and software rays use
-// the CPU implementation of the same loop.
+// motion history and supported native ray builds. The GPU probe builder
+// skins animated triangles before tracing. Devices without this builder
+// mirror only the palettes used by GI. Software rays use the CPU loop.
 func (r *Renderer) SetPosePlayback(c *PoseClip, tracks []PoseTrack) error {
 	if err := r.optionAllowed("pose playback"); err != nil {
 		return err
@@ -117,10 +118,12 @@ func (r *Renderer) SetPosePlayback(c *PoseClip, tracks []PoseTrack) error {
 // ClipBytes and ControlBytes count successful input transfers in bytes.
 type GPUAnimationStats struct {
 	GPU                        bool
-	Actors, Joints, Dispatches uint32
+	Actors, Joints, Dispatches uint32 // raster playback, including motion-history dispatches
 	ClipBytes, ControlBytes    uint64
 	Gathered                   uint32 // packet palettes reconstructed from shared samples
 	GIJoints                   uint32 // matrices sampled for the CPU probe-scene update
+	GITriangles                uint32 // triangles skinned on the GPU before a probe update
+	GIPoseDispatches           uint32 // separate palette evaluations to preserve temporal history
 }
 
 // GPUAnimationStats reports the last playback update.
@@ -143,7 +146,10 @@ type posePlayback struct {
 	stats                                GPUAnimationStats
 	bank                                 paletteBank
 	giScratch                            []mgl32.Mat4
-	giPose                               []rayClipPose
+	giPose, giGPUPose                    []rayClipPose
+	giGroup                              gfx.BindGroupID
+	giOutput                             gfx.BufferID
+	giFailed                             bool
 	previous, current                    gfx.PipelineID
 	history                              gfx.BindGroupID
 	historyOutput                        gfx.BufferID
@@ -155,6 +161,9 @@ func (a *posePlayback) free(r *Renderer) {
 }
 
 func (a *posePlayback) releaseCompute(r *Renderer) {
+	r.Defer(a.giGroup.Resource())
+	r.Defer(a.giOutput.Resource())
+	a.giGroup, a.giOutput = 0, 0
 	r.Defer(a.history.Resource())
 	r.Defer(a.previous.Resource())
 	r.Defer(a.current.Resource())
@@ -293,6 +302,10 @@ func (c *PoseClip) sampleActor(p *gfx.FramePacket, t PoseTrack, out []mgl32.Mat4
 	phase, rate := c.phase(t, epoch)
 	time := phase + elapsed*rate
 	frame := time - float32(math.Floor(float64(time/float32(c.frames))))*float32(c.frames)
+	if c.procedural {
+		c.oscillate(frame/float32(c.frames), out)
+		return
+	}
 	i := int(frame) % c.frames
 	j := (i + 1) % c.frames
 	f := frame - float32(math.Floor(float64(frame)))
@@ -318,6 +331,8 @@ func (a *posePlayback) ensure(r *Renderer) error {
 		entry := "cs_pose"
 		if a.clip == nil {
 			entry = "cs_gather"
+		} else if a.clip.procedural {
+			entry = "cs_oscillate"
 		}
 		if err = r.computePipelines("pose_compute.wgsl", "trogon.pose", []gfx.BindGroupLayoutID{a.layout}, map[string]*gfx.PipelineID{entry: &a.pipe}); err != nil {
 			return err

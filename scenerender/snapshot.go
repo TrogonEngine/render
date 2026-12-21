@@ -10,6 +10,7 @@ import (
 // double-buffered handoff is immutable across publications. Other systems
 // can also edit the appended values before the packet reaches the GPU.
 type viewportSnapshot struct {
+	transformSnapshot
 	packet            gfx.FramePacket
 	published, reused uint64
 	valid, sun, fog   bool
@@ -24,7 +25,7 @@ func (c *viewportSnapshot) drop() {
 }
 
 // ReusedExtractions counts publications that reused the viewport without
-// traversing the world. It excludes frames where all extractors were idle.
+// traversing the mesh query. It excludes frames where all extractors were idle.
 func (p *Plugin) ReusedExtractions() uint64 { return p.snapshot.reused }
 
 func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *gfx.FramePacket, w *core.World, changes uint64) {
@@ -35,11 +36,17 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 		if c.published != 0 {
 			c.drop()
 		}
-		p.emit(ctx, s, dst)
+		p.emit(ctx, s, dst, true)
 		return
 	}
+	journal, _ := s.(world.TransformChanges)
+	c.follow = journal != nil
+	defer func() { c.follow = false }()
+	c.patched = c.patched[:0]
+	p.pending, p.streaming, p.moving = 0, false, false
 	if c.valid && c.published+1 == p.publishing && l.w == w && l.epoch == w.Epoch() &&
-		l.changes == changes && l.play == p.play && l.viewRect == p.viewRect {
+		l.play == p.play && l.viewRect == p.viewRect &&
+		(l.changes == changes && !l.moving || p.patchTransforms(ctx, s, journal, l.changes)) {
 		c.appendTo(dst)
 		// Refresh the ownership of exactly the resources used by this
 		// contribution. Capture-only and idle uploads keep their own lifetimes.
@@ -55,16 +62,17 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 		}
 		c.published = p.publishing
 		c.reused++
-		p.pending, p.streaming, p.moving = 0, false, false
+		p.moving = len(c.moving) != 0
 		return
 	}
 	c.valid = false
+	c.moving = c.moving[:0]
 	views, instances, morphs := len(dst.Views), len(dst.Instances), len(dst.Morphs)
 	lights, decals := len(dst.Lights), len(dst.Decals)
-	p.emit(ctx, s, dst)
-	// Even if alpha repeats, the next tick can advance the previous pose
-	// without moving the current one. Always visit interpolating entities.
-	if p.pending != 0 || p.streaming || p.moving || c.transient {
+	p.emit(ctx, s, dst, true)
+	// Without incremental tracking we cannot revisit an interpolating
+	// entity when only its previous pose advances.
+	if p.pending != 0 || p.streaming || p.moving && !c.follow || c.transient {
 		return
 	}
 	f := &c.packet
@@ -75,6 +83,10 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 	f.Decals = append(f.Decals[:0], dst.Decals[decals:]...)
 	f.Sun, f.Fog = dst.Sun, dst.Fog
 	c.morphBase = uint32(morphs)
+	if journal != nil {
+		journal.ChangedTransforms(changes, nil)
+		c.indexMeshes(f.Instances)
+	}
 	c.valid, c.published = true, p.publishing
 }
 

@@ -73,6 +73,10 @@ func (p *Plugin) finishTracking(pk *gfx.Packets, t instanceTracker, first int, h
 			for i := first; i < len(pk.Back().Instances); i++ {
 				c.record(i, pk.Back().Instances[i])
 			}
+		} else if hit {
+			for _, i := range p.snapshot.patched {
+				c.record(i, pk.Back().Instances[i])
+			}
 		}
 		t.TrackInstanceChanges(pk, c.indices)
 	}

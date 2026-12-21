@@ -211,7 +211,7 @@ func (b *treeBuilder) encode(cmd *gfx.CommandList, c *compute) (bool, error) {
 		cmd.Cmds = b.commands
 	}
 	sort := c.dirty || (b.moved && b.refits >= maxRefits)
-	if !sort && b.moved && len(c.tris) <= maxSparseTris {
+	if !sort && b.moved && !c.skin.moved && len(c.tris) <= maxSparseTris {
 		c.scratch = c.scratch[:0]
 		// Sorted, unique edits of one mesh usually form one range.
 		n := len(c.tris)

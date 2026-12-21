@@ -129,6 +129,7 @@ type decalState struct {
 	order    []int32      // indices of the packet's decals
 	bound    []mgl32.Vec4 // the bounding sphere of each in order
 	data     []byte
+	resident []byte
 	buf      gfx.BufferID
 	cap      int
 }
@@ -224,8 +225,9 @@ func (r *Renderer) prepareDecals(p *gfx.FramePacket) error {
 			r.Defer(d.buf.Resource())
 		}
 		d.buf, d.cap = buf, n
+		d.resident = d.resident[:0]
 	}
-	return r.dev.WriteBuffer(d.buf, 0, d.data)
+	return writeResidentRecords(r.dev, d.buf, &d.resident, d.data, decalStride)
 }
 
 // decalPass projects the packet's decals onto the opaque scene.
