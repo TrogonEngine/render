@@ -11,9 +11,8 @@ import (
 // range back to its current storage slots and the leaves enclosing them.
 type slot struct{ tri, leaf int }
 
-// samePose compares only animation data consumed by this instance. Both
-// packets may share the same palette IDs while their joint matrices differ.
-func (s *Scene) samePose(p *gfx.FramePacket, item *part) bool {
+// Compare only animation data consumed by this instance.
+func (s *Scene) sameWeights(p *gfx.FramePacket, item *part) bool {
 	if r := item.Morphs; r.Count != 0 {
 		end := uint64(r.First) + uint64(r.Count)
 		if end > uint64(len(p.Morphs)) || end > uint64(len(s.morphs)) ||
@@ -21,6 +20,14 @@ func (s *Scene) samePose(p *gfx.FramePacket, item *part) bool {
 			return false
 		}
 	}
+	return true
+}
+
+func (s *Scene) samePose(p *gfx.FramePacket, item *part) bool {
+	return s.sameWeights(p, item) && s.samePalette(p, item)
+}
+
+func (s *Scene) samePalette(p *gfx.FramePacket, item *part) bool {
 	if len(item.mesh.Skin) == 0 {
 		return true
 	}
@@ -38,31 +45,56 @@ func (s *Scene) samePose(p *gfx.FramePacket, item *part) bool {
 
 // Stage every replacement before mutating the live tree. A changed number
 // of visible, nondegenerate triangles invalidates the instance ranges.
-func (s *Scene) updateGeometry(p *gfx.FramePacket, skin bool) (bool, error) {
+func (s *Scene) updateGeometry(p *gfx.FramePacket, skin, windChanged bool) (bool, error) {
 	if len(s.parts) != len(s.staging) || skin != s.skinned {
 		return s.rebuild(p, skin)
 	}
 	s.scratch = s.scratch[:0]
-	modelsChanged := false
+	modelsChanged, weightsChanged, streamChanged, jointsChanged := false, false, false, false
 	for i := range s.staging {
 		item := &s.staging[i]
 		prev := s.parts[i]
-		if skin && len(item.mesh.Skin) > 0 && item.Transform != prev.Transform {
-			for _, x := range item.Transform {
-				if !finite(x) {
-					return false, fmt.Errorf("dynamicgi: instance %d: invalid skin transform", i)
+		if skin && (item.deforms() || prev.deforms()) {
+			if s.offsets[i+1] == s.offsets[i] {
+				if *item != prev || !s.samePose(p, item) {
+					return s.rebuild(p, skin)
+				}
+				continue
+			}
+			if item.Transform != prev.Transform {
+				for _, x := range item.Transform {
+					if !finite(x) {
+						return false, fmt.Errorf("dynamicgi: instance %d: invalid skin transform", i)
+					}
+				}
+				modelsChanged = true
+				prev.Transform = item.Transform
+			}
+			if item.stream.Revision != prev.stream.Revision {
+				streamChanged = true
+				prev.stream.Revision = item.stream.Revision
+			}
+			if err := checkMorphRange(p, item); err != nil {
+				return false, fmt.Errorf("dynamicgi: instance %d: %w", i, err)
+			}
+			if item.Morphs != prev.Morphs || !s.sameWeights(p, item) {
+				weightsChanged = true
+				prev.Morphs = item.Morphs
+			}
+			if *item != prev || !s.samePalette(p, item) {
+				return s.rebuild(p, skin)
+			}
+			if s.packetPose && len(item.mesh.Skin) > 0 {
+				pal := p.Palettes[item.Palette-1]
+				end := pal.First + pal.Count
+				if uint64(end) > uint64(len(s.joints)) || !slices.Equal(p.Joints[pal.First:end], s.joints[pal.First:end]) {
+					jointsChanged = true
 				}
 			}
-			prev.Transform = item.Transform
-			modelsChanged = true
-		}
-		if *item == prev && s.samePose(p, item) {
 			continue
 		}
-		// The descriptor stream holds only skinned faces. Static edits can
-		// still take the sparse path while animated assets stay resident.
-		if skin && (len(item.mesh.Skin) > 0 || len(s.parts[i].mesh.Skin) > 0) {
-			return s.rebuild(p, skin)
+		if *item == prev && s.samePose(p, item) && (!windChanged || item.bend == (gfx.WindBend{})) {
+			continue
 		}
 		start := len(s.scratch)
 		if err := s.appendMesh(p, item, -1); err != nil {
@@ -92,8 +124,13 @@ func (s *Scene) updateGeometry(p *gfx.FramePacket, skin bool) (bool, error) {
 			w.changedTris = append(w.changedTris, t.source)
 		}
 		s.gpu.refit(nil, w.changedTris)
-		s.gpu.skin.modelsDirty = s.gpu.skin.modelsDirty || modelsChanged
-		return modelsChanged || len(w.changedTris) > 0, nil
+		k := &s.gpu.skin
+		k.modelsDirty = k.modelsDirty || modelsChanged
+		k.windDirty = k.windDirty || windChanged && skin
+		k.weightsDirty = k.weightsDirty || weightsChanged
+		k.streamDirty = k.streamDirty || streamChanged
+		k.jointsDirty = k.jointsDirty || jointsChanged
+		return windChanged && skin || modelsChanged || weightsChanged || jointsChanged || streamChanged || len(w.changedTris) > 0, nil
 	}
 	w.refit(s.scratch)
 	if len(w.changedTris) == 0 {
@@ -115,11 +152,12 @@ func (s *Scene) updateGeometry(p *gfx.FramePacket, skin bool) (bool, error) {
 func (s *Scene) rebuild(p *gfx.FramePacket, skin bool) (bool, error) {
 	offsets := make([]int, len(s.staging)+1)
 	s.skinScratch = s.skinScratch[:0]
+	s.runScratch = s.runScratch[:0]
 	s.scratch = s.scratch[:0]
 	models := 0
 	for i := range s.staging {
 		model := -1
-		if skin && len(s.staging[i].mesh.Skin) > 0 {
+		if skin && s.staging[i].deforms() {
 			model = models
 			models++
 		}
@@ -128,6 +166,14 @@ func (s *Scene) rebuild(p *gfx.FramePacket, skin bool) (bool, error) {
 		}
 		offsets[i+1] = len(s.scratch)
 	}
+	var table morphTable
+	if skin {
+		if err := table.build(s.staging, s.gpu.dev.Caps().Limits); err != nil {
+			return false, err
+		}
+	}
+	s.table = table
+	s.runs, s.runScratch = s.runScratch, s.runs
 	s.offsets = offsets
 	s.skinned, s.skinModels = skin, models
 	s.skinRecords, s.skinScratch = s.skinScratch, s.skinRecords

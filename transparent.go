@@ -25,11 +25,15 @@ func (transparentPass) OwnTargets() bool { return true }
 
 func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	r := p.r
-	if r.cur.mixed.replay(r, ctx) {
-		r.transparent = r.transparent[:0]
-		return nil
+	r.transparent = r.transparent[:0]
+	r.cur.mixed.consumedQuads = false
+	if ok, err := r.cur.mixed.replay(r, ctx); ok || err != nil {
+		return err
 	}
-	draws := r.transparent[:0]
+	if ok, err := r.resident.mixed.encodeWorld(r, ctx); err != nil || ok {
+		return err
+	}
+	draws := r.transparent
 	for group, b := range r.blended {
 		if r.resident.indirect(b) {
 			// A single sorted indirect draw consumes the ordered GPU stream.

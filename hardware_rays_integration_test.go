@@ -76,6 +76,25 @@ func TestNativeRayReflection(t *testing.T) {
 	if s.r.rt.native.group == group || sky.R < 180 || sky.G < 180 || sky.B < 180 {
 		t.Fatalf("stale geometry after transform: %v", sky)
 	}
+	// Move one instance of the shared BLAS back into the mirror. The
+	// retained scene should upload a single placement and restore the pixel.
+	scene := NewScene(s.p)
+	if drew, err := s.r.RenderScene(scene); err != nil || !drew {
+		t.Fatal(drew, err)
+	}
+	in := scene.Instance(1)
+	in.Transform = mgl32.Translate3D(0, 0, 2)
+	scene.SetInstance(1, in)
+	if drew, err := s.r.RenderScene(scene); err != nil || !drew {
+		t.Fatal(drew, err)
+	}
+	patch := &s.r.rt.delta.placements
+	if !s.r.HardwareRayQueriesActive() || s.r.RayInstancesVisited() != 1 || len(patch.dirty) != 1 || len(patch.values) != 1 {
+		t.Fatalf("expected one native placement update, visited=%d slots=%v", s.r.RayInstancesVisited(), patch.dirty)
+	}
+	if got := s.read().NRGBAAt(32, 32); got != blue {
+		t.Fatalf("mirror after placement patch: got %v, want %v", got, blue)
+	}
 	s.p.Environment.RayTracing = false
 	s.draw()
 	if s.r.rt.native.group != 0 || len(s.r.rt.native.previous) != 0 || s.r.HardwareRayQueriesActive() {

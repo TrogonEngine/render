@@ -83,6 +83,7 @@ func (p *Plugin) patchTransforms(ctx *core.SystemCtx, s world.Store, journal wor
 		}
 	}
 	if refresh {
+		c.lightVersion++
 		// Re-evaluate selection and ordering without visiting any mesh.
 		f.Views, f.Lights, f.Decals = f.Views[:0], f.Lights[:0], f.Decals[:0]
 		p.emit(ctx, s, f, false)

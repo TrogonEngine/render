@@ -13,7 +13,7 @@ import (
 // PoseClip is an immutable sampled or procedural loop of skinning matrices.
 // All actors share the sample buffer and may play it at different rates.
 type PoseClip struct {
-	procedural                         bool
+	procedural, program, timed         bool
 	samples                            []mgl32.Mat4
 	joints, frames                     int
 	translation, displacement, stretch float32
@@ -64,6 +64,7 @@ func poseNorm(m *mgl32.Mat4, diagonal float32) float32 {
 // Zero FramesPerTick holds a fixed pose. Negative values run backwards.
 type PoseTrack struct {
 	Frame, FramesPerTick float32
+	Controls             PoseControls // program inputs, zero for ordinary clips
 }
 
 // SetPosePlayback replaces packet joint evaluation with clip sampling. Supply
@@ -75,7 +76,7 @@ type PoseTrack struct {
 // Vulkan samples directly into the skinning buffer, including temporal
 // motion history and supported native ray builds. The GPU probe builder
 // skins animated triangles before tracing. Devices without this builder
-// mirror only the palettes used by GI. Software rays use the CPU loop.
+// mirror only the palettes used by GI. Software ray traversal mirrors referenced palettes on the CPU.
 func (r *Renderer) SetPosePlayback(c *PoseClip, tracks []PoseTrack) error {
 	if err := r.optionAllowed("pose playback"); err != nil {
 		return err
@@ -91,7 +92,7 @@ func (r *Renderer) SetPosePlayback(c *PoseClip, tracks []PoseTrack) error {
 			return errors.New("render: invalid pose playback size")
 		}
 		for i, t := range tracks {
-			if !finite(t.Frame, t.FramesPerTick) || abs32(t.FramesPerTick) > math.MaxFloat32/(posePeriod*2) {
+			if !t.Controls.valid() || (!c.program && t.Controls != (PoseControls{})) || !finite(t.Frame, t.FramesPerTick) || abs32(t.FramesPerTick) > math.MaxFloat32/(posePeriod*2) {
 				return fmt.Errorf("render: invalid pose track %d", i)
 			}
 			moving = moving || t.FramesPerTick != 0
@@ -100,13 +101,20 @@ func (r *Renderer) SetPosePlayback(c *PoseClip, tracks []PoseTrack) error {
 	if c == a.clip && slices.Equal(tracks, a.tracks) {
 		return nil
 	}
+	if c != nil && c == a.clip && c.program && len(tracks) == len(a.tracks) && slices.EqualFunc(tracks, a.tracks, func(l, r PoseTrack) bool { return l.Frame == r.Frame && l.FramesPerTick == r.FramesPerTick }) {
+		for i, t := range tracks {
+			a.updateInputs(i, t.Controls)
+		}
+		r.viewCache.valid = false
+		return nil
+	}
 	if c != a.clip || len(tracks) != len(a.tracks) {
 		a.free(r)
 	}
 	r.motion.finish(false)
 	a.clip = c
 	a.tracks = append(a.tracks[:0], tracks...)
-	a.playing = c != nil && c.frames > 1 && moving
+	a.playing = c != nil && moving && (c.timed || !c.program && c.frames > 1)
 	a.valid = false
 	r.invalidateResident()
 	r.shadowCache.enabled = false
@@ -120,6 +128,7 @@ type GPUAnimationStats struct {
 	GPU                        bool
 	Actors, Joints, Dispatches uint32 // raster playback, including motion-history dispatches
 	ClipBytes, ControlBytes    uint64
+	RayJoints                  uint32 // matrices sampled for portable ray geometry
 	Gathered                   uint32 // packet palettes reconstructed from shared samples
 	GIJoints                   uint32 // matrices sampled for the CPU probe-scene update
 	GITriangles                uint32 // triangles skinned on the GPU before a probe update
@@ -131,6 +140,8 @@ func (r *Renderer) GPUAnimationStats() GPUAnimationStats { return r.animation.st
 
 type posePlayback struct {
 	clip                                 *PoseClip
+	pendingInputs, changedInputs         []int
+	allChanged, timeChanged              bool
 	tracks                               []PoseTrack
 	playing, valid, gpu, changed, failed bool
 	tick                                 uint64
@@ -146,7 +157,7 @@ type posePlayback struct {
 	stats                                GPUAnimationStats
 	bank                                 paletteBank
 	giScratch                            []mgl32.Mat4
-	giPose, giGPUPose                    []rayClipPose
+	rayPoses, giPose, giGPUPose          []rayClipPose
 	giGroup                              gfx.BindGroupID
 	giOutput                             gfx.BufferID
 	giFailed                             bool
@@ -180,7 +191,7 @@ func (a *posePlayback) releaseCompute(r *Renderer) {
 }
 
 func (a *posePlayback) advanced(p *gfx.FramePacket) bool {
-	return !a.valid || a.playing && (a.tick != p.Tick || a.alpha != p.Alpha)
+	return !a.valid || len(a.pendingInputs) > 0 || a.playing && (a.tick != p.Tick || a.alpha != p.Alpha)
 }
 
 func (a *posePlayback) observe(r *Renderer, p *gfx.FramePacket) {
@@ -190,17 +201,10 @@ func (a *posePlayback) observe(r *Renderer, p *gfx.FramePacket) {
 }
 
 func (a *posePlayback) canCompute(r *Renderer, p *gfx.FramePacket, n int) bool {
-	rays := p.Environment.RayTracing
-	if r.stats.Preset != "" {
-		rays = r.presetRays()
-	}
-	if rays && !r.cfg.DisableRayTracing && !r.opts.noShadows && !r.opts.noAO && !r.rt.failed && !r.canSampleRayPoses() {
-		return false
-	}
 	limit := r.cullLimit()
 	return !a.failed && r.dev.Caps().Backend == gfx.BackendVulkan &&
 		r.motionPoseFits(n, len(p.Instances)) && r.limits.MaxStorageBuffersPerShaderStage >= 3 &&
-		uint64(len(a.clip.samples))*jointStride <= limit && uint64(len(a.tracks)+1)*16 <= limit &&
+		uint64(len(a.clip.samples))*jointStride <= limit && uint64(a.controlSize()) <= limit && (!a.clip.program || r.limits.MaxComputeWorkgroupStorageSize >= 128*jointStride) &&
 		uint64(max(minJoints, n))*jointStride <= limit && uint64((n+63)/64) <= r.limits.MaxComputeWorkgroupsPerDimension &&
 		r.checkWorkgroup("pose sampling", 64, 1) == nil
 }
@@ -243,7 +247,11 @@ func (a *posePlayback) prepare(r *Renderer, p *gfx.FramePacket) error {
 		a.valid = false
 	}
 	// A failed submission leaves the previous joint buffer unchanged.
-	a.changed = a.advanced(p) || gpu && a.before == r.last
+	a.allChanged = !a.valid || gpu && a.before == r.last
+	a.timeChanged = a.tick != p.Tick || a.alpha != p.Alpha
+	a.changed = a.advanced(p) || a.allChanged
+	slices.Sort(a.pendingInputs)
+	a.changedInputs, a.pendingInputs = slices.Compact(a.pendingInputs), a.changedInputs[:0]
 	a.stats.GPU, a.stats.Actors, a.stats.Joints = gpu, uint32(len(a.tracks)), uint32(n)
 	a.gpu = gpu
 	if gpu {
@@ -256,8 +264,24 @@ func (a *posePlayback) prepare(r *Renderer, p *gfx.FramePacket) error {
 		}
 	} else {
 		if a.changed {
-			a.sample(p)
-			r.resident.invalidate()
+			s := r.scenes.source
+			if s != nil && r.scenes.patchable && !s.full && !s.regroup && s.tail == 0 && r.resident.revision != 0 && !a.allChanged && len(a.scratch) == n {
+				// CPU fallback has the same palette dependencies as compute.
+				// Route only changed actors through the scene's reverse index.
+				for actor, t := range a.tracks {
+					if !a.changedPalette(p, uint32(actor+1)) {
+						continue
+					}
+					start := actor * a.clip.joints
+					a.clip.sampleActor(p, t, a.scratch[start:])
+					for j := range a.clip.joints {
+						s.joints = append(s.joints, start+j)
+					}
+				}
+			} else {
+				a.sample(p)
+				r.resident.invalidate()
+			}
 		}
 		a.original, p.Joints = p.Joints, a.scratch
 	}
@@ -287,7 +311,41 @@ func (c *PoseClip) phase(t PoseTrack, epoch uint64) (float32, float32) {
 	return float32(phase), t.FramesPerTick
 }
 
+// Portable traversal needs CPU triangles. Keep the GPU palette live for
+// raster, shadows, GI and motion. Mirror only referenced tracks when their
+// clock or their actor controls differ from the last CPU evaluation.
+func (a *posePlayback) sampleRayPalettes(p *gfx.FramePacket, indices []int) {
+	if len(a.rayPoses) != len(a.tracks) {
+		a.rayPoses = make([]rayClipPose, len(a.tracks))
+		a.scratch = slices.Grow(a.scratch[:0], len(p.Joints))[:len(p.Joints)]
+	}
+	visit := func(i int) {
+		pal := p.Instances[i].Palette
+		if pal == 0 || uint64(pal) > uint64(len(a.tracks)) {
+			return
+		}
+		pose := a.rayPose(pal)
+		j := pal - 1
+		if pose == a.rayPoses[j] {
+			return
+		}
+		a.clip.sampleActor(p, a.tracks[j], a.scratch[p.Palettes[j].First:])
+		a.rayPoses[j] = pose
+		a.stats.RayJoints += uint32(a.clip.joints)
+	}
+	if indices == nil {
+		for i := range p.Instances {
+			visit(i)
+		}
+	} else {
+		for _, i := range indices {
+			visit(i)
+		}
+	}
+}
+
 func (a *posePlayback) sample(p *gfx.FramePacket) {
+	clear(a.rayPoses)
 	c := a.clip
 	n := c.joints * len(a.tracks)
 	a.scratch = slices.Grow(a.scratch[:0], n)[:n]
@@ -302,6 +360,10 @@ func (c *PoseClip) sampleActor(p *gfx.FramePacket, t PoseTrack, out []mgl32.Mat4
 	phase, rate := c.phase(t, epoch)
 	time := phase + elapsed*rate
 	frame := time - float32(math.Floor(float64(time/float32(c.frames))))*float32(c.frames)
+	if c.program {
+		c.evaluate(frame/float32(c.frames), t.Controls, out)
+		return
+	}
 	if c.procedural {
 		c.oscillate(frame/float32(c.frames), out)
 		return
@@ -331,6 +393,8 @@ func (a *posePlayback) ensure(r *Renderer) error {
 		entry := "cs_pose"
 		if a.clip == nil {
 			entry = "cs_gather"
+		} else if a.clip.program {
+			entry = "cs_program"
 		} else if a.clip.procedural {
 			entry = "cs_oscillate"
 		}
@@ -348,7 +412,7 @@ func (a *posePlayback) ensure(r *Renderer) error {
 		size := uint64(a.bank.capacity)
 		if a.clip != nil {
 			size = uint64(len(a.clip.samples)) * jointStride
-			a.controls = make([]byte, 16*(len(a.tracks)+1))
+			a.controls = make([]byte, a.controlSize())
 		}
 		if a.samples, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "pose.samples", Size: size, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemInstance}); err != nil {
 			return err
@@ -373,24 +437,54 @@ func (a *posePlayback) ensure(r *Renderer) error {
 	return err
 }
 
+func (a *posePlayback) controlSize() int {
+	n := 16 * (len(a.tracks) + 1)
+	if a.clip.program {
+		n += 32 * len(a.tracks)
+	}
+	return n
+}
+
 func (a *posePlayback) upload(r *Renderer, p *gfx.FramePacket) error {
 	epoch := p.Tick / posePeriod * posePeriod
 	h := [4]float32{float32(a.clip.frames), float32(a.clip.joints), float32(p.Tick-epoch) + p.Alpha, float32(a.stats.Joints)}
 	putFloats(a.controls, h[:])
 	data := a.controls[:16]
 	if !a.valid || a.epoch != epoch {
-		data = a.controls
+		data = a.controls[:16*(len(a.tracks)+1)]
 		for i, t := range a.tracks {
 			phase, rate := a.clip.phase(t, epoch)
 			v := [2]float32{phase, rate}
 			putFloats(a.controls[(1+i)*16:], v[:])
 		}
 	}
+	if a.clip.program {
+		var spans instanceUploads
+		off := 16 * (1 + len(a.tracks))
+		if !a.valid {
+			data = a.controls
+			for i, t := range a.tracks {
+				putFloats(a.controls[off+32*i:], t.Controls[:])
+			}
+		} else {
+			for _, i := range a.changedInputs {
+				start := off + 32*i
+				putFloats(a.controls[start:], a.tracks[i].Controls[:])
+				spans.split(start, start+32)
+			}
+			if err := spans.write(r.dev, a.input, a.controls); err != nil {
+				return err
+			}
+			for _, s := range spans.spans[:spans.count] {
+				a.stats.ControlBytes += uint64(s.end - s.start)
+			}
+		}
+	}
 	if err := r.dev.WriteBuffer(a.input, 0, data); err != nil {
 		return err
 	}
 	a.epoch = epoch
-	a.stats.ControlBytes = uint64(len(data))
+	a.stats.ControlBytes += uint64(len(data))
 	return nil
 }
 
@@ -422,11 +516,23 @@ func (a *posePlayback) dispatchInto(r *Renderer, c *gfx.CommandList) {
 	}
 }
 
+func (a *posePlayback) poseGroups() uint32 {
+	if a.clip != nil && a.clip.program {
+		perGroup := 128 / uint32(a.clip.joints)
+		return (a.stats.Actors + perGroup - 1) / perGroup
+	}
+	return (a.stats.Joints + 63) / 64
+}
+
 func (a *posePlayback) compute(c *gfx.CommandList, pipe gfx.PipelineID, group gfx.BindGroupID) {
 	c.BeginCompute()
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, group)
-	c.Dispatch((a.stats.Joints+63)/64, 1, 1)
+	groups := (a.stats.Joints + 63) / 64
+	if pipe == a.pipe {
+		groups = a.poseGroups()
+	}
+	c.Dispatch(groups, 1, 1)
 	c.EndPass()
 	a.stats.Dispatches++
 }
