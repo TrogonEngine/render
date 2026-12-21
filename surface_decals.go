@@ -171,7 +171,7 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 				run.count++
 			}
 		}
-		k := r.sceneKey(m.lit, true)
+		k := r.sceneKey(msh.layout(m.lit), true)
 		project := selected || s.restricted < s.count
 		if project {
 			k.Shader = surfaceShader

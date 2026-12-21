@@ -248,6 +248,9 @@ func (d *rayDeformer) dispatch(r *Renderer, p *gfx.FramePacket) (err error) {
 		}
 		count := uint32(len(task.part.corners))
 		params := gpuRayPose{Params: [4]uint32{task.triOff * 3, count, palette, task.state}}
+		if m.extra {
+			params.Params[1] |= 1 << 31 // four extra vertex words before the skin data
+		}
 		if w := task.input.wind; w != nil {
 			params.Model, params.InverseModel = w.model, w.inverse
 			params.Bend = mgl32.Vec4{w.bend.Sway, w.bend.Bend, w.bend.Flutter, 1}

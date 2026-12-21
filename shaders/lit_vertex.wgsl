@@ -12,7 +12,20 @@ struct LitOut {
     @location(3) tangent: vec4<f32>,
     @location(4) color: vec4<f32>,
     @location(5) @interpolate(flat) probe: u32,
+#ifdef TROGON_VERTEX_EXTRA
+    @location(7) uv1: vec2<f32>,
+#endif
 };
+
+// lit_uv is the UV set the material's texture slot samples (see
+// material_uv); a mesh without a second set has only the first.
+fn lit_uv(in: LitOut, slot: u32) -> vec2<f32> {
+#ifdef TROGON_VERTEX_EXTRA
+    return material_uv(in.uv, in.uv1, slot);
+#else
+    return in.uv;
+#endif
+}
 
 @vertex
 fn vs_main(
@@ -20,6 +33,9 @@ fn vs_main(
     raw: VSIn,
 #else
     in: VSIn,
+#endif
+#ifdef TROGON_VERTEX_EXTRA
+    @location(13) extra: vec4<u32>,
 #endif
 ) -> LitOut {
 #ifdef MORPHED
@@ -35,6 +51,11 @@ fn vs_main(
     out.fade = in.fade;
     out.uv = in.uv;
     out.color = in.color;
+#ifdef TROGON_VERTEX_EXTRA
+    // COLOR_0 multiplies the base colour, as the instance colour does.
+    out.uv1 = extra_uv1(extra);
+    out.color *= extra_color(extra);
+#endif
     out.probe = in.probe;
     return out;
 }

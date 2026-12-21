@@ -79,6 +79,33 @@ func TestVisibleUV(t *testing.T) {
 	}
 }
 
+// TestVisibleUVExtendedLayout: meshes with a second UV set and vertex
+// colours page their textures from the same UV set 0 as standard ones.
+func TestVisibleUVExtendedLayout(t *testing.T) {
+	for _, l := range []assets.VertexLayout{assets.StandardLayout, assets.StandardLayout | assets.AttrUV1, assets.StandardLayout | assets.AttrColor, assets.StandardLayout | assets.AttrUV1 | assets.AttrColor} {
+		if !pagedLayout(l) {
+			t.Errorf("layout %b not paged", l)
+		}
+	}
+	if pagedLayout(assets.AttrPosition | assets.AttrNormal) {
+		t.Error("layout without UVs paged")
+	}
+	std := gridAsset(64)
+	ext := &assets.Mesh{Name: std.Name, Layout: assets.StandardLayout | assets.AttrUV1 | assets.AttrColor, VertexCount: std.VertexCount, IndexFormat: std.IndexFormat, Indices: std.Indices}
+	for v := range int(std.VertexCount) {
+		ext.Vertices = append(ext.Vertices, std.Vertices[v*48:(v+1)*48]...)
+		for _, f := range [...]float32{0.5, 0.25, 1, 0, 0, 1} { // UV1, colour
+			ext.Vertices = binary.LittleEndian.AppendUint32(ext.Vertices, math.Float32bits(f))
+		}
+	}
+	sb, eb := uvBlocks(std, 0), uvBlocks(ext, 0)
+	for _, model := range []mgl32.Mat4{mgl32.Ident4(), mgl32.Scale3D(4, 4, 1), mgl32.Translate3D(-1, 0, 0)} {
+		if got, want := visibleUV(ext, eb, model, 2048), visibleUV(std, sb, model, 2048); got != want {
+			t.Errorf("extended layout %v, standard %v", got, want)
+		}
+	}
+}
+
 func TestSceneStreamingSwitchAndResidency(t *testing.T) {
 	dev := null.New(null.Config{Lag: 2})
 	defer dev.Close()
@@ -194,5 +221,30 @@ func TestRepeatedUV(t *testing.T) {
 	b[0].uv = uvBounds{mgl32.Vec2{-1.25, 1.5}, mgl32.Vec2{-.75, 1.75}}
 	if got := visibleUV(m, b, mgl32.Ident4(), 128); got != image.Rect(0, 64, 128, 97) {
 		t.Fatal(got)
+	}
+}
+
+// A base colour on the second UV set is an ordinary texture: pages are
+// chosen and sampled by UV set 0.
+func TestVirtualBaseColorNeedsUV0(t *testing.T) {
+	dev := null.New(null.Config{})
+	defer dev.Close()
+	r, err := render.New(dev, render.Config{VirtualTextures: true, ShadowSize: 64, ProbeSize: 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	reg := &roomAssets{t: t, held: map[assets.Handle]bool{}, meshes: meshes{rev: 1}, mat: assets.DefaultMaterial(), tex: assets.Texture{Name: "art", Format: assets.TexRGBA8SRGB, Width: 1024, Height: 1024, Mips: [][]byte{make([]byte, 1024*1024*4)}}}
+	texture := assets.GUID{15: 3}
+	reg.mat.Textures[assets.SlotBaseColor] = assets.TextureRef{Texture: texture, TexCoord: 1}
+	p := New(Config{})
+	p.reg, p.log, p.r = reg, slog.New(slog.DiscardHandler), r
+	defer p.Shutdown(nil)
+	p.refresh()
+	guid := uuid.UUID{15: 2}
+	id := p.materialFor(guid)
+	mat := p.materials[guid]
+	if id == 0 || mat.pages != nil || mat.tex.BaseColor == 0 || mat.tex.UV1 != gfx.TexBaseColor {
+		t.Fatalf("UV1 base colour: pages %v, textures %+v", mat.pages != nil, mat.tex)
 	}
 }

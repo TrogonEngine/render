@@ -483,6 +483,9 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			pipe, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored)
 			if failed {
 				pipe, ok = errPipe, true // its winding may be wrong; it marks a failure
+				if msh.extra {
+					pipe, ok, _ = r.ready(msh.layout(errorKey(true)))
+				}
 			}
 			if !ok {
 				continue

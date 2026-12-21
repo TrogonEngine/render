@@ -35,10 +35,11 @@ fn load4(i: u32) -> vec4<f32> {
 @compute @workgroup_size(64)
 fn cs_deform(@builtin(global_invocation_id) id: vec3<u32>) {
     let pose = frame.params;
-    if (id.x >= pose.y) { return; }
+    if (id.x >= (pose.y & 0x7fffffffu)) { return; }
     var v: VSIn;
     v.vertex = corners[id.x];
-    let start = v.vertex * select(12u, 20u, pose.z != 0u);
+    let extra = select(0u, 4u, (pose.y >> 31u) != 0u);
+    let start = v.vertex * (select(12u, 20u, pose.z != 0u) + extra);
     v.pos = load4(start).xyz;
     v.normal = load4(start+3u).xyz;
     if (pose.w != 0u) {
@@ -47,8 +48,8 @@ fn cs_deform(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let height = v.pos.y;
     if (pose.z != 0u) {
-        v.joints_in = load4(start+12u);
-        v.weights = load4(start+16u);
+        v.joints_in = load4(start+12u+extra);
+        v.weights = load4(start+16u+extra);
         v.palette = pose.z-1u;
         v.m0 = vec4<f32>(1.0,0.0,0.0,0.0);
         v.m1 = vec4<f32>(0.0,1.0,0.0,0.0);

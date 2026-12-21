@@ -16,7 +16,13 @@ func programLayout(name string) []gfx.VertexBufferLayout {
 		}
 	}
 	if name == pickShader || name == pickMaskShader {
-		v[1].Attributes = append(v[1].Attributes, gfx.VertexAttribute{Location: 13, Offset: 88, Format: gfx.VertexUint32})
+		// Picking has no reflection probe: its code takes the probe's
+		// location, leaving 13 for the extra mesh attributes.
+		for i, a := range v[1].Attributes {
+			if a.Location == 9 {
+				v[1].Attributes[i].Offset = 88
+			}
+		}
 	}
 	return v
 }

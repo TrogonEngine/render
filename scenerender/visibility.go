@@ -34,6 +34,11 @@ func vertexUV(m *assets.Mesh, vertex int) mgl32.Vec2 {
 	return mgl32.Vec2{math.Float32frombits(binary.LittleEndian.Uint32(b)), math.Float32frombits(binary.LittleEndian.Uint32(b[4:]))}
 }
 
+// pagedLayout reports whether visible UVs can be read from a mesh of
+// layout l: the standard attributes, whose UV set 0 sits at byte 24, plus
+// any second UV set or vertex colour after them.
+func pagedLayout(l assets.VertexLayout) bool { return l.Has(assets.StandardLayout) }
+
 func uvBlocks(m *assets.Mesh, submesh int) []uvBlock {
 	first, end := 0, m.IndexCount()
 	if len(m.Submeshes) > 0 {
@@ -156,7 +161,7 @@ blocks:
 func (p *Plugin) queueColor(e *meshEntry, in gfx.Instance, pages *streamedColor) {
 	m, ok := p.reg.Mesh(e.h)
 	full := image.Rect(0, 0, pages.extent, pages.extent)
-	if !ok || p.reg.Status(e.h).Revision != e.rev || len(p.packet.Views) == 0 || len(m.Morphs) != 0 || m.Layout != assets.StandardLayout {
+	if !ok || p.reg.Status(e.h).Revision != e.rev || len(p.packet.Views) == 0 || len(m.Morphs) != 0 || !pagedLayout(m.Layout) {
 		pages.region = full
 		return
 	}

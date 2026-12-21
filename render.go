@@ -192,6 +192,7 @@ type mesh struct {
 	deformation *DeformationStream
 	storage     bool
 	dynamic     bool // vertex buffer can change after upload
+	extra       bool // the vertices have a second UV set and colors (extraLayout)
 	joints      uint32
 	morphs      *meshMorphs // nil without morph targets
 	vbuf, ibuf  gfx.BufferID
@@ -253,6 +254,7 @@ type Renderer struct {
 	viewCache                 residentViewCache
 	resident                  residentInstances
 	morphs                    morphs
+	extras                    vertexExtras
 	cull                      cullState   // cluster culling
 	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
 	quadOrder                 []quadDepth
@@ -434,7 +436,7 @@ func (r *Renderer) init() error {
 		p := &gfx.ShaderProgram{Name: b.name, WGSL: text, Features: b.features,
 			VertexEntry: b.vertex, FragmentEntry: b.fragment, BindGroupLayouts: b.groups(&r.lay)}
 		if b.mesh {
-			p.VertexLayouts = [][]gfx.VertexBufferLayout{programLayout(b.name)}
+			p.VertexLayouts = meshLayouts(b.name, programLayout(b.name), false)
 		} else if b.name == decalShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
 		}
@@ -536,7 +538,7 @@ func (r *Renderer) MaterialProgram(name, wgsl string, features ...string) *gfx.S
 	return &gfx.ShaderProgram{
 		Name: name, WGSL: wgsl, Features: features, VertexEntry: "vs_main", FragmentEntry: "fs_main",
 		BindGroupLayouts: []gfx.BindGroupLayoutID{r.lay.frame, r.lay.litPass, r.lay.material},
-		VertexLayouts:    [][]gfx.VertexBufferLayout{meshVertexLayout()},
+		VertexLayouts:    meshLayouts(name, meshVertexLayout(), false),
 	}
 }
 
@@ -675,11 +677,12 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 		if len(m.Skin) != int(verts) {
 			return fmt.Errorf("render: mesh %q: a skin for %d of %d vertices", m.Label, len(m.Skin), verts)
 		}
-		if vb, msh.joints, err = skinVertices(vb, m.Skin); err != nil {
+		if vb, msh.joints, err = skinVertices(vb, len(vb)/len(m.Skin), m.Skin); err != nil {
 			return err
 		}
 	}
 	msh.levels = levels
+	msh.extra = m.Format == gfx.MeshPosNormalUVTangentUV1Color
 	msh.center, msh.half, msh.radius = meshBounds(m)
 	usage := gfx.BufferVertex | gfx.BufferCopyDst
 	if _, ok := r.dev.(rayVertexDevice); ok && (r.cfg.HardwareRayQueries || len(m.Skin) != 0 || len(deltas) != 0) {
@@ -724,6 +727,9 @@ func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 		}
 	}
 	msh.dynamic = !staticGeometry
+	if msh.extra {
+		r.requestExtras(msh.joints != 0)
+	}
 	id := gfx.MeshID(r.meshes.Insert(msh))
 	r.autoGI.mesh(id, m)
 	if staticGeometry && r.builtins {
@@ -738,10 +744,14 @@ func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 }
 
 // widenVertices returns the mesh's vertices in the drawn layout (position,
-// normal, uv, tangent) as bytes.
+// normal, uv, tangent, then for MeshPosNormalUVTangentUV1Color the extra
+// attributes of extraLayout) as bytes.
 func widenVertices(m *gfx.MeshData) []byte {
-	if m.Format == gfx.MeshPosNormalUVTangent {
+	switch m.Format {
+	case gfx.MeshPosNormalUVTangent:
 		return floatBytes(m.Vertices)
+	case gfx.MeshPosNormalUVTangentUV1Color:
+		return extraVertices(m.Vertices)
 	}
 	n := len(m.Vertices) / gfx.MeshVertexFloats
 	out := make([]float32, 0, n*gfx.MeshFullVertexFloats)
@@ -759,6 +769,28 @@ func widenVertices(m *gfx.MeshData) []byte {
 		out = append(out, v[0], v[1], v[2], v[3], v[4], v[5], 0, 0, t[0], t[1], t[2], 1)
 	}
 	return floatBytes(out)
+}
+
+// extraVertices packs MeshPosNormalUVTangentUV1Color vertices: the
+// standard floats and the second UV set as they are, the colour as unorm16
+// (pack2x16unorm).
+func extraVertices(v []float32) []byte {
+	const in = gfx.MeshExtraVertexFloats
+	n := len(v) / in
+	out := make([]byte, n*extraStride)
+	for i := range n {
+		src, dst := v[i*in:][:in], out[i*extraStride:][:extraStride]
+		putFloats(dst, src[:gfx.MeshFullVertexFloats+2])
+		for k := range 2 {
+			putU32(dst[meshVertexStride+8+4*k:], unorm16(src[14+2*k])|unorm16(src[15+2*k])<<16)
+		}
+	}
+	return out
+}
+
+// unorm16 is WGSL's pack2x16unorm for one component.
+func unorm16(x float32) uint32 {
+	return uint32(math.Floor(0.5 + 65535*float64(min(max(x, 0), 1))))
 }
 
 // DestroyMesh implements [gfx.Renderer]. The buffers are freed once the

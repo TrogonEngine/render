@@ -372,7 +372,7 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part, model int) error {
 	}
 	stride := m.Format.Floats()
 	n := len(m.Vertices) / stride
-	if (m.Format != gfx.MeshPosNormal && m.Format != gfx.MeshPosNormalUVTangent) || len(m.Vertices)%stride != 0 || len(indices)%3 != 0 {
+	if m.Format > gfx.MeshPosNormalUVTangentUV1Color || len(m.Vertices)%stride != 0 || len(indices)%3 != 0 {
 		return fmt.Errorf("invalid triangle data")
 	}
 	var joints []mgl32.Mat4

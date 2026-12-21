@@ -1,6 +1,8 @@
 package render
 
 import (
+	"slices"
+
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
@@ -64,6 +66,57 @@ const (
 	meshVertexStride = gfx.MeshFullVertexFloats * 4
 	instanceStride   = 100
 )
+
+// A mesh with a second UV set and vertex colours
+// (gfx.MeshPosNormalUVTangentUV1Color) has extraBytes more per vertex,
+// right after the standard ones (and before any skin): the UV set's two
+// float32s, then the colour as two pack2x16unorm words, one uint32x4
+// attribute. Every mesh program draws such meshes with its vertex layout
+// 1 (extraLayout), where the shader sees extraSwitch defined; all 16
+// vertex attribute locations are taken in the worst case, so one
+// attribute is all they can get.
+const (
+	extraBytes  = 16
+	extraStride = meshVertexStride + extraBytes
+	extraSwitch = "TROGON_VERTEX_EXTRA"
+)
+
+// extraLayout is layout v for a mesh with the extra attributes, read at
+// location loc, or not at all when loc is 0.
+func extraLayout(v []gfx.VertexBufferLayout, loc uint32) []gfx.VertexBufferLayout {
+	out := slices.Clone(v)
+	attrs := slices.Clone(v[0].Attributes)
+	for i := range attrs {
+		if attrs[i].Offset >= meshVertexStride {
+			attrs[i].Offset += extraBytes // skin influences
+		}
+	}
+	if loc != 0 {
+		attrs = append(attrs, gfx.VertexAttribute{Format: gfx.VertexUint32x4, Offset: meshVertexStride, Location: loc})
+	}
+	out[0].Attributes, out[0].Stride = attrs, v[0].Stride+extraBytes
+	return out
+}
+
+// extraLocation is where program name reads the extra attributes: 13,
+// free in every mesh program once picking reads its code at 9, except in
+// the motion programs, which hold the previous transform there. Those
+// read them at 15, free unless morphed; morphed, they do without.
+func extraLocation(name string, morphed bool) uint32 {
+	if name != motionShader {
+		return 13
+	}
+	if morphed {
+		return 0
+	}
+	return 15
+}
+
+// meshLayouts are a mesh program's two vertex layouts: the standard one,
+// and the one with the extra attributes.
+func meshLayouts(name string, v []gfx.VertexBufferLayout, morphed bool) [][]gfx.VertexBufferLayout {
+	return [][]gfx.VertexBufferLayout{v, extraLayout(v, extraLocation(name, morphed))}
+}
 
 func meshVertexLayout() []gfx.VertexBufferLayout {
 	return []gfx.VertexBufferLayout{
