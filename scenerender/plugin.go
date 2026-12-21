@@ -347,7 +347,7 @@ func (p *Plugin) changed(t core.FrameTime) bool {
 	if p.bounds(p.app.Resource[platform.Window]()) != l.viewRect {
 		return true
 	}
-	return l.play && l.moving && t.Alpha != l.alpha
+	return l.play && l.moving && (t.Ticks > 0 || t.Alpha != l.alpha)
 }
 
 // bounds returns the physical rectangle of the view this frame.
@@ -478,7 +478,7 @@ func (p *Plugin) ExtractWorld(w *core.World, dst *gfx.FramePacket) (int, error) 
 func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *gfx.FramePacket) {
 	p.snapshot.valid = false
 	p.prepare(r)
-	p.emit(ctx, s, dst)
+	p.emit(ctx, s, dst, true)
 }
 
 func (p *Plugin) prepare(r gfx.Renderer) {
@@ -497,7 +497,7 @@ func (p *Plugin) prepare(r gfx.Renderer) {
 	}
 }
 
-func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket) {
+func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, meshes bool) {
 	p.snapshot.sun, p.snapshot.fog, p.snapshot.transient = false, false, false
 	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
 	p.streaming = false
@@ -519,8 +519,10 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket) 
 	}
 	s.Each(p.withSun, p.visitSun)
 	s.Each(p.withFog, p.visitFog)
-	s.Each(p.withMesh, p.visitMesh)
-	p.flushMeshes()
+	if meshes {
+		s.Each(p.withMesh, p.visitMesh)
+		p.flushMeshes()
+	}
 	s.Each(p.withLight, p.visitLight)
 	s.Each(p.withDecal, p.visitDecal)
 	p.flushColors()
@@ -584,17 +586,23 @@ func (p *Plugin) drawSun(e world.Entity) bool {
 // alpha, and nil for an entity on a play world that no tick has placed
 // yet. The result is valid until the next call.
 func (p *Plugin) pose(e world.Entity) *world.GlobalTransform {
-	g := p.global.Get(e)
+	return p.interpolate(p.store, e, p.global.Get(e))
+}
+
+func (p *Plugin) interpolate(s world.Store, e world.Entity, g *world.GlobalTransform) *world.GlobalTransform {
 	if !p.play {
 		return g
 	}
-	prev, ok := p.store.Previous(e)
+	prev, ok := s.Previous(e)
 	if !ok {
 		p.snapshot.transient = true // the first tick may place this entity
 		return nil
 	}
 	if prev != *g {
 		p.moving = true
+		if c := &p.snapshot; c.follow {
+			c.moving = append(c.moving, s.ID(e))
+		}
 	}
 	if p.alpha >= 1 {
 		return g

@@ -6,11 +6,12 @@ import "slices"
 // the tree remains efficient, so moving one actor changes only its own
 // shading record and the boxes along its path to the root.
 type rayTopLevel struct {
-	leaf          []uint32
-	parent        []uint32
-	pending       []uint32
-	marked        []bool
-	cost, initial float64
+	leaf             []uint32
+	parent           []uint32
+	pending          []uint32
+	changed, records []uint32
+	marked           []bool
+	cost, initial    float64
 }
 
 // Accumulating differences in float64 avoids losing small changes when
@@ -29,6 +30,7 @@ func (c *rayTopLevel) build(t *bvhBuilder) {
 	c.marked = slices.Grow(c.marked[:0], len(t.nodes))[:len(t.nodes)]
 	clear(c.marked)
 	c.cost = 0
+	c.changed = c.changed[:0]
 	for i := range t.nodes {
 		n := &t.nodes[i]
 		if n.count == 0 {
@@ -47,32 +49,54 @@ func (c *rayTopLevel) update(t *bvhBuilder) bool {
 		c.build(t)
 		return true
 	}
-	c.pending = c.pending[:0]
-	changed := false
-	for i, index := range c.leaf {
-		n := &t.nodes[index]
-		if n.lo == t.lo[i] && n.hi == t.hi[i] {
-			continue
-		}
-		changed = true
-		before := rayNodeArea(n)
-		n.lo, n.hi = t.lo[i], t.hi[i]
-		c.cost += rayNodeArea(n) - before
-		for index != 0 {
-			index = c.parent[index]
-			if c.marked[index] {
-				break
-			}
-			c.pending = append(c.pending, index)
-			c.marked[index] = true
-		}
+	c.start()
+	for i := range c.leaf {
+		c.touch(t, i)
 	}
+	if len(c.changed) == 0 {
+		return false
+	}
+	if !c.refit(t) {
+		c.build(t)
+	}
+	return true
+}
+
+func (c *rayTopLevel) start() {
+	c.pending = c.pending[:0]
+	c.changed = c.changed[:0]
+	c.records = c.records[:0]
+}
+
+func (c *rayTopLevel) touch(t *bvhBuilder, i int) bool {
+	index := c.leaf[i]
+	n := &t.nodes[index]
+	if n.lo == t.lo[i] && n.hi == t.hi[i] {
+		return false
+	}
+	c.changed = append(c.changed, index)
+	before := rayNodeArea(n)
+	n.lo, n.hi = t.lo[i], t.hi[i]
+	c.cost += rayNodeArea(n) - before
+	for index != 0 {
+		index = c.parent[index]
+		if c.marked[index] {
+			break
+		}
+		c.pending = append(c.pending, index)
+		c.marked[index] = true
+	}
+	return true
+}
+
+func (c *rayTopLevel) refit(t *bvhBuilder) bool {
 	// Parent indices are smaller than both children. Refit each marked
 	// branch once, even when several poses changed under the same root.
 	slices.Sort(c.pending)
 	for i := len(c.pending) - 1; i >= 0; i-- {
 		index := c.pending[i]
 		c.marked[index] = false
+		c.changed = append(c.changed, index)
 		n := &t.nodes[index]
 		before := rayNodeArea(n)
 		left, right := &t.nodes[n.leftOrFirst], &t.nodes[n.leftOrFirst+1]
@@ -84,8 +108,5 @@ func (c *rayTopLevel) update(t *bvhBuilder) bool {
 	}
 	// As for the GI tree, rebuild when distant motion has stretched
 	// formerly local groups across too much of the scene.
-	if c.cost > 2*c.initial {
-		c.build(t)
-	}
-	return changed
+	return c.cost <= 2*c.initial
 }

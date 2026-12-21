@@ -455,3 +455,108 @@ func TestResidentCameraSortFallback(t *testing.T) {
 	r.limits.MaxComputeWorkgroupsPerDimension = 17
 	check(true)
 }
+
+func TestVulkanCameraLODSecondaryPasses(t *testing.T) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	run := func(gpu bool) [][]byte {
+		s := newStage(t, 80, 80, Config{GPUInstances: gpu, GPUShadowCulling: gpu, GPUShadowInvalidation: gpu, AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
+		p := s.p
+		id := s.mesh(cameraLodMesh())
+		probe, err := s.r.CreateProbe("lod")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Probes = []gfx.ProbePlacement{{Probe: probe, Position: mgl32.Vec3{0, 0, -4}, BoxMin: mgl32.Vec3{-6, -6, -8}, BoxMax: mgl32.Vec3{6, 6, 0}}}
+		p.Sun = gfx.DirectionalLight{Color: mgl32.Vec3{1, 1, 1}, Direction: mgl32.Vec3{1, 0, -1}, Angle: -1, Shadows: true, ShadowDistance: 30}
+		white := mgl32.Vec4{1, 1, 1, 1}
+		p.Instances = []gfx.Instance{
+			{Mesh: id, Transform: mgl32.Translate3D(0, 0, -3), MotionID: 1, Color: white},
+			{Mesh: id, Transform: mgl32.Translate3D(-5, 0, -3), MotionID: 2, Color: white},
+			{Mesh: s.mesh(testscene.CubeMesh()), Transform: mgl32.Translate3D(0, 0, -6).Mul4(mgl32.Scale3D(5, 5, .1)), Color: white},
+		}
+		if err := s.r.PrewarmBuiltins(); err != nil {
+			t.Fatal(err)
+		}
+		_ = s.draw()
+		var frames [][]byte
+		for step, z := range []float32{0, -1, -13, 0} {
+			p.Views[0].View[14] = z
+			if step == 2 {
+				if err := s.r.CaptureProbe(probe); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkViewSubmit(t, s.r, p, 1, true)
+			frames = append(frames, s.read().Pix)
+			if !gpu {
+				continue
+			}
+			g := &s.r.resident.levels
+			if g.active != 2 || step > 0 && s.r.GPUInstanceStats().Reused != 3 {
+				t.Fatalf("step %d active=%d stats=%+v", step, g.active, s.r.GPUInstanceStats())
+			}
+			args := make([]byte, 2*g.active*casterDrawBytes)
+			if err := s.r.dev.(gfx.BufferReader).ReadBuffer(g.args, 0, args); err != nil {
+				t.Fatal(err)
+			}
+			for i := range int(g.active) {
+				camera := args[i*casterDrawBytes:]
+				full := args[(int(g.active)+i)*casterDrawBytes:]
+				pose, ok := s.r.motion.last[uint64(i+1)]
+				level, _ := s.r.InstanceLevel(i)
+				if !ok || pose.lod != level || binary.LittleEndian.Uint32(full) != []uint32{36, 18, 6}[level] ||
+					binary.LittleEndian.Uint32(full[4:]) != 1 || !bytes.Equal(full[8:20], camera[8:20]) {
+					t.Fatalf("step %d slot %d level %d pose %+v full command %v", step, i, level, pose, full[:20])
+				}
+				if i == 1 && step == 0 && binary.LittleEndian.Uint32(camera[4:]) != 0 {
+					t.Fatal("expected the caster outside the camera to be rejected in the camera stream")
+				}
+			}
+		}
+		return frames
+	}
+	got, want := run(true), run(false)
+	for i := range got {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("secondary pass step %d differs from CPU", i)
+		}
+	}
+}
+
+func TestResidentCameraLODProbePatch(t *testing.T) {
+	r, d := newRenderer(t, null.Config{Features: gfx.FeatureIndirectFirstInstance | gfx.FeatureMultiDrawIndirect}, Config{GPUInstances: true, AntiAliasing: AAOff})
+	defer closeAll(t, r, d)
+	id, err := r.CreateMesh(cameraLodMesh())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	p := packet([]gfx.MeshID{id}, 256)
+	for i := range p.Instances {
+		p.Instances[i].Transform = mgl32.Translate3D(0, 0, -4)
+	}
+	p.Probes = []gfx.ProbePlacement{{BoxMin: mgl32.Vec3{-1, -1, -6}, BoxMax: mgl32.Vec3{1, 1, -1}}}
+	s := NewScene(p)
+	if _, err := r.RenderScene(s); err != nil {
+		t.Fatal(err)
+	}
+	if r.resident.levels.active != 256 || binary.LittleEndian.Uint32(r.instData[80:]) != 1 {
+		t.Fatal("expected resident LOD records inside the probe")
+	}
+	box := p.Probes[0]
+	box.BoxMin[0], box.BoxMax[0] = 1, 3
+	s.SetProbe(0, box)
+	if _, err := r.RenderScene(s); err != nil {
+		t.Fatal(err)
+	}
+	// LOD draws still bind the original instance buffer. Only probe IDs
+	// changed, so no level selection or camera rejection needs to run.
+	if got := r.GPUInstanceStats(); got.Reused != 256 || got.Dispatches != 0 || binary.LittleEndian.Uint32(r.instData[80:]) != 0 {
+		t.Fatal(got)
+	}
+	matchSceneRepack(t, r, s)
+}

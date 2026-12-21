@@ -62,7 +62,11 @@ func (s *shadowCache) reloaded(name string) {
 func sameShadowBatches(a, b []batch) bool {
 	return slices.EqualFunc(a, b, func(x, y batch) bool {
 		// Dispatch slots are assigned after preparing shadow geometry.
-		// Switching between CPU and GPU draws does not move a caster.
+		// Switching to or from GPU level selection can change the
+		// range even though the batch's placeholder level is zero.
+		if (x.cameraSlot^y.cameraSlot)&cameraLODFlag != 0 {
+			return false
+		}
 		x.cameraSlot, x.casterSlot = y.cameraSlot, y.casterSlot
 		x.morphed = y.morphed
 		return x == y

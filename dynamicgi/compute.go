@@ -23,6 +23,7 @@ const (
 
 type compute struct {
 	builder              *treeBuilder
+	skin                 skinPass
 	dev                  gfx.Device
 	layout               gfx.BindGroupLayoutID
 	pipe                 gfx.PipelineID
@@ -89,7 +90,7 @@ func (c *compute) close() error {
 	}
 	var err error
 	if c.builder != nil {
-		err = c.builder.close(c.dev)
+		err = errors.Join(c.skin.close(c.dev), c.builder.close(c.dev))
 	}
 	for _, r := range []gfx.Resource{c.group.Resource(), c.pipe.Resource(), c.layout.Resource()} {
 		if r.ID != 0 {
@@ -141,6 +142,9 @@ func (c *compute) configure(s *Scene, out gfx.BufferID) error {
 		c.group = 0
 	}
 	if replan {
+		if err := c.skin.releaseBuffers(c.dev); err != nil {
+			return err
+		}
 		if err := c.builder.freeBuffers(c.dev); err != nil {
 			return err
 		}
@@ -223,6 +227,8 @@ func (c *compute) write(i int, offset uint64) error {
 	return c.dev.WriteBuffer(c.input[i], offset, b)
 }
 
+const maxWrites = 64
+
 // Batch adjacent records. Bound the number of queue calls for fragmented
 // edits by falling back to one contiguous write over the remaining span.
 func (c *compute) records(binding int, stride uint64, count int, changed []int, pack func(first, end int)) error {
@@ -230,7 +236,6 @@ func (c *compute) records(binding int, stride uint64, count int, changed []int, 
 		pack(0, count)
 		return c.write(binding, 0)
 	}
-	const maxWrites = 64
 	for writes := 1; len(changed) > 0; writes++ {
 		first := changed[0]
 		n := 1
@@ -370,6 +375,9 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 	if err := s.prepare(p, src, budget); err != nil {
 		return g.pending, 0, err
 	}
+	if len(s.skinRecords) > 0 && c.skin.changed(src.Skin) {
+		s.restartProbes()
+	}
 	if g.pending == 0 {
 		return 0, 0, nil
 	}
@@ -383,6 +391,9 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 	var cmd gfx.CommandList
 	sorted := false
 	if c.builder != nil {
+		if err := c.skin.encode(&cmd, c, src.Skin, s); err != nil {
+			return g.pending, 0, err
+		}
 		var err error
 		sorted, err = c.builder.encode(&cmd, c)
 		if err != nil {
@@ -401,6 +412,10 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 	c.submitted = idx
 	if c.builder != nil {
 		c.builder.submitted(sorted)
+		if c.skin.moved {
+			c.skin.revision, c.skin.palette, c.skin.size = src.Skin.Revision, src.Skin.Joints, uint64(len(s.skinRecords))
+			c.skin.modelCount, c.skin.modelsDirty, c.skin.moved = s.skinModels, false, false
+		}
 	}
 	c.dirty, c.dirsDirty, c.baseDirty, c.texturesDirty = false, false, false, false
 	c.nodes, c.tris = c.nodes[:0], c.tris[:0]

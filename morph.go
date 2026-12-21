@@ -395,6 +395,9 @@ func (r *Renderer) morphInstance(p *gfx.FramePacket, i int, m *mesh) (morphed, e
 
 // packWeights appends the strongest weights, strongest first.
 func (r *Renderer) packWeights(weights []gfx.MorphWeight, targets []morphTarget) (out morphed) {
+	return r.packWeightSet(&r.morphs, weights, targets)
+}
+func (r *Renderer) packWeightSet(s *morphs, weights []gfx.MorphWeight, targets []morphTarget) (out morphed) {
 	stronger := func(a, b gfx.MorphWeight) bool {
 		x, y := max(a.Weight, -a.Weight), max(b.Weight, -b.Weight)
 		return x > y || x == y && a.Target < b.Target
@@ -419,7 +422,6 @@ func (r *Renderer) packWeights(weights []gfx.MorphWeight, targets []morphTarget)
 			r.stats.Morphs.Overflow++
 		}
 	}
-	s := &r.morphs
 	if n == 0 {
 		return out
 	}

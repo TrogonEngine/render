@@ -34,6 +34,7 @@ type viewClusterGPU struct {
 	boxes, lights      gfx.BufferID
 	group              gfx.BindGroupID
 	boxData, lightData []byte
+	residentLights     []byte
 	projection         mgl32.Mat4
 	valid              bool
 }
@@ -123,6 +124,9 @@ func (lb *lightBuffers) selectGPU(count int) {
 	if enabled == lb.onGPU {
 		return
 	}
+	// Compute writes both CPU output buffers directly.
+	lb.residentIndices = lb.residentIndices[:0]
+	lb.residentClusters = lb.residentClusters[:0]
 	lb.onGPU = enabled
 	lb.dirty = true
 	for i := range lb.bins {
@@ -178,7 +182,7 @@ func (lb *lightBuffers) dispatch(r *Renderer) error {
 		}
 		light.Encode(g.lightData[i*gpuClusterLightSize:])
 	}
-	if err := r.dev.WriteBuffer(g.lights, 0, g.lightData[:max(1, n)*gpuClusterLightSize]); err != nil {
+	if err := writeResidentRecords(r.dev, g.lights, &g.residentLights, g.lightData[:max(1, n)*gpuClusterLightSize], gpuClusterLightSize); err != nil {
 		return err
 	}
 	r.cmds.BeginCompute()

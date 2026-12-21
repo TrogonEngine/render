@@ -166,6 +166,11 @@ func (s *gpuCasterStream) prepare(r *Renderer, p *gfx.FramePacket, batches []bat
 				b.cameraSlot = 0
 			} else {
 				b.casterSlot = 0
+				// A compacted batch has one index range. GPU-selected LOD
+				// requires a separate range for each original slot.
+				if b.cameraSlot&cameraLODFlag != 0 {
+					continue
+				}
 			}
 			if b.count < uint32(minimum) {
 				continue

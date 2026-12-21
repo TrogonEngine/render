@@ -72,11 +72,17 @@ func TestPoseConsumers(t *testing.T) {
 }
 
 func TestVulkanPosePlaybackMotion(t *testing.T) {
+	for _, gi := range []bool{false, true} {
+		t.Run(map[bool]string{false: "Raster", true: "AutomaticGI"}[gi], func(t *testing.T) { testPlaybackMotion(t, gi) })
+	}
+}
+
+func testPlaybackMotion(t *testing.T, gi bool) {
 	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
 		t.Skip("set GOD3_GFX_BACKEND=vulkan")
 	}
 	const w, h = 96, 64
-	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
+	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, DynamicGI: GIConfig{Enabled: gi, Rays: 8, ProbeBudget: 1}, NoBackgroundPrewarm: true})
 	r, p := s.r, s.p
 	pal, _ := p.AddPalette(1)
 	step := float32(.125) / p.Views[0].Proj[0]
@@ -98,8 +104,8 @@ func TestVulkanPosePlaybackMotion(t *testing.T) {
 		p.Frame++
 		p.Tick = uint64(min(i+1, 2))
 		s.draw()
-		if !r.GPUAnimationStats().GPU {
-			t.Fatal("playback fell back")
+		if stats := r.GPUAnimationStats(); !stats.GPU || gi && i < 2 && (stats.GITriangles != 1 || stats.GIJoints != 0) {
+			t.Fatal("playback fell back", stats)
 		}
 		if err := r.dev.ReadTextureRegion(r.views[0].taa.velocity, w, h, velocity); err != nil {
 			t.Fatal(err)
@@ -147,10 +153,74 @@ func TestVulkanPosePlaybackGI(t *testing.T) {
 	if err := r.Render(p); err != nil {
 		t.Fatal(err)
 	}
-	if stats := r.GPUAnimationStats(); !stats.GPU || stats.GIJoints != 2 {
+	if stats := r.GPUAnimationStats(); !stats.GPU || stats.GIJoints != 0 || stats.GITriangles != 1 {
 		t.Fatal(stats)
 	}
 	if _, ok := r.GIProgress(); !ok || p.Joints[0] != (mgl32.Mat4{}) {
 		t.Fatal("inactive GI or overwritten packet")
+	}
+	// A new clip can have the same controls, frame and palette allocation.
+	if err := r.SetPosePlayback(playbackClip(t), []PoseTrack{{FramesPerTick: 1}, {FramesPerTick: -1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+	if stats := r.GPUAnimationStats(); stats.GITriangles != 1 || stats.GIJoints != 0 {
+		t.Fatal("reused retired clip", stats)
+	}
+	// Advancing an unused track must leave GI geometry resident.
+	if err := r.SetPosePlayback(r.animation.clip, []PoseTrack{{Frame: 2}, {FramesPerTick: -1}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+	p.Tick++
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+	if stats := r.GPUAnimationStats(); stats.GITriangles != 0 || stats.GIJoints != 0 || stats.Dispatches != 1 {
+		t.Fatal("reskinned frozen actor", stats)
+	}
+}
+
+// Expose a device that can shade probes and sample palettes but cannot
+// run the larger workgroups required by GPU tree construction.
+type limitedPoseTree struct{ gfx.Device }
+
+func (d limitedPoseTree) Caps() gfx.Caps {
+	caps := d.Device.Caps()
+	caps.Limits.MaxComputeInvocationsPerWorkgroup = 64
+	return caps
+}
+
+func TestVulkanPosePlaybackHostTree(t *testing.T) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
+		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	}
+	s := newStage(t, 96, 64, Config{AntiAliasing: AAOff, DynamicGI: GIConfig{Enabled: true, Rays: 8, ProbeBudget: 1}, NoBackgroundPrewarm: true})
+	r, p := s.r, s.p
+	pal, _ := p.AddPalette(2)
+	p.AddPalette(2)
+	p.Instances = []gfx.Instance{{Mesh: s.mesh(motionTriangle(true)), Transform: mgl32.Translate3D(0, 0, -2), Color: mgl32.Vec4{1, 1, 1, 1}, Palette: pal}}
+	if err := r.SetPosePlayback(playbackClip(t), []PoseTrack{{FramesPerTick: 1}, {FramesPerTick: -1}}); err != nil {
+		t.Fatal(err)
+	}
+	dev := r.dev
+	r.dev = limitedPoseTree{dev}
+	defer func() { r.dev = dev }()
+	for tick := range 3 {
+		p.Tick = uint64(tick)
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+		stats := r.GPUAnimationStats()
+		if _, active := r.GIProgress(); !active || !stats.GPU || stats.GIJoints != 2 || stats.GITriangles != 0 || stats.Dispatches != 1 {
+			t.Fatal("host tree fallback", tick, stats, active)
+		}
+		if p.Joints[1] != (mgl32.Mat4{}) {
+			t.Fatal("CPU mirror leaked into packet")
+		}
 	}
 }

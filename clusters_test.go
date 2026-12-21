@@ -374,7 +374,11 @@ func TestClusterUploadReuse(t *testing.T) {
 		lb.add(&l, -1, lightSpan(&l, view, proj, .1))
 		lb.fill()
 		err := lb.upload(dev)
-		if (err != nil) != (fail != 0) || !slices.Equal(dev.written, want) {
+		// A changed buffer may now receive multiple disjoint ranges.
+		if len(dev.written) > instanceWriteLimit*len(want) {
+			t.Fatalf("exceeded upload budget: %v", dev.written)
+		}
+		if (err != nil) != (fail != 0) || !slices.Equal(slices.Compact(dev.written), want) {
 			t.Fatalf("wrote %v with error %v, expected %v (fail %d)", dev.written, err, want, fail)
 		}
 	}
@@ -387,9 +391,10 @@ func TestClusterUploadReuse(t *testing.T) {
 	}
 	l.Range = 0 // effective range now depends on the intensity
 	frame(2, 1, 2)
-	frame(3, 1, 2, 3)
-	frame(0, 1, 2, 3)
-	frame(0, 1)
+	// Successful writes stay resident across a later buffer failure.
+	frame(3, 2, 3)
+	frame(0, 3)
+	frame(0)
 	l.Intensity = 3
 	frame(0, 1, 2, 3)
 }
