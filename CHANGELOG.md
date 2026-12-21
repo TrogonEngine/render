@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.0-alpha.11 - 2026-12-21
+## v0.1.0 - 2026-12-21
 
 ### Added
 
@@ -24,7 +24,7 @@
 - Pass OS file drags and drops through the window ([#71](https://github.com/TrogonEngine/render/pull/71))
 - Draw textured, flipbook and soft particles, and area lights ([#73](https://github.com/TrogonEngine/render/pull/73))
 
-[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0-alpha.10...v0.1.0-alpha.11)
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0-alpha.10...v0.1.0)
 
 ## v0.1.0-alpha.10 - 2026-12-20
 
