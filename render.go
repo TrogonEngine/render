@@ -50,13 +50,15 @@ const (
 	// MaxProbes is how many room probes can exist at once; a packet
 	// places at most this many.
 	MaxProbes = 8
-	// MaxLights is how many point and spot lights a view shades: the
-	// brightest at the camera, binned into clusters so each pixel shades
-	// only the lights that reach it (decision 0006, option A).
-	MaxLights = 256
-	// MaxShadowSlots is how many shadow maps a view has for its point and
-	// spot lights: a shadowed spot takes one, a shadowed point light six
-	// (one per cube face). A light that does not fit is drawn unshadowed.
+	// DefaultLocalLights is the camera and reflection capture budget
+	// when Config.LocalLights is zero.
+	DefaultLocalLights = 256
+	// MaxLights is the largest local light budget. Each cluster's u32
+	// presence mask selects up to 32 words of 32 lights each.
+	MaxLights = 1024
+	// MaxShadowSlots is the local shadow layer budget. A spot uses one
+	// layer and a point light uses six. VirtualShadows subdivides each
+	// layer into four pages shared across lights.
 	MaxShadowSlots = 12
 	maxCascades    = 4
 )
@@ -124,11 +126,35 @@ type Config struct {
 	// batches for single-camera views. It reduces vertex work in mixed
 	// batches at the cost of extra shadow draws and less stable uploads.
 	SeparateShadowCasters bool
+	// VirtualShadows pages local light shadows on demand. Sun cascades
+	// keep their usual resolution. The default uses fixed full-size maps.
+	VirtualShadows bool
 	// GPUShadowCulling compacts large caster batches on the GPU before each
-	// shadow layer. Unsupported devices and small draws use CPU culling.
+	// shadow layer. GPUShadowInvalidation also includes small draws.
 	GPUShadowCulling bool
+	// GPUShadowInvalidation lets compute decide which maps and pages to
+	// refresh for eligible single-view GPU shadow batches on Vulkan.
+	GPUShadowInvalidation bool
+	// GPUInstances keeps eligible batches on the GPU and
+	// compacts visible instances into indirect camera draws on supported
+	// devices. Unsupported scenes use the regular draw path.
+	GPUInstances bool
+	// AdaptiveInstances enables automatic selection of GPU camera culling.
+	// GPUInstances forces GPU culling for all eligible batches.
+	AdaptiveInstances bool
+	// RedrawOnChange compares scene publications, patches sparse changes
+	// and reuses settled output. Pair it with window.Config.RedrawOnChange
+	// to request a swapchain image only when a frame is needed.
+	RedrawOnChange bool
+	// LocalLights limits point and spot lights per view and reflection
+	// capture. Zero uses DefaultLocalLights. Values 1 to MaxLights select
+	// the brightest lights in range. Shadow slots have a separate budget.
+	LocalLights int
+	// GPUClusters bins lights in compute on supported Vulkan devices for
+	// perspective views of packets with at least 64 local lights.
+	GPUClusters bool
 	// NoShadowCache forces a redraw of every shadow layer, including
-	// unchanged rigid scenes with identical light projections.
+	// scenes with unchanged geometry and poses with identical light projections.
 	NoShadowCache bool
 	// Preset selects the initial quality policy (Low, Default or High).
 	// Leave it empty to use the environment's per-frame lighting policy.
@@ -164,6 +190,7 @@ type Config struct {
 
 type mesh struct {
 	dynamic    bool // vertex buffer can change after upload
+	extra      bool // the vertices have a second UV set and colours (extraLayout)
 	joints     uint32
 	morphs     *meshMorphs // nil without morph targets
 	vbuf, ibuf gfx.BufferID
@@ -173,6 +200,7 @@ type mesh struct {
 	levels []meshLevel
 	center mgl32.Vec3 // bounding sphere, for level selection and shadow culling
 	radius float32
+	half   mgl32.Vec3 // local box half extents for shadow cache updates
 	// drawHead is the first of this mesh's draw groups in the frame whose
 	// drawGroups epoch is drawEpoch.
 	drawEpoch uint64
@@ -183,6 +211,7 @@ type mesh struct {
 func meshHandle(id gfx.MeshID) core.Handle[mesh] { return core.Handle[mesh](id) }
 
 type batch struct {
+	cameraSlot               uint32 // one-based visible instance draw, zero for direct draws
 	casterSlot               uint32 // one-based indirect draw slot, zero for CPU culling
 	shadowOnly               bool
 	fading                   bool
@@ -200,7 +229,9 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
+	clusterCompute            clusterPipeline
 	shadowCache               shadowCache
+	virtual                   virtualShadow
 	autoGI                    automaticGI
 	virtualTexturesRegistered bool
 	profile                   func(PassSample)
@@ -215,7 +246,13 @@ type Renderer struct {
 	post                      postSettings
 	aa                        AntiAliasing
 	jointData                 []byte
+	jointScratch              []byte
+	animation                 posePlayback
+	scenes                    sceneState
+	viewCache                 residentViewCache
+	resident                  residentInstances
 	morphs                    morphs
+	extras                    vertexExtras
 	cull                      cullState   // cluster culling
 	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
 	quadOrder                 []quadDepth
@@ -299,6 +336,12 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 		return nil, err
 	}
 	cfg.DynamicGI = giConfig
+	if cfg.LocalLights < 0 || cfg.LocalLights > MaxLights {
+		return nil, fmt.Errorf("render: LocalLights must be between 0 and %d, got %d", MaxLights, cfg.LocalLights)
+	}
+	if cfg.LocalLights == 0 {
+		cfg.LocalLights = DefaultLocalLights
+	}
 	if cfg.DeferredBytes == 0 {
 		cfg.DeferredBytes = DefaultDeferredBytes
 	}
@@ -313,6 +356,8 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	}
 	if cfg.ShadowSize == 0 {
 		cfg.ShadowSize = DefaultShadowSize
+	} else if cfg.ShadowSize < 2 {
+		cfg.VirtualShadows = false // A single texel cannot be subdivided.
 	}
 	if cfg.Cascades <= 0 {
 		cfg.Cascades = DefaultCascades
@@ -388,7 +433,7 @@ func (r *Renderer) init() error {
 		p := &gfx.ShaderProgram{Name: b.name, WGSL: text, Features: b.features,
 			VertexEntry: b.vertex, FragmentEntry: b.fragment, BindGroupLayouts: b.groups(&r.lay)}
 		if b.mesh {
-			p.VertexLayouts = [][]gfx.VertexBufferLayout{programLayout(b.name)}
+			p.VertexLayouts = meshLayouts(b.name, programLayout(b.name), false)
 		} else if b.name == decalShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
 		}
@@ -460,7 +505,13 @@ func (r *Renderer) RegisterPass(order gfx.PassOrder, p gfx.Pass) error {
 			return fmt.Errorf("render: native post passes cannot attach scaled scene depth")
 		}
 	}
-	return r.passes.add(order, p)
+	if err := r.passes.add(order, p); err != nil {
+		return err
+	}
+	if source, ok := p.(ViewRevisionSource); ok {
+		r.WatchViewInput(source)
+	}
+	return nil
 }
 
 // PassNames returns the registered passes in execution order.
@@ -480,7 +531,7 @@ func (r *Renderer) MaterialProgram(name, wgsl string, features ...string) *gfx.S
 	return &gfx.ShaderProgram{
 		Name: name, WGSL: wgsl, Features: features, VertexEntry: "vs_main", FragmentEntry: "fs_main",
 		BindGroupLayouts: []gfx.BindGroupLayoutID{r.lay.frame, r.lay.litPass, r.lay.material},
-		VertexLayouts:    [][]gfx.VertexBufferLayout{meshVertexLayout()},
+		VertexLayouts:    meshLayouts(name, meshVertexLayout(), false),
 	}
 }
 
@@ -498,6 +549,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(envSkyShader, 0, hdrFormat), fullscreenKey(envSpecShader, 0, hdrFormat),
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
 		volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
+	}
+	if r.cfg.VirtualShadows || r.cfg.GPUShadowInvalidation {
+		keys = append(keys, shadowClearKey())
 	}
 	if !r.cfg.DisableRayTracing {
 		keys = append(keys, fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat))
@@ -616,12 +670,13 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload) error {
 		if len(m.Skin) != int(verts) {
 			return fmt.Errorf("render: mesh %q: a skin for %d of %d vertices", m.Label, len(m.Skin), verts)
 		}
-		if vb, msh.joints, err = skinVertices(vb, m.Skin); err != nil {
+		if vb, msh.joints, err = skinVertices(vb, len(vb)/len(m.Skin), m.Skin); err != nil {
 			return err
 		}
 	}
 	msh.levels = levels
-	msh.center, msh.radius = boundingSphere(m)
+	msh.extra = m.Format == gfx.MeshPosNormalUVTangentUV1Color
+	msh.center, msh.half, msh.radius = meshBounds(m)
 	usage := gfx.BufferVertex | gfx.BufferCopyDst
 	if _, ok := r.dev.(rayVertexDevice); ok && (len(m.Skin) != 0 || len(deltas) != 0) {
 		usage |= gfx.BufferStorage
@@ -650,6 +705,9 @@ func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 		}
 	}
 	msh.dynamic = !staticGeometry
+	if msh.extra {
+		r.requestExtras(msh.joints != 0)
+	}
 	id := gfx.MeshID(r.meshes.Insert(msh))
 	r.autoGI.mesh(id, m)
 	if staticGeometry && r.builtins {
@@ -664,10 +722,14 @@ func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 }
 
 // widenVertices returns the mesh's vertices in the drawn layout (position,
-// normal, uv, tangent) as bytes.
+// normal, uv, tangent, then for MeshPosNormalUVTangentUV1Color the extra
+// attributes of extraLayout) as bytes.
 func widenVertices(m *gfx.MeshData) []byte {
-	if m.Format == gfx.MeshPosNormalUVTangent {
+	switch m.Format {
+	case gfx.MeshPosNormalUVTangent:
 		return floatBytes(m.Vertices)
+	case gfx.MeshPosNormalUVTangentUV1Color:
+		return extraVertices(m.Vertices)
 	}
 	n := len(m.Vertices) / gfx.MeshVertexFloats
 	out := make([]float32, 0, n*gfx.MeshFullVertexFloats)
@@ -687,6 +749,28 @@ func widenVertices(m *gfx.MeshData) []byte {
 	return floatBytes(out)
 }
 
+// extraVertices packs MeshPosNormalUVTangentUV1Color vertices: the
+// standard floats and the second UV set as they are, the colour as unorm16
+// (pack2x16unorm).
+func extraVertices(v []float32) []byte {
+	const in = gfx.MeshExtraVertexFloats
+	n := len(v) / in
+	out := make([]byte, n*extraStride)
+	for i := range n {
+		src, dst := v[i*in:][:in], out[i*extraStride:][:extraStride]
+		putFloats(dst, src[:gfx.MeshFullVertexFloats+2])
+		for k := range 2 {
+			putU32(dst[meshVertexStride+8+4*k:], unorm16(src[14+2*k])|unorm16(src[15+2*k])<<16)
+		}
+	}
+	return out
+}
+
+// unorm16 is WGSL's pack2x16unorm for one component.
+func unorm16(x float32) uint32 {
+	return uint32(math.Floor(0.5 + 65535*float64(min(max(x, 0), 1))))
+}
+
 // DestroyMesh implements [gfx.Renderer]. The buffers are freed once the
 // GPU has finished the frames that may draw them.
 func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
@@ -695,6 +779,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 		return fmt.Errorf("%w: mesh %x", gfx.ErrInvalidHandle, uint64(id))
 	}
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
+	r.invalidateResident()
 	r.meshes.Remove(meshHandle(id))
 	delete(r.autoGI.src.Meshes, id)
 	r.rt.native.removeMesh(r, id)
@@ -814,7 +899,13 @@ func (r *Renderer) applyReloads() {
 }
 
 // Render implements [gfx.Renderer].
-func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
+func (r *Renderer) Render(p *gfx.FramePacket) error {
+	r.useScene(nil)
+	return r.renderPacket(p, 0)
+}
+
+func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error) {
+	r.viewCache.valid = false
 	if r.closed {
 		return gfx.ErrClosed
 	}
@@ -827,6 +918,19 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		return err
 	}
 	r.applyReloads()
+	if err := r.animation.prepare(r, p); err != nil {
+		return err
+	}
+	defer func() {
+		r.animation.restore(p)
+		if err != nil {
+			r.animation.valid = false
+			if r.animation.stats.Gathered != 0 {
+				// The pending dispatch may not have reached the device.
+				r.jointData = r.jointData[:0]
+			}
+		}
+	}()
 	r.autoGI.active = false
 	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend == gfx.BackendVulkan {
 		original := p.Environment.Irradiance
@@ -843,14 +947,23 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		}
 	}
 
+	r.clusterCompute.stats = GPUClusterStats{}
 	r.shadowCache.stats = ShadowCacheStats{}
+	r.virtual.stats = VirtualShadowStats{}
 	r.inFrame = true
 	r.cache.inFrame.Store(true)
 	var captures environmentCaptures
 	defer func() {
 		// Encoded layers may never have reached the device.
 		if err != nil {
+			r.resident.invalidate()
 			r.shadowCache.invalidate()
+			r.shadowCache.enabled = false // Packing may have advanced past the saved poses.
+			for i := range r.views {
+				if g := r.views[i].lb.gpu; g != nil {
+					g.valid = false
+				}
+			}
 		}
 		captures.finish(r, err)
 		if r.cfg.TemporalAtmosphere || r.temporal() {
@@ -877,8 +990,43 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 		r.motion.begin()
 		defer func() { r.motion.finish(err == nil && !r.incomplete) }()
 	}
-	if err := r.prepareInstances(p); err != nil {
-		return err
+	r.shadowCache.changed = r.shadowCache.changed[:0]
+	r.shadowCache.moved = r.shadowCache.moved[:0]
+	r.shadowCache.exhausted = false
+	r.shadowCache.beginPageChanges(r, p)
+	reuse := r.resident.begin(r, p, revision)
+	if reuse && r.scenes.needsLayout() {
+		r.scenes.layout.begin(r, p)
+		reuse = false
+	} else if reuse {
+		if reuse, err = r.scenes.patch(r, p); err != nil {
+			// Partial writes can leave more than one mirror ahead of the device.
+			r.instValid = 0
+			r.resident.stream.active = 0
+			r.gpuCasters.active = 0
+			return err
+		}
+		if !reuse {
+			if source := r.scenes.source; source != nil && source.tail != 0 {
+				r.scenes.layout.begin(r, p)
+			} else {
+				r.resident.invalidate()
+				r.resident.levels.requested = false
+				r.resident.stats = GPUInstanceStats{}
+			}
+		}
+	}
+	if !reuse {
+		err = r.prepareInstances(p)
+		r.scenes.layout.active = false
+		if err != nil {
+			return err
+		}
+		r.resident.remember(r, p, revision)
+	} else if r.temporal() {
+		if err := r.motion.replay(r, p); err != nil {
+			return err
+		}
 	}
 	if r.builtins {
 		if err := r.motion.upload(r); err != nil {
@@ -888,26 +1036,43 @@ func (r *Renderer) Render(p *gfx.FramePacket) (err error) {
 			return fmt.Errorf("render: irradiance volume: %w", err)
 		}
 	}
-	if err := r.prepareCulling(p); err != nil {
-		return fmt.Errorf("render: cluster culling: %w", err)
+	if !reuse {
+		if err := r.prepareCulling(p); err != nil {
+			return fmt.Errorf("render: cluster culling: %w", err)
+		}
 	}
 	if r.builtins {
-		r.prepareDepthBatches(p)
-		r.shadowCache.prepare(r, p)
-		if err := r.prepareGPUCasters(p); err != nil {
-			return fmt.Errorf("render: shadow culling: %w", err)
+		if err := r.resident.prepare(r, p, reuse); err != nil {
+			return fmt.Errorf("render: resident instances: %w", err)
+		}
+		if !reuse {
+			r.prepareDepthBatches(p)
+			r.scenes.index(r)
+			r.shadowCache.prepare(r, p)
+			if err := r.prepareGPUCasters(p); err != nil {
+				return fmt.Errorf("render: shadow culling: %w", err)
+			}
+		} else {
+			if r.animation.gpu && r.animation.changed || r.morphs.uploads.count != 0 || len(r.shadowCache.moved) > 0 {
+				r.shadowCache.prepare(r, p)
+			}
+			r.gpuCasters.stats.Layers = 0
+			r.gpuCasters.stats.ConditionalPages = 0
 		}
 		if err := r.prepareDecals(p); err != nil {
 			return fmt.Errorf("render: decals: %w", err)
 		}
 	}
-	if err := r.prepareRayTracing(p); err != nil {
+	if err := r.prepareFrameRays(p, reuse); err != nil {
 		return fmt.Errorf("render: ray tracing: %w", err)
 	}
 	r.cmds.Reset()
+	r.animation.dispatch(r)
 	r.casters.data = r.casters.data[:0]
 	r.frameSurf.acquired = false
 	if r.builtins {
+		// Reflection captures and their shadow maps consume LOD commands too.
+		r.resident.levels.dispatch(r)
 		if err := r.prepareEnvironment(p, &captures); err != nil {
 			return err
 		}
@@ -1011,12 +1176,13 @@ func (r *Renderer) resizeInstances(n uint32) error {
 	}
 	desc := gfx.BufferDesc{Label: "instances", Size: uint64(capacity) * instanceStride, Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemInstance}
 	gpu := r.gpuCasterSupported(desc.Size)
-	if gpu {
+	storage := gpu || r.resident.supported(r, desc.Size)
+	if storage {
 		desc.Usage |= gfx.BufferStorage
 	}
 	buf, err := r.dev.CreateBuffer(&desc)
-	if err != nil && gpu {
-		gpu = false
+	if err != nil && storage {
+		gpu, storage = false, false
 		desc.Usage &^= gfx.BufferStorage
 		buf, err = r.dev.CreateBuffer(&desc)
 	}
@@ -1029,6 +1195,8 @@ func (r *Renderer) resizeInstances(n uint32) error {
 	if r.instBuf != 0 {
 		r.Defer(r.instBuf.Resource())
 	}
+	r.resident.releaseBuffers(r)
+	r.resident.storage = storage
 	r.gpuCasters.releaseBuffers(r)
 	r.gpuCasters.enabled = gpu
 	r.instBuf, r.instCap = buf, capacity
@@ -1047,7 +1215,9 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	if err := r.uploadJoints(p); err != nil {
 		return err
 	}
+	layout := &r.scenes.layout
 	r.order = r.order[:0]
+	r.motion.slots = r.motion.slots[:0]
 	r.draws.reset()
 	r.morphs.reset()
 	r.instLOD = slices.Grow(r.instLOD[:0], len(p.Instances))[:len(p.Instances)]
@@ -1055,6 +1225,9 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	r.spheres = slices.Grow(r.spheres[:0], len(p.Instances))[:len(p.Instances)]
 	r.lod.reset(p, r.views)
 	camera := r.instanceCamera(p, len(p.Instances))
+	if r.resident.keepAll {
+		camera = instanceCamera{}
+	}
 	split := camera.enabled && camera.shadows && r.cfg.SeparateShadowCasters
 	if split {
 		r.shadowOnly = slices.Grow(r.shadowOnly[:0], len(p.Instances))[:len(p.Instances)]
@@ -1067,6 +1240,15 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	}
 	for i := range p.Instances {
 		in := &p.Instances[i]
+		if layout.active && !r.scenes.source.marked[i] {
+			old := layout.old(r.scenes.source, i)
+			r.instLOD[i], r.spheres[i], r.mirror[i] = 0, layout.bounds[old], layout.winding[old]
+			r.order = append(r.order, int32(i))
+			m, _ := r.meshes.Get(meshHandle(in.Mesh))
+			r.draws.add(m, newGroupKey(in, 0, r.mirror[i], false))
+			r.resident.stats.Reused++
+			continue
+		}
 		if indexed != nil && indexed.reject(i, in) {
 			r.instLOD[i] = 0
 			hits++
@@ -1097,13 +1279,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				// A convex blend stays inside a sphere enclosing every
 				// transformed bind sphere. Include moving extremities when
 				// deciding which cascades can skip this caster.
-				for j := range joints {
-					cx, cy, cz, scale := instanceBounds(&joints[j], m.center)
-					dx, dy, dz := cx-m.center[0], cy-m.center[1], cz-m.center[2]
-					distance := float32(math.Sqrt(float64(dx*dx + dy*dy + dz*dz)))
-					stretch = max(stretch, scale)
-					radius = max(radius, distance+bind*scale)
-				}
+				radius, stretch = r.animation.bounds(m, joints, bind, radius, stretch)
 				shape.grow = radius - m.radius
 			}
 			t := &in.Transform
@@ -1121,7 +1297,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 				sphere[3] += mat.margin
 			}
 			var level uint8
-			if len(m.levels) > 1 {
+			if len(m.levels) > 1 && !r.resident.gpuLOD(r, p, m, mat, found, i, shape, stretch) {
 				level = r.lod.level(m, mgl32.Vec3{cx, cy, cz}, scale, shape, stretch)
 			}
 			r.instLOD[i] = level
@@ -1196,9 +1372,16 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		// the full byte comparison to catch changes in every field.
 		offset := j * instanceStride
 		dst := (*[instanceStride]byte)(r.instData[offset:])
+		if layout.active && !r.scenes.source.marked[i] && offset < oldValid && i == layout.old(r.scenes.source, int(i)) && r.scenes.slots[i] == uint32(j) {
+			cached := j != batchEnd && in.Fade == 0 && (in.MotionID == 0 || !r.temporal())
+			if cached {
+				continue
+			}
+		}
 		changed := offset >= oldValid || binary.LittleEndian.Uint32(dst[56:]) != math.Float32bits(in.Transform[14])
 		record := &packed
 		if changed {
+			r.rememberCaster(uint32(j), in, dst, offset < oldValid)
 			record = dst
 		}
 		putInstanceBase(record, in)
@@ -1217,6 +1400,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		shape := r.morphs.state(i)
 		putU32(record[96:], shape)
 		if !changed && *dst != packed {
+			r.rememberCaster(uint32(j), in, dst, true)
 			*dst = packed
 			changed = true
 		}
@@ -1239,13 +1423,11 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			current.fading = true
 		}
 		if in.MotionID != 0 && !current.shadowOnly && r.temporal() {
+			r.motion.slots = append(r.motion.slots, uint32(j))
 			if err := r.motion.add(r, p, in, current.lod, dst[:], palette, shape); err != nil {
 				return err
 			}
 		}
-	}
-	if uploads.count != 0 {
-		r.shadowCache.invalidate()
 	}
 	if len(p.Billboards) != 0 && len(p.Views) != 0 {
 		need = r.packQuads(p, &uploads, oldValid)
@@ -1256,6 +1438,9 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	}
 	if err := uploads.write(r.dev, r.instBuf, r.instData); err != nil {
 		return err
+	}
+	if uploads.count != 0 {
+		r.resident.visible = false
 	}
 	r.instValid = need
 	return nil
@@ -1493,10 +1678,21 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	r.fillViewFrame(p, v, t)
+	if err := r.resident.dispatch(r, t); err != nil {
+		return err
+	}
 	if err := r.dev.WriteBuffer(t.uniform, 0, r.frameData[:]); err != nil {
 		return err
 	}
 	if r.builtins {
+		if r.cfg.VirtualShadows {
+			if err := r.uploadShadowPages(t); err != nil {
+				return err
+			}
+		}
+		if err := t.lb.dispatch(r); err != nil {
+			return err
+		}
 		if err := t.lb.upload(r.dev); err != nil {
 			return err
 		}
@@ -1666,7 +1862,10 @@ func (r *Renderer) Close() error {
 	r.rt.free(r)
 	r.gi.free(r)
 	r.cull.free(r)
+	r.animation.free(r)
+	r.resident.free(r)
 	r.gpuCasters.free(r)
+	r.clusterCompute.free(r)
 	r.decals.free(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {

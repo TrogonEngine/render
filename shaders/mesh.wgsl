@@ -7,6 +7,13 @@ fn world_position(in: VSIn) -> vec4<f32> {
     return wind_position(world,in.pos.y,in.uv.y,material.wind_bend);
 }
 
+// material_uv is the UV set a material texture samples: uv1 when bit slot
+// of material.uv_sets.x is set (0 base colour, 1 metallic-roughness,
+// 2 normal, 3 occlusion, 4 emissive), else uv.
+fn material_uv(uv: vec2<f32>, uv1: vec2<f32>, slot: u32) -> vec2<f32> {
+    return select(uv, uv1, (material.uv_sets.x & (1u << slot)) != 0u);
+}
+
 fn clip_position(in: VSIn) -> vec4<f32> {
     return frame.view_proj * world_position(in);
 }

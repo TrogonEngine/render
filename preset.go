@@ -255,4 +255,5 @@ func (r *Renderer) requestSamples(k gfx.PipelineKey) {
 		r.cache.Request(multisampled(skinKey(k), true))
 		r.cache.Request(r.morphKeys(multisampled(k, true))...)
 	}
+	r.cache.Request(r.extraKeys(multisampled(k, true))...)
 }

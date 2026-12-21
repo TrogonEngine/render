@@ -1,7 +1,7 @@
 // The built-in surface shader (god3.pbr): metallic-roughness PBR with one
-// sun (cascaded soft shadows and contact shadows), up to 256 clustered
-// point and spot lights (soft shadows from 12 slots: a spot takes one, a
-// point light six cube faces), image-based lighting from the sky or a box-projected room
+// sun (cascaded soft shadows and contact shadows), up to 1,024 clustered
+// point and spot lights with fixed or paged shadows,
+// image-based lighting from the sky or a box-projected room
 // probe, emission, and screen-space ambient occlusion. It writes linear
 // HDR.
 //
@@ -30,15 +30,15 @@ fn fs_main(in: LitOut) ->
 #endif
     // Every implicit-LOD sample comes first, in uniform control flow.
 #ifdef VIRTUAL_BASE_COLOR
-    let base_tex = virtual_base_color(in.uv);
+    let base_tex = virtual_base_color(lit_uv(in, 0u));
     let mr_tex = vec4<f32>(1.0);
 #else
-    let base_tex = textureSample(base_color_tex, material_sampler, in.uv);
-    let mr_tex = textureSample(metal_rough_tex, material_sampler, in.uv);
+    let base_tex = textureSample(base_color_tex, material_sampler, lit_uv(in, 0u));
+    let mr_tex = textureSample(metal_rough_tex, material_sampler, lit_uv(in, 1u));
 #endif
-    let normal_texel = textureSample(normal_tex, material_sampler, in.uv);
-    let occ_tex = textureSample(occlusion_tex, material_sampler, in.uv);
-    let emissive_tex_c = textureSample(emissive_tex, material_sampler, in.uv);
+    let normal_texel = textureSample(normal_tex, material_sampler, lit_uv(in, 2u));
+    let occ_tex = textureSample(occlusion_tex, material_sampler, lit_uv(in, 3u));
+    let emissive_tex_c = textureSample(emissive_tex, material_sampler, lit_uv(in, 4u));
 
     // Derivatives must run before any masked fragment discards. The
     // variance of a linear slope over a one-pixel box is slope² / 12.
@@ -218,8 +218,12 @@ fn fs_main(in: LitOut) ->
         color = color + shade_scatter(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough, material.scatter);
     }
     let cl = clusters[cluster_of(in.clip.xy, view_dist)];
-    for (var i = 0u; i < cl.y; i = i + 1u) {
-        color = color + point_light(light_index[cl.x + i], in.world, n, v, diffuse, f0, rough, spin, material.scatter);
+    for (var words = cl.y; words != 0u; words = words & (words - 1u)) {
+        let word = firstTrailingBit(words);
+        for (var bits = light_index[cl.x + word]; bits != 0u; bits = bits & (bits - 1u)) {
+            let k = word * 32u + firstTrailingBit(bits);
+            color = color + point_light(k, in.world, n, v, diffuse, f0, rough, spin, material.scatter);
+        }
     }
     // Thin dielectric. Sample the same environment as the specular lobe,
     // using Snell's law and a Schlick split at the front interface.

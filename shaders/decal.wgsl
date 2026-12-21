@@ -171,8 +171,12 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         color = color + shade(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough);
     }
     let cl = clusters[cluster_of(in.clip.xy, view_dist)];
-    for (var i = 0u; i < cl.y; i = i + 1u) {
-        color = color + point_light(light_index[cl.x + i], world, n, v, diffuse, f0, rough, spin, vec4<f32>(0.0));
+    for (var words = cl.y; words != 0u; words = words & (words - 1u)) {
+        let word = firstTrailingBit(words);
+        for (var bits = light_index[cl.x + word]; bits != 0u; bits = bits & (bits - 1u)) {
+            let k = word * 32u + firstTrailingBit(bits);
+            color = color + point_light(k, world, n, v, diffuse, f0, rough, spin, vec4<f32>(0.0));
+        }
     }
     return vec4<f32>(color, opacity);
 #endif

@@ -80,7 +80,8 @@ func (r *Renderer) material(id gfx.MaterialID) (*material, bool) {
 // PrewarmMaterials waits for the current scene's material pipelines, including
 // cutouts, both sides of fading transitions, and the active sample count.
 // Call at a loading boundary after creating materials, alongside PrewarmBuiltins.
-// This covers unskinned draws in either winding. Skinned variants remain on demand.
+// This covers unskinned draws in either winding, with the extra vertex
+// attributes too once a mesh has them. Skinned variants remain on demand.
 func (r *Renderer) PrewarmMaterials() error {
 	if r.closed {
 		return gfx.ErrClosed
@@ -89,6 +90,12 @@ func (r *Renderer) PrewarmMaterials() error {
 	var keys []gfx.PipelineKey
 	add := func(m *material) {
 		needed := append(m.keys(), m.depthKey(true), shadowKey(true), r.sceneKey(m.lit, !m.blend))
+		if r.extras.rigid {
+			for _, key := range needed {
+				key.VertexLayout = 1
+				needed = append(needed, key)
+			}
+		}
 		for _, key := range needed {
 			if mirrored := mirrorKey(key); !seen[mirrored] {
 				keys = append(keys, mirrored)
@@ -120,6 +127,7 @@ func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
 	}
 	r.cache.Request(m.keys()...)
 	r.cache.Request(r.morphKeys(m.keys()...)...)
+	r.cache.Request(r.extraKeys(m.keys()...)...)
 	if r.msaa() || r.anyMSAA() {
 		r.requestSamples(m.lit)
 	}
@@ -185,6 +193,7 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		Emissive:  p.Emissive.Vec4(p.Clearcoat),
 		Params:    mgl32.Vec4{p.Metallic, p.Roughness, orOne(p.NormalScale), orOne(p.Occlusion)},
 		Alpha:     mgl32.Vec4{p.AlphaCutoff, 0, 0, p.GlassIOR},
+		UvSets:    [4]uint32{uint32(d.Textures.UV1)},
 	}
 	// A BC5 normal has no Z channel, including after software decode.
 	if d.NormalXY {
@@ -251,6 +260,7 @@ func (r *Renderer) DestroyMaterial(id gfx.MaterialID) error {
 		r.decals.surface.release(r)
 	}
 	m.free(r)
+	r.invalidateResident()
 	r.materials.Remove(materialHandle(id))
 	delete(r.autoGI.src.Materials, id)
 	delete(r.autoGI.src.Absorption, id)
@@ -420,6 +430,7 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 	if _, ok := r.textures[id]; !ok {
 		return fmt.Errorf("%w: texture %x", gfx.ErrInvalidHandle, uint64(id))
 	}
+	r.invalidateResident()
 	delete(r.textures, id)
 	delete(r.autoGI.src.Textures, id)
 	delete(r.rt.alpha, id)

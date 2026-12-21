@@ -32,10 +32,17 @@ type moduleKey uint64
 const msaaModule moduleKey = 1 << 32
 const coverageSwitch = "TROGON_SAMPLE_COVERAGE"
 
+// extraModule is the variant that defines extraSwitch: vertex layout 1
+// of a program whose source tests it.
+const extraModule moduleKey = 1 << 33
+
 func (c *pipelineCache) shaderModule(src *gfx.ShaderProgram, k gfx.PipelineKey) moduleKey {
 	m := moduleKey(k.Features)
 	if c.sampleCoverage && k.SampleCount == 4 && strings.Contains(src.WGSL, coverageSwitch) {
 		m |= msaaModule
+	}
+	if k.VertexLayout == 1 && strings.Contains(src.WGSL, extraSwitch) {
+		m |= extraModule
 	}
 	return m
 }
@@ -121,6 +128,8 @@ func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool, shap
 		return fmt.Errorf("render: shader %q: %d feature keys, at most 32", p.Name, len(p.Features))
 	case slices.Contains(p.Features, coverageSwitch):
 		return fmt.Errorf("render: shader %q: %s is reserved for sample coverage", p.Name, coverageSwitch)
+	case slices.Contains(p.Features, extraSwitch):
+		return fmt.Errorf("render: shader %q: %s is reserved for vertex layout 1", p.Name, extraSwitch)
 	case len(p.VertexLayouts) > 256:
 		return fmt.Errorf("render: shader %q: too many vertex layouts", p.Name)
 	}
@@ -509,8 +518,9 @@ func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, e
 		c.mu.Unlock()
 		return nil, 0, fmt.Errorf("%w: %q", gfx.ErrUnknownShader, key.Shader)
 	}
-	// A morph material selects its layout from the shape bits, never from a caller-supplied index.
-	if key.VertexLayout != 0 && (p.shape != nil || int(key.VertexLayout) >= len(p.src.VertexLayouts)) {
+	// A morph material selects its layout from the shape bits, and the
+	// caller only whether the mesh has the extra attributes.
+	if key.VertexLayout != 0 && (p.shape != nil && key.VertexLayout > 1 || p.shape == nil && int(key.VertexLayout) >= len(p.src.VertexLayouts)) {
 		c.mu.Unlock()
 		return nil, 0, fmt.Errorf("render: shader %q has no vertex layout %d", key.Shader, key.VertexLayout)
 	}
@@ -570,8 +580,11 @@ func (c *pipelineCache) describe(key gfx.PipelineKey) (*gfx.PipelineDesc, int, e
 func (c *pipelineCache) compile(name string, src *gfx.ShaderProgram, where *source, variant moduleKey) (gfx.ShaderID, error) {
 	features := uint32(variant)
 	wgsl, err := preprocess(src.WGSL, func(n string) bool {
-		if n == coverageSwitch {
+		switch n {
+		case coverageSwitch:
 			return variant&msaaModule != 0
+		case extraSwitch:
+			return variant&extraModule != 0
 		}
 		i := slices.Index(src.Features, n)
 		return i >= 0 && features&(1<<i) != 0
@@ -582,6 +595,9 @@ func (c *pipelineCache) compile(name string, src *gfx.ShaderProgram, where *sour
 	label := variantLabel(name, features)
 	if variant&msaaModule != 0 {
 		label += ".msaa4x"
+	}
+	if variant&extraModule != 0 {
+		label += ".extra"
 	}
 	desc := &gfx.ShaderDesc{Label: label, WGSL: wgsl}
 	var m gfx.ShaderID
@@ -597,17 +613,22 @@ func (c *pipelineCache) compile(name string, src *gfx.ShaderProgram, where *sour
 }
 
 func pipelineDesc(src *gfx.ShaderProgram, shape *shapeLayouts, key gfx.PipelineKey, mod gfx.ShaderID) *gfx.PipelineDesc {
+	label := variantLabel(key.Shader, key.Features)
+	if key.VertexLayout != 0 {
+		label += fmt.Sprintf(".layout%d", key.VertexLayout)
+	}
 	groups := src.BindGroupLayouts
 	if shape != nil {
-		key.VertexLayout = uint8(key.Features >> (len(src.Features) - 2))
-		groups = shape.groups[key.VertexLayout]
+		bits := uint8(key.Features >> (len(src.Features) - 2))
+		groups = shape.groups[bits]
+		key.VertexLayout = bits + 4*key.VertexLayout
 	}
 	var vl []gfx.VertexBufferLayout
 	if len(src.VertexLayouts) > 0 {
 		vl = src.VertexLayouts[key.VertexLayout]
 	}
 	return &gfx.PipelineDesc{
-		Label:            variantLabel(key.Shader, key.Features),
+		Label:            label,
 		Shader:           mod,
 		VertexEntry:      src.VertexEntry,
 		FragmentEntry:    src.FragmentEntry,
@@ -697,6 +718,9 @@ func (c *pipelineCache) prepareReload(name, wgsl string) (*reloadBuild, error) {
 	for m := range orphan {
 		if !strings.Contains(b.src.WGSL, coverageSwitch) {
 			m &^= msaaModule
+		}
+		if !strings.Contains(b.src.WGSL, extraSwitch) {
+			m &^= extraModule
 		}
 		masks = append(masks, m)
 	}

@@ -99,8 +99,10 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 				if sweep == 1 {
 					initial[k] = residual
 				}
-				if sweep == 4 && (initial[k] < 1e-6 || residual >= initial[k]/4) {
-					t.Fatalf("probe %d directional error squared %g -> %g after four sweeps", k, initial[k], residual)
+				// A complete pair cancels the directional bias of a sparse
+				// lattice. Check both pair boundaries and allow GPU roundoff.
+				if sweep%2 == 0 && (initial[k] < 1e-6 || residual > 1e-8) {
+					t.Fatalf("probe %d directional error squared %g -> %g after %d sweeps", k, initial[k], residual, sweep)
 				}
 			}
 		}
@@ -112,4 +114,43 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 	// Equal total brightness keeps the lighting threshold from masking
 	// a missed blocker change. No explicit reset or history clear here.
 	run(vec{.11, .23, -.36}, vec{0, 0, 1})
+
+	// The centre probe sits inside a short box rotated halfway between
+	// the horizontal axes and edge diagonals. Each side sees just one
+	// axis ray. Cube diagonals only hit the lid or floor, so confirmation
+	// depends on the horizontal edge rays.
+	const halfWidth = .16
+	for _, angle := range []float32{math.Pi / 8, 0} {
+		p.Instances[0].Transform = mgl32.HomogRotate3DY(angle).Mul4(mgl32.Scale3D(halfWidth, .02, halfWidth))
+		if _, fence, err := s.ComputeFiltered(dev, out, &p, src, count, false); err != nil || fence == 0 {
+			t.Fatalf("short walls: fence=%d error=%v", fence, err)
+		}
+		if err := dev.ReadBuffer(out, 0, data); err != nil {
+			t.Fatal(err)
+		}
+		var normals [4]uint32
+		for i := range normals {
+			packed := word(count+1, 8+i)
+			if angle == 0 {
+				if packed != 0 {
+					t.Fatalf("stale plane %d after removing rotation", i)
+				}
+				continue
+			}
+			if packed <= 0 {
+				t.Fatalf("missing plane %d", i)
+			}
+			bits := math.Float32bits(packed) - 0x00800000
+			distance := float32(bits>>20) * (.25 / 1023)
+			if mgl32.Abs(distance-halfWidth) > .00013 {
+				t.Fatalf("plane %d distance %g", i, distance)
+			}
+			normals[i] = bits & 0xfffff
+			for j := range i {
+				if normals[i] == normals[j] {
+					t.Fatalf("planes %d and %d have identical normals", i, j)
+				}
+			}
+		}
+	}
 }

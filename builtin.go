@@ -46,6 +46,17 @@ func (r *Renderer) drawBatch(b batch, m *mesh, mode drawMode) {
 	}
 	r.bindShape(b, m)
 	c.SetVertexBuffer(0, m.vbuf, 0)
+	if b.cameraSlot&cameraLODFlag != 0 {
+		r.resident.levels.draw(r, b, m, mode == drawDirect)
+		return
+	}
+	if mode == drawCulled && r.resident.indirect(b) {
+		s := &r.resident.stream
+		c.SetVertexBuffer(1, s.out, uint64(b.first)*instanceStride)
+		c.SetIndexBuffer(m.ibuf, gfx.IndexUint32, 0)
+		c.DrawIndexedIndirect(s.args, uint64(b.cameraSlot-1)*casterDrawBytes)
+		return
+	}
 	if culled {
 		base := uint32(b.job)
 		if mode == drawLate {
@@ -107,7 +118,7 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, gpu bool) {
 		if !ok || m.noCast {
 			continue
 		}
-		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading), b))
+		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading || (r.cfg.VirtualShadows && reach[3] > 0)), b))
 		if !ok {
 			r.stats.SkippedDraws++
 			continue
@@ -153,6 +164,17 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, gpu bool) {
 			c.DrawIndexedIndirect(r.gpuCasters.args, uint64(b.casterSlot-1)*casterDrawBytes)
 			continue
 		}
+		if b.cameraSlot&cameraLODFlag != 0 {
+			// Preserve light-volume rejection while retaining the original
+			// slot indices addressed by the per-instance LOD commands.
+			for _, run := range runs {
+				part := b
+				part.cameraSlot += run.first - b.first
+				part.count = run.count
+				r.resident.levels.draw(r, part, msh, true)
+			}
+			continue
+		}
 		if len(runs) > 1 {
 			if first, ok := r.compactCasters(submitted); ok {
 				b.first, b.count = first, submitted
@@ -194,6 +216,9 @@ func casterPlanes(m mgl32.Mat4) casterFrustum {
 func (r *Renderer) batchInView(b batch, t *viewTargets) bool {
 	if b.shadowOnly {
 		return false
+	}
+	if r.resident.indirect(b) {
+		return true
 	}
 	for k := range b.count {
 		s := r.spheres[r.order[b.first+k]]
@@ -267,30 +292,71 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 	if len(r.batches) == 0 && r.frame.FogColor[3] <= 0 {
 		return nil
 	}
+	base := r.cfg.Cascades
+	conditionalClear, err := r.conditionalPages(ctx, t)
+	if err != nil {
+		return err
+	}
+	var preserve uint32
+	var clearPage gfx.PipelineID
+	if r.cfg.VirtualShadows {
+		preserve, clearPage = r.shadowPageClears(t)
+	}
+	var cleared uint32
 	write := func(layer int) error {
+		conditional := -1
+		if conditionalClear != 0 {
+			conditional = r.gpuCasters.pages.commands[layer]
+		}
 		cache := &r.shadowCache
 		entry := &cache.layers[layer]
-		if entry.valid && entry.vp == t.shadowVP[layer] && entry.reach == t.shadowReach[layer] {
+		if conditional < 0 && entry.valid && entry.vp == t.shadowVP[layer] && entry.reach == t.shadowReach[layer] {
 			cache.stats.Reused++
 			return nil
 		}
-		cache.stats.Rendered++
+		if conditional < 0 {
+			cache.stats.Rendered++
+		}
 		var sp gpuShadowPass
 		sp.ViewProj = t.shadowVP[layer]
 		sp.Reach = t.shadowReach[layer]
-		sp.Encode(r.smallData[:gpuShadowPassSize])
-		if err := r.dev.WriteBuffer(t.shadowU[layer], 0, r.smallData[:gpuShadowPassSize]); err != nil {
-			return err
+		depth := gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}
+		if r.cfg.VirtualShadows && layer >= base {
+			page, size := uint32(layer-base), r.localPageSize()
+			depth.Layer = uint32(base) + page/4
+			bit := uint32(1) << depth.Layer
+			if (cleared|preserve)&bit != 0 {
+				depth.Load = gfx.LoadKeep
+			}
+			cleared |= bit
+			sp.Tile = mgl32.Vec4{float32((page & 1) * size), float32((page >> 1 & 1) * size), float32(size), float32(r.cfg.ShadowSize)}
+		}
+		if conditional >= 0 {
+			depth.Load = gfx.LoadKeep
+		}
+		// Conditional maps already have matching projections. Resize or a
+		// change of owning view can still replace the uniform buffer.
+		if conditional < 0 || entry.uniform != t.shadowU[layer] {
+			sp.Encode(r.smallData[:gpuShadowPassSize])
+			if err := r.dev.WriteBuffer(t.shadowU[layer], 0, r.smallData[:gpuShadowPassSize]); err != nil {
+				return err
+			}
 		}
 		c := ctx.Cmds
-		gpu := r.dispatchCasters(ctx, t, layer)
-		c.BeginPass(gfx.RenderPassDesc{HasDepth: true,
-			Depth: gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}})
+		gpu := r.dispatchCasters(ctx, t, layer, conditional)
+		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: depth})
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, t.shadowG[layer])
+		if conditional >= 0 {
+			c.SetPipeline(conditionalClear)
+			c.DrawIndirect(r.gpuCasters.pages.args, uint64(conditional)*pageArgumentBytes)
+		} else if preserve&(1<<depth.Layer) != 0 {
+			c.SetPipeline(clearPage)
+			c.Draw(6, 1, 0, 0)
+		}
 		skipped := r.stats.SkippedDraws
 		r.drawCasters(t.shadowVP[layer], t.shadowReach[layer], gpu)
-		*entry = shadowLayer{vp: sp.ViewProj, reach: sp.Reach, valid: cache.enabled && skipped == r.stats.SkippedDraws}
+		*entry = shadowLayer{vp: sp.ViewProj, reach: sp.Reach, uniform: t.shadowU[layer], valid: cache.enabled && skipped == r.stats.SkippedDraws}
 		c.EndPass()
 		return nil
 	}
@@ -300,7 +366,7 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	for k := range t.slots {
-		if err := write(r.cascades() + k); err != nil {
+		if err := write(r.localShadowLayer(t, k)); err != nil {
 			return err
 		}
 	}
@@ -400,7 +466,7 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 		}
 		pipe, ok, failed := r.readyFor(r.sceneKey(r.materialShape(msh, m.lit, b), true), b.mirrored)
 		if failed {
-			if pipe, ok, _ = r.readyFor(r.sceneKey(errorKey(false), true), b.mirrored); ok {
+			if pipe, ok, _ = r.readyFor(r.sceneKey(msh.layout(errorKey(false)), true), b.mirrored); ok {
 				r.stats.Shaders.ErrorDraws++
 			}
 		}

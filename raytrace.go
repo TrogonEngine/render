@@ -376,6 +376,9 @@ type rtScene struct {
 	warnedPose bool
 
 	tlas                    bvhBuilder
+	top                     rayTopLevel
+	sparse                  bool
+	visited                 int
 	inst                    []gpuRtInstance
 	instOrder               []int32
 	geometry                []rtGeometry
@@ -383,6 +386,7 @@ type rtScene struct {
 	gpu                     rayDeformer
 	staticNodes, staticTris uint64 // byte lengths of the rigid prefixes
 	scratch                 []byte
+	tlasData, instanceData  []byte
 }
 
 // addMesh queues a mesh's BVH to be built on the background builder,
@@ -599,6 +603,12 @@ func (r *Renderer) rtEnsure(k int, dst *gfx.BufferID, label string, size uint64)
 		r.Defer(dst.Resource())
 	}
 	*dst, s.caps[k] = b, capacity
+	if k == 2 {
+		s.tlasData = s.tlasData[:0]
+	}
+	if k == 3 {
+		s.instanceData = s.instanceData[:0]
+	}
 	if k == 1 {
 		s.gpu.output = 0
 		if vertexOutput {
@@ -612,7 +622,14 @@ func (r *Renderer) rtEnsure(k int, dst *gfx.BufferID, label string, size uint64)
 // prepareRayTracing selects traversal, updates the acceleration structures
 // and uploads the current frame's shading data.
 func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
+	return r.prepareFrameRays(p, false)
+}
+
+func (r *Renderer) prepareFrameRays(p *gfx.FramePacket, reuse bool) error {
 	s := &r.rt
+	previous := s.sparse
+	s.sparse = false
+	s.visited = 0
 	s.native.active = false
 	if s.native.group != 0 {
 		defer func() {
@@ -656,6 +673,14 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 			return err
 		}
 	}
+	scene := r.scenes.source
+	if previous && reuse && scene != nil && scene.tail == 0 && !scene.full && !pending && !s.dirty && native == nil && !r.animation.gpu && len(s.instOrder) == len(p.Instances) {
+		if ok, err := r.patchRayScene(p, scene.dirty); ok || err != nil {
+			s.sparse = err == nil
+			return err
+		}
+	}
+	s.visited = len(p.Instances)
 	defer func() { clear(s.gpu.tasks) }() // joint slices belong to the frame packet
 	if err := r.collectRayGeometry(p, native != nil); err != nil || !s.on {
 		return err
@@ -688,18 +713,33 @@ func (r *Renderer) prepareRayTracing(p *gfx.FramePacket) error {
 	if err := r.uploadBLAS(); err != nil {
 		return err
 	}
-	return r.uploadRayInstances(p)
+	if err := r.uploadRayInstances(p); err != nil {
+		return err
+	}
+	// A one-to-one rigid packet needs no additional per-object lookup.
+	s.sparse = s.on && !pending && !s.native.active && s.poses.count == 0 && len(p.Instances) > 0 && len(s.instOrder) == len(p.Instances) && scene != nil && !r.animation.gpu
+	return nil
 }
 
 func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 	s := &r.rt
-	s.poses.reset()
+	s.poses.reset(!native && !s.dirty)
 	s.gpu.reset(r, native)
+	if r.animation.gpu && !s.gpu.enabled {
+		// A device can reject native traversal or ray vertex storage after
+		// GPU playback has already been selected for the raster pass.
+		r.animation.sample(p)
+		original := p.Joints
+		p.Joints = r.animation.scratch
+		defer func() { p.Joints = original }()
+	}
 	s.geometry = s.geometry[:0]
 	// The instances' BVH, over their world-space boxes.
 	t := &s.tlas
 	t.lo, t.hi = t.lo[:0], t.hi[:0]
-	t.order, t.nodes = t.order[:0], t.nodes[:0]
+	if native {
+		t.order, t.nodes = t.order[:0], t.nodes[:0]
+	}
 	s.instOrder = s.instOrder[:0]
 	for i := range p.Instances {
 		in := &p.Instances[i]
@@ -731,7 +771,11 @@ func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 					continue // over the raster palette limit
 				}
 			}
-			g, ok = s.pose(m.deform, part, in, joints, state, r.morphs.data, r.cullLimit(), native)
+			input := rayPoseInput{joints: joints}
+			if r.animation.gpu && s.gpu.enabled && len(joints) != 0 {
+				input = rayPoseInput{playback: r.animation.rayPose(in.Palette)}
+			}
+			g, ok = s.pose(m.deform, part, in, input, state, r.morphs.data, r.cullLimit(), native)
 			if !ok {
 				// Keep raster shadows and AO for the whole frame if a
 				// pose would exceed the budget or has invalid bounds.
@@ -758,37 +802,32 @@ func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 func (r *Renderer) uploadRayInstances(p *gfx.FramePacket) error {
 	s := &r.rt
 	t := &s.tlas
-	if !s.native.active {
-		t.build(1) // portable traversal expects one instance per leaf
+	if !s.native.active && (s.top.update(t) || len(s.tlasData) == 0) {
+		s.scratch = appendNodes(s.scratch[:0], t.nodes, nil)
+		if err := r.rtEnsure(2, &s.tlasNodes, "rt.tlas_nodes", uint64(len(s.scratch))); err != nil {
+			s.tlasData = s.tlasData[:0]
+			return err
+		}
+		if err := writeResidentRecords(r.dev, s.tlasNodes, &s.tlasData, s.scratch, gpuBvhNodeSize); err != nil {
+			return err
+		}
+	} else if s.native.active && s.tlasNodes == 0 {
+		// The shared layout requires a binding, even without portable nodes.
+		if err := r.rtEnsure(2, &s.tlasNodes, "rt.tlas_nodes", 0); err != nil {
+			return err
+		}
 	}
 	s.inst = s.inst[:0]
 	for _, k := range t.order {
 		in := &p.Instances[s.instOrder[k]]
 		m := s.geometry[k]
-		inv := in.Transform.Inv()
-		// The colour reflections show, and in w the roughness (the trace
-		// reflects only glossy surfaces).
-		albedo := mgl32.Vec4{in.Color[0], in.Color[1], in.Color[2], 1}
-		if mat, ok := r.material(in.Material); ok {
-			albedo = mgl32.Vec4{albedo[0] * mat.base[0], albedo[1] * mat.base[1], albedo[2] * mat.base[2], mat.rough}
-		}
-		s.inst = append(s.inst, gpuRtInstance{Inv0: inv.Row(0), Inv1: inv.Row(1), Inv2: inv.Row(2),
-			Offsets: [4]uint32{m.nodeOff, m.triOff}, Albedo: albedo})
+		s.inst = append(s.inst, r.rayRecord(in, m))
 	}
 	if err := r.uploadCoverage(p); err != nil {
 		return err
 	}
 	if len(s.inst) == 0 {
 		s.inst = append(s.inst, gpuRtInstance{})
-	}
-	s.scratch = appendNodes(s.scratch[:0], t.nodes, nil)
-	if err := r.rtEnsure(2, &s.tlasNodes, "rt.tlas_nodes", uint64(len(s.scratch))); err != nil {
-		return err
-	}
-	if len(s.scratch) != 0 {
-		if err := r.dev.WriteBuffer(s.tlasNodes, 0, s.scratch); err != nil {
-			return err
-		}
 	}
 	s.scratch = s.scratch[:0]
 	for i := range s.inst {
@@ -799,10 +838,7 @@ func (r *Renderer) uploadRayInstances(p *gfx.FramePacket) error {
 	if err := r.rtEnsure(3, &s.instances, "rt.instances", uint64(len(s.scratch))); err != nil {
 		return err
 	}
-	if err := r.dev.WriteBuffer(s.instances, 0, s.scratch); err != nil {
-		return err
-	}
-	return nil
+	return writeResidentRecords(r.dev, s.instances, &s.instanceData, s.scratch, gpuRtInstanceSize)
 }
 
 // transformBox returns the world box of an object box under m.
@@ -877,6 +913,8 @@ func (s *rtScene) free(r *Renderer) {
 			*b = 0
 		}
 	}
+	s.tlasData, s.instanceData = nil, nil
+	s.top = rayTopLevel{}
 	s.alpha, s.coverage = nil, rayCoverage{}
 	if s.pipe != 0 {
 		r.Defer(s.pipe.Resource())
@@ -1000,4 +1038,16 @@ func signNZ(v float32) float32 {
 		return -1
 	}
 	return 1
+}
+
+func (r *Renderer) rayRecord(in *gfx.Instance, m rtGeometry) gpuRtInstance {
+	inv := in.Transform.Inv()
+	// The colour reflections show, and in w the roughness (the trace
+	// reflects only glossy surfaces).
+	albedo := mgl32.Vec4{in.Color[0], in.Color[1], in.Color[2], 1}
+	if mat, ok := r.material(in.Material); ok {
+		albedo = mgl32.Vec4{albedo[0] * mat.base[0], albedo[1] * mat.base[1], albedo[2] * mat.base[2], mat.rough}
+	}
+	return gpuRtInstance{Inv0: inv.Row(0), Inv1: inv.Row(1), Inv2: inv.Row(2),
+		Offsets: [4]uint32{m.nodeOff, m.triOff}, Albedo: albedo}
 }

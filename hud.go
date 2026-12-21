@@ -28,6 +28,9 @@ func (r *Renderer) SetSurfaceHUD(img *image.RGBA, dpi float32) error {
 // A fade of 0 shows the image at full opacity and 255 hides it.
 func (r *Renderer) SetSurfaceHUDFade(img *image.RGBA, dpi float32, fade uint8) error {
 	h := &r.hud
+	if img == nil && h.scale != 0 || img != nil && (img != h.image || h.scale != dpi || h.opacity != float32(255-fade)/255) {
+		r.viewCache.valid = false
+	}
 	if img == nil {
 		h.scale = 0
 		return nil

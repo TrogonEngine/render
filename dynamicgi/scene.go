@@ -14,6 +14,8 @@ import (
 // CreateMaterial. An instance with material zero uses the white default.
 // Supply all visible handles, including off-camera shadow casters.
 type Sources struct {
+	// Skin supplies GPU palettes when using the GPU tree builder.
+	Skin *Skinning
 	// SkipStale discards instances whose mesh or material has already
 	// been destroyed after packet extraction, matching raster submission.
 	SkipStale bool
@@ -79,6 +81,7 @@ type Scene struct {
 	offsets        []int
 	positions      []mgl32.Vec3
 	gpu            *compute
+	skinGeometry
 }
 
 // NewScene sets the diffuse path length in surface hits, including the
@@ -103,6 +106,7 @@ func (s *Scene) Volume() *gfx.IrradianceVolume { return s.grid.Volume() }
 func (s *Scene) discardGeometry() {
 	s.parts, s.staging, s.offsets = nil, nil, nil
 	s.world = world{}
+	s.skinGeometry = skinGeometry{}
 	s.grid.pending = len(s.grid.base)
 }
 
@@ -175,6 +179,10 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	if budget < 1 || p == nil {
 		return fmt.Errorf("dynamicgi: expected a packet and a positive probe budget")
 	}
+	skin := src.Skin != nil
+	if skin && (s.gpu == nil || s.gpu.builder == nil || src.Skin.Joints == 0) {
+		return fmt.Errorf("%w: dynamicgi GPU skinning requires GPU tree construction and a palette", gfx.ErrUnsupported)
+	}
 	sun := p.Sun
 	if !nonnegative(sun.Color) || !finite(sun.Direction.Len()) {
 		return fmt.Errorf("dynamicgi: invalid sun")
@@ -226,7 +234,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 	if len(s.parts) != len(s.staging) && len(w.textures) > 0 {
 		repack = true
 	}
-	geometryChanged := !slices.Equal(s.parts, s.staging) || !slices.Equal(s.morphs, p.Morphs) || !slices.Equal(s.palettes, p.Palettes) || !slices.Equal(s.joints, p.Joints)
+	geometryChanged := !slices.Equal(s.parts, s.staging) || !slices.Equal(s.morphs, p.Morphs) || !slices.Equal(s.palettes, p.Palettes) || skin != s.skinned || !skin && !slices.Equal(s.joints, p.Joints)
 	lightsChanged := sun != w.sun || len(p.Lights) != len(w.lamps)
 	if !lightsChanged {
 		for j, l := range p.Lights {
@@ -256,7 +264,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 				return fmt.Errorf("dynamicgi: %w", err)
 			}
 		}
-		changed, err := s.updateGeometry(p)
+		changed, err := s.updateGeometry(p, skin)
 		if err != nil {
 			return err
 		}
@@ -271,7 +279,11 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		clear(s.staging)
 		s.morphs = append(s.morphs[:0], p.Morphs...)
 		s.palettes = append(s.palettes[:0], p.Palettes...)
-		s.joints = append(s.joints[:0], p.Joints...)
+		if skin {
+			s.joints = s.joints[:0]
+		} else {
+			s.joints = append(s.joints[:0], p.Joints...)
+		}
 		if !changed && !lightsChanged {
 			return nil
 		}
@@ -290,7 +302,7 @@ func (s *Scene) restartProbes() {
 	}
 }
 
-func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
+func (s *Scene) appendMesh(p *gfx.FramePacket, item *part, model int) error {
 	m, params, in := item.mesh, item.params, &item.Instance
 	opacity, threshold := float32(1), float32(0)
 	if item.alpha == gfx.AlphaBlend || item.alpha == gfx.AlphaMask {
@@ -328,7 +340,7 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
 	}
 	stride := m.Format.Floats()
 	n := len(m.Vertices) / stride
-	if (m.Format != gfx.MeshPosNormal && m.Format != gfx.MeshPosNormalUVTangent) || len(m.Vertices)%stride != 0 || len(indices)%3 != 0 {
+	if m.Format > gfx.MeshPosNormalUVTangentUV1Color || len(m.Vertices)%stride != 0 || len(indices)%3 != 0 {
 		return fmt.Errorf("invalid triangle data")
 	}
 	var joints []mgl32.Mat4
@@ -351,12 +363,22 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
 	for j := range n {
 		pos[j] = mgl32.Vec3(m.Vertices[j*stride:][:3])
 	}
-	if err := deform(p, in, m, pos, joints); err != nil {
+	skin := model >= 0
+	if skin {
+		count := uint64(len(s.skinScratch)/skinStride) + uint64(len(indices)/3)
+		if err := checkSkinSize(s.gpu.dev.Caps().Limits, count, uint64(model)+1); err != nil {
+			return err
+		}
+	}
+	if err := deform(p, in, m, pos, joints, skin); err != nil {
 		return err
 	}
 	for j, v := range pos {
-		pos[j] = in.Transform.Mul4x1(v.Vec4(1)).Vec3()
-		if !valid(pos[j]) {
+		world := in.Transform.Mul4x1(v.Vec4(1)).Vec3()
+		if !skin {
+			pos[j] = world
+		}
+		if !valid(world) {
 			return fmt.Errorf("invalid world vertex")
 		}
 	}
@@ -371,7 +393,10 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part) error {
 		if !finite(area) {
 			return fmt.Errorf("invalid face")
 		}
-		if area == 0 {
+		if skin {
+			// A degenerate bind triangle can unfold under animation.
+			s.appendSkin(item, p.Palettes[in.Palette-1].First, uint32(model), pos, indices[j:j+3])
+		} else if area == 0 {
 			continue
 		}
 		uv := item.uv
@@ -421,7 +446,7 @@ func hasDeltas(target *gfx.MorphTarget) bool {
 	return false
 }
 
-func deform(p *gfx.FramePacket, in *gfx.Instance, m *gfx.MeshData, pos []mgl32.Vec3, joints []mgl32.Mat4) error {
+func deform(p *gfx.FramePacket, in *gfx.Instance, m *gfx.MeshData, pos []mgl32.Vec3, joints []mgl32.Mat4, gpu bool) error {
 	if r := in.Morphs; r.Count > 0 {
 		if uint64(r.First)+uint64(r.Count) > uint64(len(p.Morphs)) {
 			return fmt.Errorf("invalid morph weights")
@@ -464,13 +489,17 @@ func deform(p *gfx.FramePacket, in *gfx.Instance, m *gfx.MeshData, pos []mgl32.V
 			if w < 0 || !finite(w) || int(inf.Joints[k]) >= len(joints) {
 				return fmt.Errorf("invalid influence")
 			}
-			v = v.Add(joints[inf.Joints[k]].Mul4x1(pos[i].Vec4(1)).Vec3().Mul(w))
+			if !gpu {
+				v = v.Add(joints[inf.Joints[k]].Mul4x1(pos[i].Vec4(1)).Vec3().Mul(w))
+			}
 			total += w
 		}
-		if total == 0 {
+		if total == 0 || !finite(total) {
 			return fmt.Errorf("empty influence")
 		}
-		pos[i] = v.Mul(1 / total)
+		if !gpu {
+			pos[i] = v.Mul(1 / total)
+		}
 	}
 	return nil
 }

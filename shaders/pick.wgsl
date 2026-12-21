@@ -10,6 +10,9 @@ struct PickOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) id: vec4<f32>,
+#ifdef TROGON_VERTEX_EXTRA
+    @location(3) uv1: vec2<f32>,
+#endif
 };
 
 @vertex
@@ -19,7 +22,9 @@ fn vs_main(
 #else
     in: VSIn,
 #endif
-    @location(13) code: u32,
+#ifdef TROGON_VERTEX_EXTRA
+    @location(13) extra: vec4<u32>,
+#endif
 ) -> PickOut {
 #ifdef MORPHED
     let in = morph(raw);
@@ -30,6 +35,12 @@ fn vs_main(
     out.fade = in.fade;
     out.uv = in.uv;
     out.color = in.color;
+#ifdef TROGON_VERTEX_EXTRA
+    out.uv1 = extra_uv1(extra);
+    out.color *= extra_color(extra);
+#endif
+    // Picking has no reflection probe: the probe location holds the code.
+    let code = in.probe;
     out.id = vec4<f32>(f32(code & 255u), f32((code >> 8u) & 255u), f32((code >> 16u) & 255u), 255.0) / 255.0;
     return out;
 }
@@ -42,7 +53,12 @@ fn fs_main(in: PickOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_mask(in: PickOut) -> @location(0) vec4<f32> {
-    let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, in.uv).a;
+#ifdef TROGON_VERTEX_EXTRA
+    let uv = material_uv(in.uv, in.uv1, 0u);
+#else
+    let uv = in.uv;
+#endif
+    let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, uv).a;
     if (a < select(material.alpha.x, 0.00001, material.alpha.z < 0.0)) {
         discard;
     }

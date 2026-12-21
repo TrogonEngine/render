@@ -8,7 +8,8 @@ import (
 )
 
 // shapeLayouts selects a vertex layout and the matching final bind group
-// from the two high feature bits reserved by RegisterMorphMaterial.
+// from the two high feature bits reserved by RegisterMorphMaterial, and
+// the extra attributes' layouts from the key's vertex layout 1.
 type shapeLayouts struct {
 	groups [4][]gfx.BindGroupLayoutID
 }
@@ -32,7 +33,12 @@ func (r *Renderer) RegisterMorphMaterial(name, fragment string, features ...stri
 	}
 	p := r.MaterialProgram(name, fragment, features...)
 	p.Features = append(slices.Clone(features), "SKINNED", "MORPHED")
-	p.VertexLayouts = append(p.VertexLayouts, skinLayout(LitShader), morphVertexLayout(LitShader, false), morphVertexLayout(LitShader, true))
+	// Layouts 0–3 by the shape bits, then 4–7 the same with the extra
+	// attributes (the key's vertex layout 1).
+	p.VertexLayouts = [][]gfx.VertexBufferLayout{meshVertexLayout(), skinLayout(LitShader), morphVertexLayout(LitShader, false), morphVertexLayout(LitShader, true)}
+	for _, v := range p.VertexLayouts[:4] {
+		p.VertexLayouts = append(p.VertexLayouts, extraLayout(v, extraLocation(LitShader, false)))
+	}
 	layouts := &shapeLayouts{}
 	layouts.groups[0] = p.BindGroupLayouts
 	for i, group := range [...]gfx.BindGroupLayoutID{r.lay.skin, r.lay.morph, r.lay.skinMorph} {
@@ -68,6 +74,9 @@ func (r *Renderer) materialShape(m *mesh, k gfx.PipelineKey, b batch) gfx.Pipeli
 		}
 		if b.morphed {
 			k.Features |= bit << 1
+		}
+		if m.extra {
+			k.VertexLayout = 1
 		}
 		return k
 	}

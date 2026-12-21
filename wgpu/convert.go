@@ -290,6 +290,8 @@ func vertexFormat(f gfx.VertexFormat) (gputypes.VertexFormat, error) {
 		return gputypes.VertexFormatFloat32x4, nil
 	case gfx.VertexUint32:
 		return gputypes.VertexFormatUint32, nil
+	case gfx.VertexUint32x4:
+		return gputypes.VertexFormatUint32x4, nil
 	}
 	return 0, fmt.Errorf("%w: vertex format %d", gfx.ErrUnsupported, f)
 }
