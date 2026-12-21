@@ -32,6 +32,7 @@ type shared struct {
 
 	white, whiteLinear, flatNormal gfx.TextureID // 1x1 material defaults
 	brdf                           gfx.TextureID // split-sum BRDF table
+	ltc                            gfx.BufferID  // the area lights' tables (ltc.go)
 	shadowMap                      gfx.TextureID // 2D array: cascades, then spots
 
 	// Environment: cube arrays, cube 0 the sky and cube 1+i probe slot i.
@@ -107,6 +108,14 @@ func (r *Renderer) createShared() error {
 	}
 	s.defaultBRDF = ibl.BRDFTable(ibl.BRDFSize)
 	if err = dev.WriteTexture(s.brdf, 0, 0, s.defaultBRDF); err != nil {
+		return err
+	}
+	ltc := ltcCells()
+	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: uint64(len(ltc)),
+		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemProbe}); err != nil {
+		return err
+	}
+	if err = dev.WriteBuffer(s.ltc, 0, ltc); err != nil {
 		return err
 	}
 	if s.shadowMap, err = dev.CreateTexture(&gfx.TextureDesc{Label: "shadows", Width: r.cfg.ShadowSize, Height: r.cfg.ShadowSize,
@@ -215,7 +224,7 @@ func (s *shared) free(r *Renderer) {
 		r.Defer(s.capFrameG[f].Resource())
 		r.Defer(s.capFrameU[f].Resource())
 	}
-	for _, b := range []gfx.BufferID{s.joints, s.envSpecU, s.envIrrU, s.capShadowU} {
+	for _, b := range []gfx.BufferID{s.joints, s.ltc, s.envSpecU, s.envIrrU, s.capShadowU} {
 		r.Defer(b.Resource())
 	}
 	for _, t := range []gfx.TextureID{s.airNoise, s.white, s.whiteLinear, s.flatNormal, s.brdf, s.shadowMap, s.envSpec, s.envIrr,

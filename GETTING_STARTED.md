@@ -289,16 +289,27 @@ PNGs. Run the same sample in a window with
 ## Particles
 
 A billboard names a `gfx.ParticleLook` in the frame packet: its shader, the
-shader's parameters, how much it takes the scene's light, and whether it adds
-to what is behind. Lit particles take the sun and the clustered lights with
-their shadows, the environment or room probe, and the irradiance volume.
+shader's parameters, how much it takes the scene's light, and how it blends
+with what is behind: by alpha, added, or premultiplied. Lit particles take the
+sun and the clustered lights with their shadows, the environment or room probe,
+and the irradiance volume.
+
+A look's `Texture` is drawn over each particle, tinted by its colour; the
+shader sees it too. `Atlas` cuts it into columns by rows of frames, and
+`Flipbook` picks each particle's frame over its life or at a rate in frames
+per second, looped or held on the last, cross-faded into the next with
+`Blend`, from a start of its own with `Random`. `Soft` fades particles out
+over that many metres in front of the scene behind them. A view with soft
+particles copies its depth once before the transparent pass; a frame without
+textured, animated or soft looks draws as before. The 2D scene leaves
+textures and softness out.
 
 `AddParticleShader` adds a shader from one WGSL function. It compiles at once
 and returns the author's mistakes. Adding a name again replaces it, and the old
 text stays in use if the new one fails. [particle.wgsl](shaders/particle.wgsl)
 describes the function. `scene2d.Pass` takes the same shaders.
 
-Billboards do not cast shadows and do not fade where they meet a surface.
+Billboards do not cast shadows.
 
 ## Characters
 
@@ -351,6 +362,19 @@ For masked or fading materials, apply the same fragment coverage as
 
 Set `TROGON_MORPH_OUT` to an existing directory and run `TestMorphPicture` to
 save a strip of one shape at several weights.
+
+## Area lights
+
+`gfx.LightRect` and `gfx.LightDisc` are lights with a size: a rectangle of
+`Width` by `Height` metres, or a disc `Width` across, facing `Direction`, its
+height along `Up`. They light only their front unless `TwoSided`. The
+specular and diffuse light are integrated over the shape with linearly
+transformed cosines; the tables are fitted in Go to the GGX lobe
+(`go test -run TestLTCTable -ltc.write .` rebuilds `ltc_table.go`).
+`Intensity` is the same as a point light's, spread over the shape. The
+clusters bin them by their extent and `Range`. They cast no shadows, and
+dynamic GI leaves them out. On an entity, `gfx.light` with type `rect` or
+`disc` faces its -Z with its height along its +Y.
 
 ## Fog, decals and the camera's lens
 

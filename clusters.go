@@ -176,7 +176,7 @@ func sides(scale, offset, a, b, d0, d1 float32) (lo, hi float32) {
 }
 
 // volume is the space a light reaches, in view space: a sphere, and for a
-// spot the cone in it.
+// spot or a one-sided area light the cone in it.
 type volume struct {
 	pos, dir mgl32.Vec3
 	reach    float32
@@ -185,8 +185,14 @@ type volume struct {
 }
 
 func lightVolume(l *gfx.Light, view mgl32.Mat4) volume {
-	v := volume{pos: view.Mul4x1(l.Position.Vec4(1)).Vec3(), reach: effectiveRange(l) * 1.001}
-	if l.Type == gfx.LightSpot {
+	v := volume{pos: view.Mul4x1(l.Position.Vec4(1)).Vec3(), reach: lightReach(l) * 1.001}
+	if isArea(l) && !l.TwoSided {
+		// A one-sided area light lights the half-space in front of it: a
+		// cone of 90 degrees around its front.
+		front, _, _ := areaFrame(l)
+		v.dir = view.Mul4x1(front.Vec4(0)).Vec3().Normalize()
+		v.sin, v.cos, v.spot = 1, 0, true
+	} else if l.Type == gfx.LightSpot {
 		dir := l.Direction
 		if dir.Len() == 0 {
 			dir = mgl32.Vec3{0, -1, 0}
@@ -401,7 +407,7 @@ const clusterScale = clusterSlices / clusterLogRange
 // slices, and the screen tiles of its view-space bounding box's corners
 // (all tiles if the box crosses the near plane).
 func lightSpan(l *gfx.Light, view, proj mgl32.Mat4, near float32) clusterSpan {
-	r := effectiveRange(l)
+	r := lightReach(l)
 	c := view.Mul4x1(l.Position.Vec4(1)).Vec3()
 	d := -c[2]
 	if d+r <= 0 {

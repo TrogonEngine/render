@@ -420,6 +420,7 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 		return fmt.Errorf("%w: texture %x", gfx.ErrInvalidHandle, uint64(id))
 	}
 	delete(r.textures, id)
+	r.looks.forget(r, id)
 	delete(r.autoGI.src.Textures, id)
 	delete(r.rt.alpha, id)
 	r.Defer(id.Resource())

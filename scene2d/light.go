@@ -73,8 +73,9 @@ type particle struct {
 }
 
 type look struct {
-	shader        string // program
-	lit, additive bool
+	shader string // program
+	lit    bool
+	blend  gfx.ParticleBlend
 }
 
 type run struct {
@@ -182,9 +183,9 @@ func (p *Pass) place(cam Camera, l *Lighting, effect int, e *Effects) {
 			x: cam.OffsetX + (e.X+b.Position[0]*unit)*cam.Scale, y: cam.OffsetY + (e.Y-b.Position[1]*unit)*cam.Scale, z: b.Position[2] * px,
 			color: b.Color, params: g.Params, life: mgl32.Vec4{b.Age, b.Seconds, b.Seed, 0},
 			shade: mgl32.Vec4{g.Light, g.Scatter, g.Round, 0}, layer: e.Layer, sublayer: b.Layer, effect: effect, emitter: b.Emitter,
-			look: look{shader: p.program(g.Shader), lit: g.Light > 0, additive: g.Additive},
+			look: look{shader: p.program(g.Shader), lit: g.Light > 0, blend: g.Blend},
 		}
-		if g.Additive {
+		if g.Blend == gfx.ParticleAdditive {
 			q.shade[3] = 1
 		}
 		// Axes with Y up, then flipped to pixels.
@@ -247,16 +248,19 @@ func particleKey(l look, out gfx.TextureFormat) gfx.PipelineKey {
 	if l.lit {
 		k.Features |= 2
 	}
-	if l.additive {
+	switch l.blend {
+	case gfx.ParticleAdditive:
 		k.Blend = gfx.BlendAdditive
+	case gfx.ParticlePremultiplied:
+		k.Blend = gfx.BlendPremultiplied
 	}
 	return k
 }
 
 func (s *shader) keys(out gfx.TextureFormat) []gfx.PipelineKey {
 	var keys []gfx.PipelineKey
-	for i := range 4 {
-		keys = append(keys, particleKey(look{shader: s.program, lit: i&1 != 0, additive: i&2 != 0}, out))
+	for i := range 6 {
+		keys = append(keys, particleKey(look{shader: s.program, lit: i&1 != 0, blend: gfx.ParticleBlend(i / 2)}, out))
 	}
 	return keys
 }

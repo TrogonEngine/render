@@ -42,6 +42,49 @@ func effectiveRange(l *gfx.Light) float32 {
 	return float32(math.Sqrt(float64(max(l.Intensity*m, 0) * 100)))
 }
 
+// isArea reports whether a light is a rectangle or a disc.
+func isArea(l *gfx.Light) bool { return l.Type == gfx.LightRect || l.Type == gfx.LightDisc }
+
+// minAreaSide is the smallest side of an area light, in metres: smaller
+// ones shine as that.
+const minAreaSide = 1e-3
+
+// areaFrame returns an area light's front normal and its half sides: the
+// rectangle's right and up axes times half its width and height, or the
+// disc's two axes times its radius.
+func areaFrame(l *gfx.Light) (front, right, up mgl32.Vec3) {
+	front = mgl32.Vec3{0, -1, 0}
+	if l.Direction.Len() > 0 {
+		front = l.Direction.Normalize()
+	}
+	up = l.Up
+	if up.Len() == 0 {
+		up = upFor(front)
+	}
+	up = up.Sub(front.Mul(up.Dot(front)))
+	if up.Len() < 1e-6 {
+		up = upFor(front).Sub(front.Mul(upFor(front).Dot(front)))
+	}
+	up = up.Normalize()
+	right = up.Cross(front)
+	w, h := max(l.Width, minAreaSide)/2, max(l.Height, minAreaSide)/2
+	if l.Type == gfx.LightDisc {
+		h = w
+	}
+	return front, right.Mul(w), up.Mul(h)
+}
+
+// lightReach returns the radius around a light's position that its light
+// reaches: its range, past the edge of an area light.
+func lightReach(l *gfx.Light) float32 {
+	r := effectiveRange(l)
+	if isArea(l) {
+		_, right, up := areaFrame(l)
+		r += right.Add(up).Len()
+	}
+	return r
+}
+
 // selectLights orders the packet's lights for a viewer at eye, the
 // brightest there first, with a bonus for those picked last frame (picked
 // holds the frame each was last picked; frame is now), ties broken by
@@ -163,7 +206,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		n++
 		t.picked[i] = t.frames
 		slot := float32(-1)
-		if l.Shadows && !r.opts.noShadows {
+		if l.Shadows && !r.opts.noShadows && !isArea(l) {
 			if need := slotsOf(l); t.slots+need <= r.shadowSlots() {
 				slot = float32(t.slots)
 				r.lightSlots(l, t)
@@ -264,8 +307,29 @@ func (r *Renderer) fillProbes(p *gfx.FramePacket) {
 	f.Counts[2] = uint32(n)
 }
 
+// encodeLight writes a light as types.wgsl's Light. An area light's type
+// is 2 for a rectangle, 4 for a disc, plus 1 when it is two-sided; its
+// cone holds its right half side and the length of its up one, and its
+// colour the radiance that makes it as bright, straight in front, as a
+// point light of its intensity: pi * intensity / area, in the units where
+// a light's colour is what a white surface facing it reflects.
 func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 	g.PositionRange = l.Position.Vec4(effectiveRange(l))
+	if isArea(l) {
+		front, right, up := areaFrame(l)
+		typ := float32(2)
+		area := 4 * right.Len() * up.Len()
+		if l.Type == gfx.LightDisc {
+			typ, area = 4, math.Pi*right.Len()*right.Len()
+		}
+		if l.TwoSided {
+			typ++
+		}
+		g.DirectionType = front.Vec4(typ)
+		g.ColorShadow = l.Color.Mul(l.Intensity * math.Pi / area).Vec4(-1)
+		g.Cone = right.Vec4(up.Len())
+		return
+	}
 	dir := l.Direction
 	if dir.Len() > 0 {
 		dir = dir.Normalize()

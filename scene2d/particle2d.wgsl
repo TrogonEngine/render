@@ -9,7 +9,7 @@ struct ParticleOut {
     @location(2) @interpolate(flat) params: vec4<f32>,
     @location(3) @interpolate(flat) life: vec4<f32>,  // age, seconds, seed, card
     @location(4) @interpolate(flat) frame: vec3<f32>, // the right axis in pixels; height
-    @location(5) @interpolate(flat) look: vec4<f32>,  // light, scatter, round; 1 to add
+    @location(5) @interpolate(flat) look: vec4<f32>,  // light, scatter, round; 1 to add (premultiplied is 0)
 };
 
 @vertex
@@ -33,7 +33,7 @@ fn vs_main(@builtin(vertex_index) i: u32, @location(0) place: vec4<f32>, // cent
 
 @fragment
 fn fs_main(in: ParticleOut) -> @location(0) vec4<f32> {
-    let s = surface(Particle(in.uv, in.color, in.params, in.life.x, in.life.y, in.life.z, in.life.w));
+    let s = surface(Particle(in.uv, in.color, in.params, in.life.x, in.life.y, in.life.z, in.life.w, vec4<f32>(1.0), 0.0));
     var color = s.color.rgb;
 #ifdef LIT
     var sn = s.normal;

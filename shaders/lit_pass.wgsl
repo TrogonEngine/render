@@ -18,3 +18,7 @@
 // The irradiance volume's probes (frame.gi_*): three vec4s each, for red,
 // green and blue, the L1 spherical harmonics coefficients c0..c3 of E(n)/pi.
 @group(1) @binding(11) var<storage, read> gi_probes: array<vec4<f32>>;
+// The area lights' LTC tables (ltc.go): in layer 0 the terms m00, m02, m20
+// and m22 of the inverse transform, in layer 1 the GGX lobe's norm and its
+// Fresnel part, by roughness and the square root of 1 - n.v.
+@group(1) @binding(12) var<storage, read> ltc_table: array<vec4<u32>>;

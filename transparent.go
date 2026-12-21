@@ -65,6 +65,9 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	c.BeginPass(r.viewPass(ctx))
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, r.cur.litGroup)
+	if n > 0 {
+		c.SetBindGroup(3, r.looks.sceneGroup(r.cur))
+	}
 	var bound gfx.PipelineID
 	for i := 0; i < len(draws); {
 		d := draws[i]
@@ -75,9 +78,9 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			i++
 		}
 		if d.group < 0 {
-			run := r.quadRuns[-1-d.group]
+			run := &r.quadRuns[-1-d.group]
 			base := len(r.order) + int(d.first)
-			if err := r.drawQuads(ctx, run.key, base, count); err != nil {
+			if err := r.drawQuads(ctx, run, base, count); err != nil {
 				c.EndPass()
 				return err
 			}

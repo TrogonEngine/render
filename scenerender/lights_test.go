@@ -1,0 +1,54 @@
+package scenerender
+
+import (
+	"image"
+	"log/slog"
+	"math"
+	"testing"
+
+	"github.com/go-gl/mathgl/mgl32"
+
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/core/contracts/world"
+)
+
+// A rectangle light reaches the packet with its size, its sides and the
+// entity's orientation: facing -Z, its height along +Y.
+func TestExtractAreaLight(t *testing.T) {
+	p := New(Config{Width: 64, Height: 36, Log: slog.New(slog.DiscardHandler)})
+	p.reg, p.log = emptyRegistry{}, p.cfg.Log
+	p.viewRect, p.alpha = image.Rect(0, 0, 64, 36), 1
+	s := &entities{types: world.NewTypes()}
+	for _, c := range []world.ComponentType{world.Define[gfx.MeshInstance](gfx.MeshInstance{}), world.Define[gfx.SceneLight](gfx.DefaultSceneLight()),
+		world.Define[gfx.Camera](gfx.DefaultCamera()), world.Define[gfx.Sun](gfx.DefaultSun()), world.Define[gfx.SceneFog](gfx.DefaultSceneFog()),
+		world.Define[gfx.SceneDecal](gfx.DefaultSceneDecal()), world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
+		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()),
+		world.Define[world.GlobalTransform](world.GlobalTransform{})} {
+		if err := s.types.Add(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	camera := gfx.DefaultCamera()
+	s.at(mgl32.Vec3{0, 1, 5}, gfx.CameraComponentID, &camera)
+	l := gfx.DefaultSceneLight()
+	l.Type, l.Width, l.Height, l.TwoSided = 2, 2, .5, true
+	e := s.at(mgl32.Vec3{1, 3, 0}, gfx.SceneLightComponentID, &l)
+	// Turned to face down: -Z becomes -Y, +Y becomes -Z.
+	e[world.GlobalTransformComponentID].(*world.GlobalTransform).Rotation = mgl32.QuatRotate(-math.Pi/2, mgl32.Vec3{1, 0, 0})
+	disc := gfx.DefaultSceneLight()
+	disc.Type = 3
+	s.at(mgl32.Vec3{}, gfx.SceneLightComponentID, &disc)
+	out := &gfx.FramePacket{}
+	p.draw(nil, nil, s, out)
+	if len(out.Lights) != 2 {
+		t.Fatalf("%d lights", len(out.Lights))
+	}
+	got := out.Lights[0]
+	if got.Type != gfx.LightRect || got.Width != 2 || got.Height != .5 || !got.TwoSided || got.Position != (mgl32.Vec3{1, 3, 0}) ||
+		got.Direction.Sub(mgl32.Vec3{0, -1, 0}).Len() > 1e-5 || got.Up.Sub(mgl32.Vec3{0, 0, -1}).Len() > 1e-5 {
+		t.Errorf("rectangle %+v", got)
+	}
+	if d := out.Lights[1]; d.Type != gfx.LightDisc || d.Width != 1 || d.TwoSided {
+		t.Errorf("disc %+v", d)
+	}
+}

@@ -25,7 +25,7 @@ func TestParticleRuns(t *testing.T) {
 	}
 	p := packet(nil, 0)
 	p.Looks = []gfx.ParticleLook{
-		{Shader: gfx.ParticleShaderOf("mine"), Params: mgl32.Vec4{1, 2, 3, 4}}, {Shader: gfx.ParticleShaderOf("mine")}, {Shader: gfx.ParticleShaderOf("mine"), Additive: true},
+		{Shader: gfx.ParticleShaderOf("mine"), Params: mgl32.Vec4{1, 2, 3, 4}}, {Shader: gfx.ParticleShaderOf("mine")}, {Shader: gfx.ParticleShaderOf("mine"), Blend: gfx.ParticleAdditive},
 		{Light: .5, Scatter: 1, Round: 0}, {Shader: gfx.ParticleShaderOf("never added")},
 	}
 	for i, look := range []uint32{1, 2, 3, 4, 5, 0, 99} { // back to front
@@ -36,14 +36,14 @@ func TestParticleRuns(t *testing.T) {
 	r.packQuads(p, &instanceUploads{}, 0)
 	mine := particlePrefix + "mine"
 	want := []quadRun{
-		{particleKey(mine, false, false), 0, 0, 2}, {particleKey(mine, false, true), 0, 2, 1},
-		{particleKey(quadShader, true, false), 0, 3, 1}, {particleKey(quadShader, false, false), 0, 4, 3},
+		{key: particleKey(mine, false, gfx.ParticleAlpha), first: 0, size: 2}, {key: particleKey(mine, false, gfx.ParticleAdditive), first: 2, size: 1},
+		{key: particleKey(quadShader, true, gfx.ParticleAlpha), first: 3, size: 1}, {key: particleKey(quadShader, false, gfx.ParticleAlpha), first: 4, size: 3},
 	}
 	if len(r.quadRuns) != len(want) {
 		t.Fatalf("runs %+v", r.quadRuns)
 	}
 	for i, run := range r.quadRuns {
-		if run != want[i] {
+		if want[i].look = r.looks.white; run != want[i] {
 			t.Errorf("run %d: %+v, want %+v", i, run, want[i])
 		}
 	}

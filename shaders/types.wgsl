@@ -4,10 +4,14 @@
 
 // A point or spot light. Its colour already includes the intensity.
 struct Light {
-    position_range: vec4<f32>, // xyz position, w range in metres
-    direction_type: vec4<f32>, // xyz spot direction, w 0 point / 1 spot
-    color_shadow: vec4<f32>,   // rgb colour, w shadow slot (-1: none)
-    cone: vec4<f32>,           // x cos(outer), y 1/(cos(inner)-cos(outer))
+    position_range: vec4<f32>, // xyz position (an area light's centre), w range in metres
+    // xyz spot direction or an area light's front, w the type: 0 point,
+    // 1 spot, 2 rectangle, 4 disc, plus 1 for a two-sided area light
+    direction_type: vec4<f32>,
+    color_shadow: vec4<f32>,   // rgb colour (an area light's radiance), w shadow slot (-1: none)
+    // spot: x cos(outer), y 1/(cos(inner)-cos(outer)); area: xyz the right
+    // half side (the disc's radius along it), w the up half side's length
+    cone: vec4<f32>,
 };
 
 // A room probe placed for this frame. Layer is its cube in the

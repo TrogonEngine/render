@@ -168,6 +168,14 @@ type viewTargets struct {
 	frustum instanceCamera
 	aoOn    bool
 
+	// Soft particles: the opaque scene's view distance (particle_depth.wgsl),
+	// copied this frame when softOK, and its group 3 of the particle
+	// pipelines, made for the looks buffer of generation softGen.
+	softDist  gfx.TextureID
+	softGroup gfx.BindGroupID
+	softGen   uint32
+	softOK    bool
+
 	// Light selection history, for hysteresis: the frame each packet
 	// light index was last shaded in this view.
 	picked []uint64
@@ -534,7 +542,7 @@ func (r *Renderer) litGroup(label string, ao gfx.TextureID, lights *lightBuffers
 		EnvSpecular: s.envSpec, EnvIrradiance: s.envIrr, BrdfLut: s.brdf,
 		AoMap: ao, ClampSampler: s.clampSampler,
 		Lights: lights.lights, Clusters: lights.clusters, LightIndex: lights.indices,
-		RtReflections: refl,
+		RtReflections: refl, LtcTable: s.ltc,
 	}
 	var err error
 	if lb.GiProbes, err = r.giBuffer(); err != nil {
@@ -556,11 +564,12 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	r.Defer(t.airSamples.Resource())
 	t.airSamples = 0
 	t.surface = false
-	for _, id := range []*gfx.TextureID{&t.msColor, &t.msDepth, &t.hdr, &t.depth, &t.ao, &t.rtRefl} {
+	for _, id := range []*gfx.TextureID{&t.msColor, &t.msDepth, &t.hdr, &t.depth, &t.ao, &t.rtRefl, &t.softDist} {
 		r.Defer(id.Resource())
 		*id = 0
 	}
-	for _, g := range []*gfx.BindGroupID{&t.litGroup, &t.aoGroup, &t.postGroup, &t.hudGroup, &t.decalGroup, &t.rtTrace, &t.rtResolve} {
+	t.softOK = false
+	for _, g := range []*gfx.BindGroupID{&t.litGroup, &t.aoGroup, &t.postGroup, &t.hudGroup, &t.decalGroup, &t.rtTrace, &t.rtResolve, &t.softGroup} {
 		r.Defer(g.Resource())
 		*g = 0
 	}
