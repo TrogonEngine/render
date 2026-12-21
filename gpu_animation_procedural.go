@@ -58,15 +58,20 @@ func NewProceduralPose(period int, joints []PoseOscillator) (*PoseClip, error) {
 func (c *PoseClip) oscillate(cycle float32, out []mgl32.Mat4) {
 	for i := range c.joints {
 		rest, params := c.samples[2*i], c.samples[2*i+1]
-		axis, pivot := params.Col(0).Vec3(), params.Col(1).Vec3()
 		wave := float32(math.Sin(float64(float32(2*math.Pi) * (cycle + params[7]))))
-		s, co := math.Sincos(float64(wave * params[3]))
-		for col := range 4 {
-			v := rest.Col(col)
-			point := v.Vec3().Sub(pivot.Mul(v[3]))
-			rotated := point.Mul(float32(co)).Add(axis.Cross(point).Mul(float32(s))).Add(axis.Mul(axis.Dot(point) * (1 - float32(co))))
-			moved := rotated.Add(pivot.Add(params.Col(2).Vec3().Mul(wave)).Mul(v[3]))
-			out[i].SetCol(col, moved.Vec4(v[3]))
-		}
+		out[i] = applyPoseTransform(rest, params, wave)
 	}
+}
+
+func applyPoseTransform(rest, params mgl32.Mat4, wave float32) (out mgl32.Mat4) {
+	axis, pivot := params.Col(0).Vec3(), params.Col(1).Vec3()
+	s, co := math.Sincos(float64(wave * params[3]))
+	for col := range 4 {
+		v := rest.Col(col)
+		point := v.Vec3().Sub(pivot.Mul(v[3]))
+		rotated := point.Mul(float32(co)).Add(axis.Cross(point).Mul(float32(s))).Add(axis.Mul(axis.Dot(point) * (1 - float32(co))))
+		moved := rotated.Add(pivot.Add(params.Col(2).Vec3().Mul(wave)).Mul(v[3]))
+		out.SetCol(col, moved.Vec4(v[3]))
+	}
+	return out
 }

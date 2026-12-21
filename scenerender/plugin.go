@@ -103,6 +103,11 @@ type Config struct {
 	// sized from the platform.Window resource. Otherwise it draws offscreen
 	// at Width by Height; a zero size adds no view.
 	Surface bool
+	// OverrideViewport may supply an alternate preview before the normal
+	// world is extracted. Return true after filling the back packet, or
+	// false without modifying it. Register a Packets change source for
+	// preview changes between ticks. Captures still extract the world.
+	OverrideViewport func(gfx.Renderer, *gfx.FramePacket, image.Rectangle) bool
 	// Panel optionally restricts the surface view to a physical pixel
 	// rectangle within the framebuffer. Called on the app thread.
 	Panel         func(width, height int) image.Rectangle
@@ -399,6 +404,22 @@ func (p *Plugin) Shutdown(*core.App) error {
 	return nil
 }
 
+func (p *Plugin) publishViewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, pk *gfx.Packets, w *core.World, changes uint64) {
+	if p.cfg.OverrideViewport != nil && p.cfg.OverrideViewport(r, pk.Back(), p.viewRect) {
+		// The override owns its own resources. Its edits are unknown to the
+		// world journal, so let the renderer reconcile this complete packet.
+		p.snapshot.drop()
+		p.changes.packets = nil
+		p.pending, p.streaming, p.moving = 0, false, false
+	} else {
+		tracker := p.beginTracking(pk, r)
+		before, first := p.snapshot.reused, len(pk.Back().Instances)
+		rebased := p.snapshot.morphBase != uint32(len(pk.Back().Morphs))
+		p.viewport(ctx, r, s, pk.Back(), w, changes)
+		p.finishTracking(pk, tracker, first, p.snapshot.reused != before, rebased)
+	}
+}
+
 // extract is the per-world system: it draws the configured world, or the
 // first world it sees in a frame.
 func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
@@ -430,11 +451,7 @@ func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	p.viewRect = p.bounds(ctx.Resource[platform.Window]())
 	p.publishing = pk.Published() + 1
 	changes := s.Changes()
-	tracker := p.beginTracking(pk, r)
-	before, first := p.snapshot.reused, len(pk.Back().Instances)
-	rebased := p.snapshot.morphBase != uint32(len(pk.Back().Morphs))
-	p.viewport(ctx, r, s, pk.Back(), w, changes)
-	p.finishTracking(pk, tracker, first, p.snapshot.reused != before, rebased)
+	p.publishViewport(ctx, r, s, pk, w, changes)
 	pk.Back().Elapsed = float32(ctx.Time().Delta.Seconds())
 	p.extracted++
 	if (p.pending != p.last.pending || p.streaming) && p.cfg.OnPendingChanged != nil {

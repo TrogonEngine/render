@@ -89,6 +89,19 @@ func (d *Device) CreateRayGroup(layout gfx.BindGroupLayoutID, geometry []gfx.Ray
 // CreateRayGroupCached shares unchanged geometry and updates changed
 // structures into separate storage so older groups remain usable.
 func (d *Device) CreateRayGroupCached(layout gfx.BindGroupLayoutID, geometry []gfx.RayGeometry, instances []gfx.RayInstance, previous gfx.BindGroupID, reuse []uint32) (gfx.BindGroupID, error) {
+	return d.createRayGroup(layout, geometry, instances, previous, reuse, nil)
+}
+
+// CreateRayGroupPatched keeps unchanged instance records on the device.
+// Slots are a sorted subset of the previous scene's instance indices.
+func (d *Device) CreateRayGroupPatched(layout gfx.BindGroupLayoutID, geometry []gfx.RayGeometry, instances []gfx.RayInstance, previous gfx.BindGroupID, slots []uint32) (gfx.BindGroupID, error) {
+	if len(slots) == 0 {
+		return 0, fmt.Errorf("%w: empty ray patch", gfx.ErrUnsupported)
+	}
+	return d.createRayGroup(layout, geometry, instances, previous, nil, slots)
+}
+
+func (d *Device) createRayGroup(layout gfx.BindGroupLayoutID, geometry []gfx.RayGeometry, instances []gfx.RayInstance, previous gfx.BindGroupID, reuse, slots []uint32) (gfx.BindGroupID, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.checkRayQueries(); err != nil {
@@ -122,7 +135,13 @@ func (d *Device) CreateRayGroupCached(layout gfx.BindGroupLayoutID, geometry []g
 	for i := range instances {
 		placements[i] = gw.RayInstance(instances[i])
 	}
-	scene, err := d.dev.CreateRaySceneCached(parts, placements, source, reuse)
+	var scene *gw.RayScene
+	var err error
+	if slots != nil {
+		scene, err = d.dev.CreateRayScenePatched(parts, placements, source, slots)
+	} else {
+		scene, err = d.dev.CreateRaySceneCached(parts, placements, source, reuse)
+	}
 	if err != nil {
 		if errors.Is(err, gw.ErrDeviceLost) {
 			return 0, fmt.Errorf("%w: ray scene: %w", gfx.ErrDeviceLost, err)

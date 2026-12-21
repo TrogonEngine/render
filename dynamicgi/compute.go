@@ -375,6 +375,9 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 	if err := s.prepare(p, src, budget); err != nil {
 		return g.pending, 0, err
 	}
+	if s.packetPose {
+		src.Skin = &Skinning{}
+	}
 	if len(s.skinRecords) > 0 && c.skin.changed(src.Skin) {
 		s.restartProbes()
 	}
@@ -414,6 +417,8 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 		c.builder.submitted(sorted)
 		if c.skin.moved {
 			c.skin.revision, c.skin.palette, c.skin.size = src.Skin.Revision, src.Skin.Joints, uint64(len(s.skinRecords))
+			c.skin.windDirty = false
+			c.skin.jointsDirty, c.skin.streamDirty, c.skin.weightsDirty = false, false, false
 			c.skin.modelCount, c.skin.modelsDirty, c.skin.moved = s.skinModels, false, false
 		}
 	}

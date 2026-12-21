@@ -71,16 +71,16 @@ func TestSceneSparseEdit(t *testing.T) {
 		t.Fatal("camera staged objects")
 	}
 	draw(false)
-	// Editing batch membership, adding and removing require a fresh ordering.
+	// A mesh replacement is sorted into the retained draw runs.
 	in.Mesh = s.Instance(6).Mesh
 	s.SetInstance(5, in)
 	draw(true)
-	if r.SceneStats().Prepared != 2048 {
+	if r.SceneStats().Prepared != 1 || r.GPUInstanceStats().Reused != 2047 {
 		t.Fatal(r.SceneStats())
 	}
 	s.Remove(s.Add(in))
 	draw(true)
-	if r.SceneStats().Prepared != 2048 {
+	if r.SceneStats().Prepared != 0 || r.GPUInstanceStats().Reused != 2048 {
 		t.Fatal(r.SceneStats())
 	}
 	// A different rendering API can have an identical numeric revision.

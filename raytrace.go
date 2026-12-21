@@ -252,6 +252,8 @@ type rtMesh struct {
 type rtPart struct {
 	uv []byte
 	rtGeometry
+	rigid   *rtDeform
+	source  []uint32 // native vertex indices for a rigid wind pass
 	tree    []bvhNode
 	corners []uint32
 }
@@ -266,7 +268,7 @@ type rtGeometry struct {
 func (j bvhJob) build(stop *atomic.Bool) *rtMesh {
 	m := j.m
 	rm := &rtMesh{}
-	if len(m.Skin) != 0 || len(j.deltas) != 0 {
+	if j.live || len(m.Skin) != 0 || len(j.deltas) != 0 {
 		rm.deform = newRTDeform(m, j.deltas, stop)
 		if rm.deform == nil {
 			return nil
@@ -278,6 +280,9 @@ func (j bvhJob) build(stop *atomic.Bool) *rtMesh {
 	}
 	rm.parts = make([]rtPart, len(ranges))
 	for i, sub := range ranges {
+		if j.hardware && rm.deform == nil {
+			rm.parts[i].source = make([]uint32, 0, sub.Count)
+		}
 		if !rm.buildPart(&rm.parts[i], m, m.Indices[sub.First:][:sub.Count], stop) {
 			return nil
 		}
@@ -336,6 +341,9 @@ func (rm *rtMesh) buildPart(part *rtPart, m *gfx.MeshData, indices []uint32, sto
 		}
 		for k := range uint32(3) {
 			idx := indices[3*t+k]
+			if part.source != nil {
+				part.source = append(part.source, idx)
+			}
 			if stride >= 8 {
 				v := m.Vertices[int(idx)*stride:]
 				part.uv = append(part.uv, make([]byte, 8)...)
@@ -358,6 +366,8 @@ func (rm *rtMesh) buildPart(part *rtPart, m *gfx.MeshData, indices []uint32, sto
 // rtScene is the ray-traced scene: the meshes' BVHs, this frame's
 // instances, and the GPU buffers they live in.
 type rtScene struct {
+	streams    map[gfx.MeshID]*rayStream
+	delta      rayDelta
 	coverage   rayCoverage
 	alpha      map[gfx.TextureID]rayAlpha
 	native     hardwareRays
@@ -391,14 +401,15 @@ type rtScene struct {
 
 // addMesh queues a mesh's BVH to be built on the background builder,
 // from a copy of its vertices and indices.
-func (s *rtScene) addMesh(id gfx.MeshID, m *gfx.MeshData, deltas []uint32, log *slog.Logger) {
+func (s *rtScene) addMesh(id gfx.MeshID, m *gfx.MeshData, deltas []uint32, hardware bool, log *slog.Logger) {
 	// The mesh upload already owns its packed morph deltas.
 	data := &gfx.MeshData{Format: m.Format, Vertices: slices.Clone(m.Vertices), Indices: slices.Clone(m.Indices),
 		Submeshes: slices.Clone(m.Submeshes), Skin: slices.Clone(m.Skin)}
-	s.bvh.add(bvhJob{id: id, m: data, deltas: deltas}, log)
+	s.bvh.add(bvhJob{id: id, m: data, deltas: deltas, hardware: hardware}, log)
 }
 
 func (s *rtScene) removeMesh(id gfx.MeshID) {
+	delete(s.streams, id)
 	s.bvh.remove(id)
 	if _, ok := s.meshes[id]; ok {
 		delete(s.meshes, id)
@@ -441,9 +452,10 @@ type bvhQueue struct {
 }
 
 type bvhJob struct {
-	id     gfx.MeshID
-	m      *gfx.MeshData
-	deltas []uint32
+	live, hardware bool
+	id             gfx.MeshID
+	m              *gfx.MeshData
+	deltas         []uint32
 }
 
 type bvhDone struct {
@@ -588,6 +600,10 @@ func (r *Renderer) rtEnsure(k int, dst *gfx.BufferID, label string, size uint64)
 	for capacity < size {
 		capacity = min(capacity*2, limit)
 	}
+	// The combined plan can choose exact allocation under memory pressure.
+	if k < 2 && s.poses.budget.planned[k] >= size {
+		capacity = min(capacity, s.poses.budget.planned[k])
+	}
 	create := r.dev.CreateBuffer
 	usage := gfx.BufferStorage | gfx.BufferCopyDst
 	if vertexOutput {
@@ -674,14 +690,26 @@ func (r *Renderer) prepareFrameRays(p *gfx.FramePacket, reuse bool) error {
 		}
 	}
 	scene := r.scenes.source
-	if previous && reuse && scene != nil && scene.tail == 0 && !scene.full && !pending && !s.dirty && native == nil && !r.animation.gpu && len(s.instOrder) == len(p.Instances) {
-		if ok, err := r.patchRayScene(p, scene.dirty); ok || err != nil {
+	defer func() { clear(s.gpu.tasks) }()
+	if previous && reuse && scene != nil && scene.tail == 0 && !scene.full && !pending && !s.dirty && s.delta.native == (native != nil) && len(s.delta.index) == len(p.Instances) {
+		if ok, err := r.patchRayScene(p, scene, native); ok || err != nil {
 			s.sparse = err == nil
+			if err != nil {
+				s.poses.valid = 0
+				s.tlasData = s.tlasData[:0]
+				if s.delta.native {
+					s.native.releaseScene(r)
+				}
+			}
 			return err
+		}
+		s.poses.valid = 0
+		s.tlasData = s.tlasData[:0]
+		if s.delta.native {
+			s.native.releaseScene(r)
 		}
 	}
 	s.visited = len(p.Instances)
-	defer func() { clear(s.gpu.tasks) }() // joint slices belong to the frame packet
 	if err := r.collectRayGeometry(p, native != nil); err != nil || !s.on {
 		return err
 	}
@@ -716,8 +744,10 @@ func (r *Renderer) prepareFrameRays(p *gfx.FramePacket, reuse bool) error {
 	if err := r.uploadRayInstances(p); err != nil {
 		return err
 	}
-	// A one-to-one rigid packet needs no additional per-object lookup.
-	s.sparse = s.on && !pending && !s.native.active && s.poses.count == 0 && len(p.Instances) > 0 && len(s.instOrder) == len(p.Instances) && scene != nil && !r.animation.gpu
+	s.sparse = s.on && !pending && len(s.instOrder) > 0 && scene != nil
+	if s.sparse {
+		s.delta.indexScene(r, p)
+	}
 	return nil
 }
 
@@ -728,7 +758,7 @@ func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 	if r.animation.gpu && !s.gpu.enabled {
 		// A device can reject native traversal or ray vertex storage after
 		// GPU playback has already been selected for the raster pass.
-		r.animation.sample(p)
+		r.animation.sampleRayPalettes(p, nil)
 		original := p.Joints
 		p.Joints = r.animation.scratch
 		defer func() { p.Joints = original }()
@@ -755,9 +785,12 @@ func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 		g.nodeOff += m.nodeOff
 		g.triOff += m.triOff
 		state := r.morphs.state(int32(i))
-		if m.deform != nil && (len(m.deform.skin) != 0 || state != 0) {
+		stream := s.streams[in.Mesh]
+		wind := r.rayWind(p, i)
+		source := m.poseSource(in.Submesh, wind)
+		if source != nil && (wind != nil || stream != nil || len(source.skin) != 0 || state != 0) {
 			var joints []mgl32.Mat4
-			if len(m.deform.skin) != 0 {
+			if len(source.skin) != 0 {
 				mesh, valid := r.meshes.Get(meshHandle(in.Mesh))
 				if !valid {
 					continue
@@ -771,11 +804,12 @@ func (r *Renderer) collectRayGeometry(p *gfx.FramePacket, native bool) error {
 					continue // over the raster palette limit
 				}
 			}
-			input := rayPoseInput{joints: joints}
+			input := rayPoseInput{joints: joints, revision: stream.pose(source, s.gpu.enabled)}
 			if r.animation.gpu && s.gpu.enabled && len(joints) != 0 {
 				input = rayPoseInput{playback: r.animation.rayPose(in.Palette)}
 			}
-			g, ok = s.pose(m.deform, part, in, input, state, r.morphs.data, r.cullLimit(), native)
+			input.wind = wind
+			g, ok = s.pose(source, part, in, input, state, r.morphs.data, r, native)
 			if !ok {
 				// Keep raster shadows and AO for the whole frame if a
 				// pose would exceed the budget or has invalid bounds.
@@ -1047,6 +1081,9 @@ func (r *Renderer) rayRecord(in *gfx.Instance, m rtGeometry) gpuRtInstance {
 	albedo := mgl32.Vec4{in.Color[0], in.Color[1], in.Color[2], 1}
 	if mat, ok := r.material(in.Material); ok {
 		albedo = mgl32.Vec4{albedo[0] * mat.base[0], albedo[1] * mat.base[1], albedo[2] * mat.base[2], mat.rough}
+		if mat.lit.Shader == oceanShader {
+			albedo = mgl32.Vec4{.0015, .023, .062, mat.rough}
+		}
 	}
 	return gpuRtInstance{Inv0: inv.Row(0), Inv1: inv.Row(1), Inv2: inv.Row(2),
 		Offsets: [4]uint32{m.nodeOff, m.triOff}, Albedo: albedo}

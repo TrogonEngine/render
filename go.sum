@@ -10,8 +10,8 @@ github.com/trogonengine/core v0.1.0-alpha.5.0.20261221011351-395eb90f049e h1:8MT
 github.com/trogonengine/core v0.1.0-alpha.5.0.20261221011351-395eb90f049e/go.mod h1:Xgz3teBFtGNYmsa78iYSgMdW5IkV7LLkfNw5L4nKEBY=
 github.com/trogonengine/goffi v0.6.9-0.20261216030932-c763cf27edd2 h1:heJZuH6wh493kU6NuhBY/+3XORBCEL7OgQQg/2WIg8Q=
 github.com/trogonengine/goffi v0.6.9-0.20261216030932-c763cf27edd2/go.mod h1:AsD9egBMHyxyw3kzhBr1BKsmd+fgwitZ7tapj+pN/UM=
-github.com/trogonengine/gpu v0.0.0-20261220020929-53e27edc1659 h1:LIlb2baGiHtrlC0EM5kPF1cs4fBK0Nojts+ipPi9LNc=
-github.com/trogonengine/gpu v0.0.0-20261220020929-53e27edc1659/go.mod h1:QiCD7MflLlXAadaBNHFC9JuuCqpsRn56io4mepXBDss=
+github.com/trogonengine/gpu v0.0.0-20261221090814-9c709df01524 h1:NErKyzUcwuIsdHy2sBZhAsKI4dnNhfRdphfZ0RusmmA=
+github.com/trogonengine/gpu v0.0.0-20261221090814-9c709df01524/go.mod h1:QiCD7MflLlXAadaBNHFC9JuuCqpsRn56io4mepXBDss=
 github.com/trogonengine/platform v0.56.1-0.20261220020022-2080bfcf204f h1:9amMaa/psj+HBct1stOXLAVgrV26BZ30l3KdmTS6zF0=
 github.com/trogonengine/platform v0.56.1-0.20261220020022-2080bfcf204f/go.mod h1:/sy+o2XnezusJ5whgIGhaW+6FJmDUlNoFjbuXRhRglo=
 github.com/trogonengine/shader v0.22.9-0.20261216184844-826964a28c62 h1:N32/oibhIy4fP/wa+qggpGzbQI0Un19OkDcfGrfotx0=

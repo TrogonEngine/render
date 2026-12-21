@@ -85,6 +85,58 @@ func (s *gpuMorphActive) Encode(b []byte) {
 	putU32(b[12:], s.Address)
 }
 
+// gpuRayPose is WGSL struct RayPose (ray_deform.wgsl:7).
+type gpuRayPose struct {
+	Params       [4]uint32
+	Model        mgl32.Mat4
+	InverseModel mgl32.Mat4
+	Bend         mgl32.Vec4
+	Wind         mgl32.Vec4
+	WindPhase    mgl32.Vec4
+	WindPaths    [4]mgl32.Vec4
+	WindFlows    [4]mgl32.Vec4
+}
+
+// gpuRayPoseSize is the size of RayPose in bytes.
+const gpuRayPoseSize = 320
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuRayPoseSize bytes; padding is left as it is.
+func (s *gpuRayPose) Encode(b []byte) {
+	_ = b[gpuRayPoseSize-1]
+	for i := range 4 {
+		putU32(b[0+i*4:], (s.Params[i]))
+	}
+	for c := range 4 {
+		for r := range 4 {
+			putF32(b[16+c*16+r*4:], s.Model[c*4+r])
+		}
+	}
+	for c := range 4 {
+		for r := range 4 {
+			putF32(b[80+c*16+r*4:], s.InverseModel[c*4+r])
+		}
+	}
+	for i := range 4 {
+		putF32(b[144+i*4:], (s.Bend[i]))
+	}
+	for i := range 4 {
+		putF32(b[160+i*4:], (s.Wind[i]))
+	}
+	for i := range 4 {
+		putF32(b[176+i*4:], (s.WindPhase[i]))
+	}
+	for i1 := range 4 {
+		for i := range 4 {
+			putF32(b[192+i1*16+i*4:], (s.WindPaths[i1][i]))
+		}
+	}
+	for i1 := range 4 {
+		for i := range 4 {
+			putF32(b[256+i1*16+i*4:], (s.WindFlows[i1][i]))
+		}
+	}
+}
+
 // gpuLight is WGSL struct Light (types.wgsl:6).
 type gpuLight struct {
 	PositionRange mgl32.Vec4
@@ -860,6 +912,16 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "scale", Offset: 0, Size: 12},
 			{Name: "address", Offset: 12, Size: 4},
 		}},
+		{Name: "RayPose", Size: 320, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "params", Offset: 0, Size: 16},
+			{Name: "model", Offset: 16, Size: 64},
+			{Name: "inverse_model", Offset: 80, Size: 64},
+			{Name: "bend", Offset: 144, Size: 16},
+			{Name: "wind", Offset: 160, Size: 16},
+			{Name: "wind_phase", Offset: 176, Size: 16},
+			{Name: "wind_paths", Offset: 192, Size: 64},
+			{Name: "wind_flows", Offset: 256, Size: 64},
+		}},
 		{Name: "Light", Size: 64, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "position_range", Offset: 0, Size: 16},
 			{Name: "direction_type", Offset: 16, Size: 16},
@@ -1201,7 +1263,7 @@ func layoutCameraSortCompute() gfx.BindGroupLayoutDesc {
 type cameraSortComputeBindings struct {
 	SortFrame  gfx.BufferID // @binding(0) sort_frame: Frame
 	SortBlocks gfx.BufferID // @binding(1) sort_blocks: array<CasterBlock, 0>
-	SortBounds gfx.BufferID // @binding(2) sort_bounds: array<vec4<f32>, 0>
+	SortBounds gfx.BufferID // @binding(2) sort_bounds: array<vec4<u32>, 0>
 	SortSource gfx.BufferID // @binding(3) sort_source: array<u32, 0>
 	SortOutput gfx.BufferID // @binding(4) sort_output: array<u32, 0>
 	SortArgs   gfx.BufferID // @binding(5) sort_args: array<atomic<u32>, 0>
@@ -1767,7 +1829,7 @@ func layoutRayDeform() gfx.BindGroupLayoutDesc {
 		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
 		{Binding: 4, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
 		{Binding: 5, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingStorageBuffer},
-		{Binding: 6, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 16},
+		{Binding: 6, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 320},
 	}}
 }
 
@@ -1776,7 +1838,7 @@ type rayDeformBindings struct {
 	Vertices  gfx.BufferID // @binding(3) vertices: array<f32, 0>
 	Corners   gfx.BufferID // @binding(4) corners: array<u32, 0>
 	Triangles gfx.BufferID // @binding(5) triangles: array<vec4<u32>, 0>
-	Pose      gfx.BufferID // @binding(6) pose: vec4<u32>
+	Frame     gfx.BufferID // @binding(6) frame: RayPose
 }
 
 // entries returns the bind-group entries, in binding order.
@@ -1785,7 +1847,7 @@ func (r *rayDeformBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 3, Buffer: r.Vertices, Size: 0},
 		{Binding: 4, Buffer: r.Corners, Size: 0},
 		{Binding: 5, Buffer: r.Triangles, Size: 0},
-		{Binding: 6, Buffer: r.Pose, Size: 16},
+		{Binding: 6, Buffer: r.Frame, Size: 320},
 	}
 }
 
