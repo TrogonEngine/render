@@ -90,30 +90,33 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
         sum = sum + frame.sun_color.rgb * (sun * sun_shadow(world, n, view_dist, spin));
     }
     let cl = clusters[cluster_of(pos, view_dist)];
-    for (var i = 0u; i < cl.y; i = i + 1u) {
-        let k = light_index[cl.x + i];
-        let at = lights[k].position_range;
-        let d = at.xyz - world;
-        let dist2 = dot(d, d);
-        let f = dist2 / (at.w * at.w);
-        if (f >= 1.0) { continue; }
-        let dir = d * inverseSqrt(max(dist2, 1e-6));
-        // A light may sit inside the smoke: the falloff stops at 20 cm.
-        let window = 1.0 - f * f;
-        var atten = scattered(n, dir, scatter) * window * window / max(dist2, 0.04);
-        var slot = lights[k].color_shadow.w;
-        let spot = lights[k].direction_type;
-        if (spot.w > 0.5) {
-            let cone = lights[k].cone.xy;
-            let s = clamp((dot(-dir, spot.xyz) - cone.x) * cone.y, 0.0, 1.0);
-            atten = atten * s * s;
-        } else if (slot >= 0.0) {
-            slot = slot + f32(cube_face(-d));
+    for (var words = cl.y; words != 0u; words = words & (words - 1u)) {
+        let word = firstTrailingBit(words);
+        for (var bits = light_index[cl.x + word]; bits != 0u; bits = bits & (bits - 1u)) {
+            let k = word * 32u + firstTrailingBit(bits);
+            let at = lights[k].position_range;
+            let d = at.xyz - world;
+            let dist2 = dot(d, d);
+            let f = dist2 / (at.w * at.w);
+            if (f >= 1.0) { continue; }
+            let dir = d * inverseSqrt(max(dist2, 1e-6));
+            // A light may sit inside the smoke: the falloff stops at 20 cm.
+            let window = 1.0 - f * f;
+            var atten = scattered(n, dir, scatter) * window * window / max(dist2, 0.04);
+            var slot = lights[k].color_shadow.w;
+            let spot = lights[k].direction_type;
+            if (spot.w > 0.5) {
+                let cone = lights[k].cone.xy;
+                let s = clamp((dot(-dir, spot.xyz) - cone.x) * cone.y, 0.0, 1.0);
+                atten = atten * s * s;
+            } else if (slot >= 0.0) {
+                slot = slot + f32(cube_face(-d));
+            }
+            if (atten > 0.0 && slot >= 0.0) {
+                atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
+            }
+            sum = sum + lights[k].color_shadow.rgb * max(atten, 0.0);
         }
-        if (atten > 0.0 && slot >= 0.0) {
-            atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
-        }
-        sum = sum + lights[k].color_shadow.rgb * max(atten, 0.0);
     }
     return sum;
 }

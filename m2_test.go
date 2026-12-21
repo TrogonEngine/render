@@ -430,10 +430,10 @@ func TestLightSelection(t *testing.T) {
 	if n := shadowPasses(); n != 12 {
 		t.Fatalf("%d shadow passes, want 12", n)
 	}
-	// Past MaxLights, the rest are counted and left out. (Small lights,
+	// Past DefaultLocalLights, the rest are counted and left out. (Small lights,
 	// in view, so the clusters do not overflow.)
 	p.Lights = p.Lights[:0]
-	for i := range MaxLights + 44 {
+	for i := range DefaultLocalLights + 44 {
 		p.Lights = append(p.Lights, gfx.Light{Type: gfx.LightPoint,
 			Position: mgl32.Vec3{float32(i%15)/7 - 1, float32(i/15%20)/10 - 1, -1.5},
 			Color:    mgl32.Vec3{1, 1, 1}, Intensity: 1, Range: 0.6})
@@ -441,7 +441,7 @@ func TestLightSelection(t *testing.T) {
 	if err := r.Render(p); err != nil {
 		t.Fatal(err)
 	}
-	if s := r.Stats().Lights; s.Lights != MaxLights || s.Overflow != 44 || s.ClusterOverflow != 0 {
+	if s := r.Stats().Lights; s.Lights != DefaultLocalLights || s.Overflow != 44 || s.ClusterOverflow != 0 {
 		t.Fatalf("many-light stats %+v", s)
 	}
 	// Three shadowed point lights: two fill the 12 slots, one overflows.

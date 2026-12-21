@@ -111,6 +111,7 @@ func (r *Renderer) setOptions(o playerOptions) {
 
 // invalidate makes the next frame draw from scratch.
 func (r *Renderer) invalidate() {
+	r.invalidateResident()
 	r.ctx.Packet = nil
 	r.drawn = false
 }
@@ -128,4 +129,70 @@ func (r *Renderer) scalable() error {
 
 func (r *Renderer) exposure(p *gfx.FramePacket) float32 {
 	return orOne(p.Environment.Exposure) * orOne(r.opts.gain)
+}
+
+// SceneOptions are the live viewport and player controls for scene reuse.
+type SceneOptions struct {
+	GPUInstances, AdaptiveInstances         bool
+	GPUClusters, VirtualShadows             bool
+	GPUShadowCulling, GPUShadowInvalidation bool
+	RedrawOnChange                          bool
+}
+
+// SceneOptions extracts the settings that can change between frames.
+func (c Config) SceneOptions() SceneOptions {
+	return SceneOptions{
+		GPUInstances: c.GPUInstances, AdaptiveInstances: c.AdaptiveInstances,
+		GPUClusters: c.GPUClusters, VirtualShadows: c.VirtualShadows,
+		GPUShadowCulling: c.GPUShadowCulling, GPUShadowInvalidation: c.GPUShadowInvalidation,
+		RedrawOnChange: c.RedrawOnChange,
+	}
+}
+
+func (r *Renderer) SceneOptions() SceneOptions { return r.cfg.SceneOptions() }
+
+// SetSceneOptions replaces only resources whose binding or usage changes.
+// Existing meshes, materials and the device remain live.
+func (r *Renderer) SetSceneOptions(o SceneOptions) error {
+	if err := r.optionAllowed("scene settings"); err != nil {
+		return err
+	}
+	if r.cfg.ShadowSize < 2 {
+		o.VirtualShadows = false
+	}
+	old := r.SceneOptions()
+	if old == o {
+		return nil
+	}
+	if old.VirtualShadows != o.VirtualShadows || old.GPUClusters != o.GPUClusters {
+		for i := range r.views {
+			r.freeTargets(&r.views[i], false)
+		}
+		r.views = r.views[:0]
+		r.virtual = virtualShadow{}
+	}
+	if old.GPUInstances != o.GPUInstances || old.AdaptiveInstances != o.AdaptiveInstances || old.GPUShadowCulling != o.GPUShadowCulling {
+		r.resident.free(r)
+		r.gpuCasters.free(r)
+		r.resident = residentInstances{}
+		// A vertex-only buffer cannot be rebound as a storage buffer.
+		r.Defer(r.instBuf.Resource())
+		r.instBuf, r.instCap, r.instValid = 0, 0, 0
+	} else if old.GPUShadowInvalidation != o.GPUShadowInvalidation {
+		r.gpuCasters.pages.free(r)
+	}
+	r.cfg.GPUInstances, r.cfg.AdaptiveInstances = o.GPUInstances, o.AdaptiveInstances
+	r.cfg.GPUClusters, r.cfg.VirtualShadows = o.GPUClusters, o.VirtualShadows
+	r.cfg.GPUShadowCulling, r.cfg.GPUShadowInvalidation = o.GPUShadowCulling, o.GPUShadowInvalidation
+	r.cfg.RedrawOnChange = o.RedrawOnChange
+	if o.VirtualShadows || o.GPUShadowInvalidation {
+		r.cache.Request(shadowClearKey())
+	}
+	if !o.RedrawOnChange {
+		r.scenes = sceneState{}
+	}
+	r.shadowCache.invalidate()
+	r.shadowCache.enabled = false
+	r.invalidate()
+	return nil
 }

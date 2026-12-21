@@ -46,7 +46,7 @@ func effectiveRange(l *gfx.Light) float32 {
 // brightest there first, with a bonus for those picked last frame (picked
 // holds the frame each was last picked; frame is now), ties broken by
 // index; lights with no light are left out. The caller takes the first
-// MaxLights that reach its view.
+// lights that reach its view, up to the configured budget.
 func (r *Renderer) selectLights(lights []gfx.Light, eye mgl32.Vec3, picked []uint64, frame uint64) []int32 {
 	s := &r.lightSel
 	s.order = s.order[:0]
@@ -88,6 +88,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	f.OutputSize = mgl32.Vec4{float32(t.nativeW), float32(t.nativeH), 1 / float32(t.nativeW), 1 / float32(t.nativeH)}
 	blurHistory := t.history.fill(f, v, r.stats.Frames+1)
 	t.cascades, t.slots = 0, 0
+	r.virtual.faces, r.virtual.reserved, r.virtual.collected = 0, 0, false
 	// The AO pass draws ambient occlusion and the sun's contact shadows.
 	contact := f.Soft[1] > 0
 	t.aoOn = r.builtins && (r.ambientOcclusion(p) || contact)
@@ -143,12 +144,13 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	if len(t.picked) < len(p.Lights) {
 		t.picked = append(t.picked, make([]uint64, len(p.Lights)-len(t.picked))...)
 	}
-	// The brightest lights that reach the view, up to MaxLights.
+	// The brightest lights that reach the view, up to the view budget.
 	order := r.selectLights(p.Lights, f.CameraPos.Vec3(), t.picked, t.frames)
 	near := projNear(v.Proj)
 	lb := &t.lb
 	lb.reset()
 	lb.setView(v.View, v.Proj)
+	lb.selectGPU(len(p.Lights))
 	n := 0
 	for _, i := range order {
 		l := &p.Lights[i]
@@ -156,7 +158,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		if span.empty() {
 			continue
 		}
-		if n == MaxLights {
+		if n == r.cfg.LocalLights {
 			r.stats.Lights.Overflow++
 			continue
 		}
@@ -164,7 +166,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		t.picked[i] = t.frames
 		slot := float32(-1)
 		if l.Shadows && !r.opts.noShadows {
-			if need := slotsOf(l); t.slots+need <= r.shadowSlots() {
+			if r.cfg.VirtualShadows {
+				slot = r.requestShadow(p, t, l)
+			} else if need := slotsOf(l); t.slots+need <= r.shadowSlots() {
 				slot = float32(t.slots)
 				r.lightSlots(l, t)
 				r.stats.Lights.Shadowed++
@@ -175,8 +179,13 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		lb.add(l, slot, span)
 	}
 	r.stats.Lights.Lights += n
-	r.stats.Lights.ClusterOverflow += lb.fill()
+	if !lb.onGPU {
+		lb.fill()
+	}
 	f.Cluster, f.ClusterZ = clusterGrid()
+	if r.cfg.VirtualShadows {
+		r.mapShadowPages(t)
+	}
 	// Game presets smooth specular highlights, soft shadows and AO.
 	// Packet rendering and probe captures keep the reference samples.
 	if r.stats.Preset != "" {
@@ -333,18 +342,23 @@ func cubeDirs() [6]mgl32.Vec3 {
 // lightSlots fills the next shadow slots of the view with a light's
 // shadow projections: one for a spot, six cube faces for a point light.
 func (r *Renderer) lightSlots(l *gfx.Light, t *viewTargets) {
-	f := &r.frame
+	eachLightFace(l, func(vp mgl32.Mat4, params mgl32.Vec4) {
+		t.shadowVP[r.cascades()+t.slots] = vp
+		t.shadowReach[r.cascades()+t.slots] = l.Position.Vec4(effectiveRange(l))
+		r.frame.Slots[t.slots] = vp
+		r.frame.SlotParams[t.slots] = params
+		t.slots++
+	})
+}
+
+func eachLightFace(l *gfx.Light, emit func(mgl32.Mat4, mgl32.Vec4)) {
 	radius := l.Radius
 	if radius == 0 {
 		radius = gfx.DefaultLightRadius
 	}
 	add := func(dir mgl32.Vec3, fov float32) {
 		vp, a, b, fl := perspectiveShadow(l, dir, fov)
-		t.shadowVP[r.cascades()+t.slots] = vp
-		t.shadowReach[r.cascades()+t.slots] = l.Position.Vec4(effectiveRange(l))
-		f.Slots[t.slots] = vp
-		f.SlotParams[t.slots] = mgl32.Vec4{a, b, fl / 2, max(radius, 0)}
-		t.slots++
+		emit(vp, mgl32.Vec4{a, b, fl / 2, max(radius, 0)})
 	}
 	if l.Type == gfx.LightSpot {
 		_, outer := spotCone(l)

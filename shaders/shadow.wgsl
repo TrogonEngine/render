@@ -31,6 +31,11 @@ fn vs_main(
 #endif
     var out: ShadowOut;
     out.clip = shadow.view_proj * world_position(in);
+    if (shadow.tile.z > 0.0) {
+        let side = shadow.tile.z / shadow.tile.w;
+        let center = (shadow.tile.xy + vec2<f32>(0.5 * shadow.tile.z)) * (2.0 / shadow.tile.w) - vec2<f32>(1.0);
+        out.clip = vec4<f32>(out.clip.xy * side + vec2<f32>(center.x, -center.y) * out.clip.w, out.clip.zw);
+    }
     out.fade = in.fade;
     out.uv = in.uv;
     out.color = in.color;
@@ -49,6 +54,11 @@ fn fs_mask(in: ShadowOut) {
     let uv = in.uv;
 #endif
     let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, uv).a;
+    // A caster can straddle a page edge. Clip to this page even for opaque draws.
+    if (shadow.tile.z > 0.0 && (any(in.clip.xy < shadow.tile.xy) ||
+        any(in.clip.xy >= shadow.tile.xy + vec2<f32>(shadow.tile.z)))) {
+        discard;
+    }
     if ((material.alpha.z > 0.5 && a < material.alpha.x) || cell_hidden(in.clip.xy, in.fade)) {
         discard;
     }
