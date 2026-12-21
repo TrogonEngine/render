@@ -16,6 +16,7 @@ const (
 	depthMaskShader = "god3.depth_mask"
 	shadowShader    = "god3.shadow"
 	shadowMask      = "god3.shadow_mask"
+	shadowClear     = "god3.shadow_clear"
 	ssaoShader      = "god3.ssao"
 	skyShader       = "god3.sky"
 	volumeShader    = "god3.atmosphere"
@@ -157,6 +158,9 @@ func builtinPrograms() []builtinProgram {
 		{depthMaskShader, "depth.wgsl", "vs_main", "fs_mask", meshGroups, true, nil},
 		{shadowShader, "shadow.wgsl", "vs_main", "", shadowGroups, true, nil},
 		{shadowMask, "shadow.wgsl", "vs_main", "fs_mask", shadowGroups, true, nil},
+		{shadowClear, "shadow_clear.wgsl", "vs_main", "", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.shadowPass}
+		}, false, nil},
 		{ssaoShader, "ssao.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.aoPass}
 		}, false, nil},
@@ -260,6 +264,11 @@ func shadowKey(mask bool) gfx.PipelineKey {
 		s = shadowMask
 	}
 	return gfx.PipelineKey{Shader: s, Topology: gfx.TriangleList, Cull: gfx.CullNone, Depth: gfx.ReverseZDepth(true)}
+}
+
+func shadowClearKey() gfx.PipelineKey {
+	return gfx.PipelineKey{Shader: shadowClear, Topology: gfx.TriangleList, Cull: gfx.CullNone,
+		Depth: gfx.DepthState{Format: gfx.DepthFormatDefault, Compare: gfx.CompareAlways, Write: true}}
 }
 
 func fullscreenKey(shader string, features uint32, color gfx.TextureFormat) gfx.PipelineKey {

@@ -45,6 +45,7 @@ func TestNativeRayDeformation(t *testing.T) {
 	if err := r.SetGraphicsFeatures(true, false, false); err != nil {
 		t.Fatal(err)
 	}
+	expected := joints
 	check := func() {
 		t.Helper()
 		p.Frame++
@@ -65,7 +66,7 @@ func TestNativeRayDeformation(t *testing.T) {
 				b := data[at:]
 				v := d.vertices[corner].morph(corner, d.deltas, r.morphs.data[:2*gpuMorphActiveSize])
 				if key.palette != 0 {
-					v = v.skin(d.skin[corner], joints)
+					v = v.skin(d.skin[corner], expected)
 				}
 				if got := rayPosition(b); !got.ApproxEqualThreshold(v.pos, 1e-5) || binary.LittleEndian.Uint32(b[12:]) != octNormal(v.normal) {
 					t.Fatalf("mesh %d corner %d got %v normal %08x, want %v normal %08x", key.mesh, corner, got, binary.LittleEndian.Uint32(b[12:]), v.pos, octNormal(v.normal))
@@ -87,6 +88,23 @@ func TestNativeRayDeformation(t *testing.T) {
 	check()
 	if r.RayBuildStats().Refit != 2 {
 		t.Fatal("changed weights did not update both poses")
+	}
+	// A shared sampled clip writes the joints immediately before the
+	// native deformation dispatch. Leave packet joints at their old pose.
+	clip := playbackClip(t)
+	tracks := []PoseTrack{{FramesPerTick: 1}}
+	if err := r.SetPosePlayback(clip, tracks); err != nil {
+		t.Fatal(err)
+	}
+	ref := posePlayback{clip: clip, tracks: tracks}
+	for _, tick := range []uint64{0, 1, 256} {
+		p.Tick, p.Alpha = tick, .5
+		ref.sample(p)
+		expected = ref.scratch
+		check()
+		if stats := r.GPUAnimationStats(); !stats.GPU || stats.Dispatches != 1 || len(r.animation.scratch) != 0 || r.RayBuildStats().Refit != 1 {
+			t.Fatalf("clip tick %d: %+v, ray builds %+v", tick, stats, r.RayBuildStats())
+		}
 	}
 	if err := r.SetGraphicsFeatures(false, false, false); err != nil {
 		t.Fatal(err)

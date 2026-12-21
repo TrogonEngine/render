@@ -306,25 +306,96 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
     return sum;
 }
 
-// Six lanes measure axial support for interpolation across thin walls.
-// Ignore cutouts and transmissive layers just as for lighting paths.
-fn support(o: vec3<f32>, lane: u32) -> f32 {
+// Probe all 26 directions to adjacent cells. Edge diagonals also catch
+// short partitions that lie between the axes and the cube corners.
+var<workgroup> reach: array<f32,6>;
+const SUPPORT_RAYS: u32 = 26u;
+var<workgroup> planes: array<vec4<f32>,26>;
+fn support(o: vec3<f32>, lane: u32, radius: f32) {
     var axis = vec3<f32>(0.0);
-    axis[lane%3u] = select(1.0,-1.0,lane>=3u);
+    if (lane<6u) {
+        axis[lane%3u] = select(1.0,-1.0,lane>=3u);
+        reach[lane] = FAR;
+    } else if (lane<14u) {
+        let bits = vec3<u32>(lane-6u) & vec3<u32>(1u,2u,4u);
+        axis = select(vec3<f32>(-0.57735027),vec3<f32>(0.57735027),bits!=vec3<u32>(0u));
+    } else {
+        let edge = lane-14u;
+        let plane = edge/4u;
+        axis[plane] = select(-0.70710678,0.70710678,(edge&1u)!=0u);
+        axis[(plane+1u)%3u] = select(-0.70710678,0.70710678,(edge&2u)!=0u);
+    }
+    planes[lane] = vec4<f32>(0.0);
     var near = 1e-5;
     for (var layer=0u; layer<MAX_LAYERS; layer++) {
-        let h = closest(o,axis,near,FAR,MISS,true);
+        let h = closest(o,axis,near,select(radius,FAR,lane<6u),MISS,true);
         if (h.index==MISS) { break; }
         // Shadow hits sample coverage only. Read the interface IOR
         // directly from the packed specular material.
         let m = triangles[h.index].material & ~NO_SHADOW;
-        if (h.alpha>=0.95 && (m==0u || maps[m+6u]==0u)) { return h.distance; }
+        if (h.alpha>=0.95 && (m==0u || maps[m+6u]==0u)) {
+            if (lane<6u) { reach[lane] = h.distance; }
+            if (h.distance>radius) { break; }
+            let tri = triangles[h.index];
+            var n = normalize(cross(tri.e1.xyz,tri.e2.xyz));
+            if (dot(n,axis)<0.0) { n = -n; }
+            if (all(abs(n)<vec3<f32>(0.9999))) {
+                planes[lane] = vec4<f32>(n,h.distance*dot(n,axis));
+            }
+            break;
+        }
         near = h.distance;
     }
-    return FAR;
 }
 
-var<workgroup> reach: array<f32,6>;
+// Store the octahedral normal and the distance as three ten-bit values.
+// Bias the bit pattern into the normal finite f32 range. Zero stays empty.
+fn packPlane(wall: vec4<f32>, radius: f32) -> f32 {
+    if (wall.w==0.0) { return 0.0; }
+    let n = wall.xyz;
+    var e = n.xy/(abs(n.x)+abs(n.y)+abs(n.z));
+    if (n.z<0.0) {
+        e = (1.0-abs(e.yx))*select(vec2<f32>(-1.0),vec2<f32>(1.0),e>=vec2<f32>(0.0));
+    }
+    let values = vec3<f32>(e*0.5+0.5,wall.w/radius);
+    let q = vec3<u32>(round(clamp(values,vec3<f32>(0.0),vec3<f32>(1.0))*1023.0));
+    return bitcast<f32>(0x00800000u+(q.x|(q.y<<10u)|(q.z<<20u)));
+}
+
+fn samePlane(a: vec4<f32>, b: vec4<f32>) -> bool {
+    return dot(a.xyz,b.xyz)>0.99999 && abs(a.w-b.w)<0.0001*max(1.0,a.w);
+}
+
+// A single triangle on a prop should not darken an entire probe cell.
+// Confirm each candidate in its own lane, retaining the first match.
+fn confirmedPlane(lane: u32) -> bool {
+    let a = planes[lane];
+    if (a.w==0.0) { return false; }
+    for (var i=0u;i<SUPPORT_RAYS;i++) {
+        if (i!=lane && samePlane(a,planes[i])) { return i>lane; }
+    }
+    return false;
+}
+
+// Keep the four closest confirmed blockers in the existing history word.
+fn blockerPlanes(radius: f32) -> vec4<f32> {
+    var nearest: array<vec4<f32>,4>;
+    for (var i=0u;i<SUPPORT_RAYS;i++) {
+        var candidate = planes[i];
+        if (candidate.w==0.0) { continue; }
+        for (var j=0u;j<4u;j++) {
+            let old = nearest[j];
+            if (old.w==0.0 || candidate.w<old.w) {
+                nearest[j] = candidate;
+                candidate = old;
+                if (candidate.w==0.0) { break; }
+            }
+        }
+    }
+    return vec4<f32>(packPlane(nearest[0],radius),packPlane(nearest[1],radius),
+                     packPlane(nearest[2],radius),packPlane(nearest[3],radius));
+}
+
 var<workgroup> partial: array<SH,64>;
 fn project(c: vec4<f32>) -> vec4<f32> {
     let amplitude = sqrt(3.0*dot(c.yzw,c.yzw));
@@ -345,24 +416,41 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     var a = vec4<f32>(0.0);
     var b = vec4<f32>(0.0);
     var c = vec4<f32>(0.0);
+    let cell = (cfg.hi-cfg.lo)/vec3<f32>(max(r-vec3<u32>(1u),vec3<u32>(1u)));
+    let radius = length(cell);
     var prev: SH;
     var phase = 0u;
     if (filtered && slot<cfg.budget) {
         prev = probes[k+count];
         phase = u32(prev.green.w);
-        if (lane<6u) { reach[lane] = support(at,lane); }
+        if (lane<SUPPORT_RAYS) { support(at,lane,radius); }
     }
     // Finish all reads of previous history before lane zero publishes.
     storageBarrier();
+    workgroupBarrier();
+    let testingPlane = filtered && slot<cfg.budget && lane<SUPPORT_RAYS;
+    var confirmed = false;
+    if (testingPlane) { confirmed = confirmedPlane(lane); }
+    workgroupBarrier();
+    if (testingPlane && !confirmed) { planes[lane] = vec4<f32>(0.0); }
     if (slot < cfg.budget) {
         for (var j = lane; j < cfg.rays; j+=64u) {
             var d = dirs[j].xyz;
             var seed = j;
             if (filtered) {
-                let angle = 2.39996323*f32(phase+(k%257u)*4u);
-                let u = cos(angle);
-                let v = sin(angle);
-                d = vec3<f32>(d.x*u-d.z*v,d.y,d.x*v+d.z*u);
+                // Each pair turns the same lattice by a half turn.
+                // The horizontal moments cancel in a uniform field.
+                // Tilt pairs independently to break up latitude bands.
+                let pair = (k%257u)*2u+phase/2u;
+                let angle = 2.39996323*f32(pair);
+                let turn = select(1.0,-1.0,(phase&1u)!=0u);
+                let u = cos(angle)*turn;
+                let v = sin(angle)*turn;
+                let tilt = 1.94161104*f32(pair+1u);
+                let y = cos(tilt);
+                let z = sin(tilt);
+                let q = d.x*v+d.z*u;
+                d = vec3<f32>(d.x*u-d.z*v,d.y*y-q*z,d.y*z+q*y);
                 seed += 1664525u*(k+phase*count);
             }
             let light = path(at,d,seed);
@@ -389,8 +477,10 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         if (filtered) {
             let pos = vec3<f32>(reach[0],reach[1],reach[2]);
             let neg = vec3<f32>(reach[3],reach[4],reach[5]);
+            let walls = blockerPlanes(radius);
             var samples = 1.0;
-            if (prev.red.w>0.0 && all(abs(pos-prev.red.xyz)<vec3<f32>(0.01)) &&
+            if (prev.red.w>0.0 && all(walls==prev.blue) &&
+                all(abs(pos-prev.red.xyz)<vec3<f32>(0.01)) &&
                 all(abs(neg-prev.green.xyz)<vec3<f32>(0.01))) {
                 let old = probes[k];
                 let a0 = vec3<f32>(old.red.x,old.green.x,old.blue.x);
@@ -403,7 +493,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                     result.blue = mix(old.blue,result.blue,1.0/samples);
                 }
             }
-            probes[k+count] = SH(vec4<f32>(pos,samples),vec4<f32>(neg,f32((phase+1u)%4u)),vec4<f32>(0.0));
+            probes[k+count] = SH(vec4<f32>(pos,samples),vec4<f32>(neg,f32((phase+1u)%4u)),walls);
         }
         probes[k] = result;
     }

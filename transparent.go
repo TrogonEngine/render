@@ -25,8 +25,17 @@ func (transparentPass) OwnTargets() bool { return true }
 
 func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	r := p.r
+	if r.cur.mixed.replay(r, ctx) {
+		r.transparent = r.transparent[:0]
+		return nil
+	}
 	draws := r.transparent[:0]
 	for group, b := range r.blended {
+		if r.resident.indirect(b) {
+			// A single sorted indirect draw consumes the ordered GPU stream.
+			draws = append(draws, transparentDraw{group: group, first: b.first})
+			continue
+		}
 		for j := range b.count {
 			packet := r.order[b.first+j]
 			center := r.spheres[packet]
@@ -58,6 +67,9 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	r.transparent = draws
+	if ok, err := r.resident.mixed.encode(r, ctx, draws); err != nil || ok {
+		return err
+	}
 	slices.SortFunc(draws, func(a, b transparentDraw) int {
 		return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.depth, b.depth), cmp.Compare(a.packet, b.packet))
 	})
@@ -109,9 +121,89 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			bound = pipe
 		}
 		c.SetBindGroup(2, mat.group)
-		r.drawBatch(b, msh, drawDirect)
+		if r.resident.indirect(b) {
+			r.drawBatch(b, msh, drawCulled)
+		} else {
+			r.drawBatch(b, msh, drawDirect)
+		}
 	}
 	c.EndPass()
 	ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
 	return nil
+}
+
+const sortTileSize = 1024
+
+// Layer zero interleaves with meshes. Other billboard layers can be
+// ordered around the entire GPU draw without reading its depths back.
+func (s *residentInstances) singleBlend(r *Renderer, p *gfx.FramePacket) bool {
+	found := false
+	for _, b := range r.batches {
+		if mat, ok := r.material(b.material); ok && mat.blend && !b.shadowOnly {
+			if found || b.count < gpuCasterMinBatch || b.count > sortTileSize && r.dev.Caps().Backend != gfx.BackendVulkan {
+				return false
+			}
+			// WGSL addresses the stream with 32-bit word indices.
+			if (uint64(b.first)+uint64(b.count))*(instanceStride/4) > 1<<32 {
+				return false
+			}
+			for i := range p.Billboards {
+				if p.Billboards[i].Layer == 0 {
+					return false
+				}
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func (s *residentInstances) ensureSort(r *Renderer, n, block uint32) bool {
+	if s.sortPipe == 0 {
+		if err := r.computePipelines("camera_sort_compute.wgsl", "trogon.camera.sort", []gfx.BindGroupLayoutID{s.stream.layout}, map[string]*gfx.PipelineID{"cs_sorted": &s.sortPipe}); err != nil {
+			s.sortFailed = true
+			r.log.Warn("render: using CPU transparency order", "err", err)
+			return false
+		}
+	}
+	if n > sortTileSize && s.mergePipe == 0 {
+		if err := r.computePipelines("camera_sort_compute.wgsl", "trogon.camera.merge", []gfx.BindGroupLayoutID{s.stream.layout}, map[string]*gfx.PipelineID{"cs_merge": &s.mergePipe}); err != nil {
+			s.sortFailed = true
+			r.log.Warn("render: using CPU transparency merge", "err", err)
+			return false
+		}
+	}
+	s.sortCount, s.sortBlock = n, block
+	s.sortActive = true
+	return true
+}
+
+// Each tile is a complete bitonic sort. Merge adjacent runs, doubling
+// their length each pass. The final pass expands the sorted indices to
+// full vertex records. A single tile expands in the sort itself.
+func (s *residentInstances) dispatchSort(r *Renderer, group gfx.BindGroupID) {
+	dispatch := func(pipe gfx.PipelineID, x, y uint32) {
+		c := &r.cmds
+		c.BeginCompute()
+		c.SetPipeline(pipe)
+		c.SetBindGroup(0, group)
+		c.Dispatch(x, y, 1)
+		c.EndPass()
+		s.stats.Dispatches++
+	}
+	tiles := (s.sortCount + sortTileSize - 1) / sortTileSize
+	dispatch(s.sortPipe, tiles, 1)
+	if tiles == 1 {
+		return
+	}
+	// Grid height encodes the run width in tiles, avoiding a uniform
+	// allocation and upload per stage. Both axes stay within the
+	// camera culling limit of ceil(count/64) workgroups.
+	for width := uint32(1); ; width *= 2 {
+		row := width * casterLanes
+		dispatch(s.mergePipe, (s.sortCount+row-1)/row, width)
+		if width >= tiles {
+			break
+		}
+	}
 }

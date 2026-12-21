@@ -35,7 +35,7 @@ struct Frame {
     cascade_splits: vec4<f32>,  // view distance where each cascade ends
     cascade_texel: vec4<f32>,   // world size of one shadow texel, per cascade
     counts: vec4<u32>,          // lights, cascades, probes, first light-shadow layer
-    cluster: vec4<f32>,         // light cluster grid: tiles x, tiles y, depth slices
+    cluster: vec4<f32>,         // light cluster grid: tiles x, tiles y, depth slices, local shadow page side (0 for fixed)
     cluster_z: vec4<f32>,       // a view distance d is in slice log(d) * x + y, z enables game lighting filters, w cascade overlap fraction
     env: vec4<f32>,             // intensity, exposure, specular mip count - 1, AO map drawn
     viewport: vec4<f32>,        // width, height, 1/width, 1/height
@@ -176,6 +176,7 @@ struct CasterBlock {
 struct ShadowPass {
     view_proj: mat4x4<f32>,
     reach: vec4<f32>,
+    tile: vec4<f32>, // origin in pixels, page side (zero for a full map), atlas side
 };
 
 // Environment capture and filtering: bind group 0 of the env passes.
@@ -207,3 +208,14 @@ struct SurfaceDecals {
     count: u32,
 };
 #endif
+
+// A point light owns six consecutive virtual faces. Nonresident quadrants
+// have page zero. A repeated page number means a coarse full-face mapping.
+struct ShadowFace {
+    matrix: mat4x4<f32>,
+    params: vec4<f32>,
+    pages: vec4<u32>,
+};
+struct ShadowTable {
+    faces: array<ShadowFace,96>,
+};

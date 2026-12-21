@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/binary"
 	"math"
+	"math/bits"
 
 	"github.com/go-gl/mathgl/mgl32"
 
@@ -13,7 +14,7 @@ import (
 // into a grid of clusters: clusterTilesX by clusterTilesY screen tiles,
 // each cut into clusterSlices depth slices spaced evenly in log depth
 // from clusterNear to clusterFar (lights past it fall in the last slice).
-// The CPU bins each selected light into every cluster its sphere, and a
+// The CPU or GPU bins each light into every cluster its sphere, and a
 // spot's cone, may touch, and the opaque shader shades a pixel with only
 // its cluster's lights, so a view can have many lights at the cost of the
 // few that reach each pixel.
@@ -27,25 +28,33 @@ const (
 	// clusterLogRange is ln(clusterFar/clusterNear), checked by
 	// TestClusterLogRange (math.Log is not a constant).
 	clusterLogRange = 8.517193191416238
-	// maxClusterIndices bounds the light indices of a view's clusters.
-	// Past it, the dimmest lights are left out of the clusters that
-	// overflow (counted in LightStats.ClusterOverflow).
-	maxClusterIndices = 64 << 10
 )
+
+// Each word holds 32 lights. A power-of-two stride keeps a cell in a
+// single 64-lane compute group, even for a nonstandard light budget.
+func clusterWords(budget int) int {
+	return 1 << bits.Len(uint((budget-1)/32))
+}
 
 // lightBuffers are the lights of a view or of the probe captures and
 // their clusters: storage buffers of the lit pass's bind group, and the
 // CPU-side arrays that fill them, reused every frame.
 type lightBuffers struct {
+	shadowTable               gfx.BufferID
+	shadowData                []byte // table contents resident in this view
+	words                     int    // u32 masks per cluster
+	gpu                       *viewClusterGPU
+	onGPU                     bool
 	lights, clusters, indices gfx.BufferID
 
+	// Mirrors contain only records successfully written to these buffers.
+	residentLights, residentClusters, residentIndices []byte
+
 	lightData   []byte                 // gpuLight per light
-	counts      []uint32               // lights per cluster, then the write cursor
-	clusterData [clusterCount * 8]byte // offset and count per cluster
-	indexData   []byte                 // light indices, by cluster
+	clusterData [clusterCount * 8]byte // word offset and occupancy per cluster
+	indexData   []byte                 // light masks, by cluster
 	bins        []lightBin             // intersections by selected light slot
 	filled      int                    // number of lights in the packed clusters
-	overflow    int                    // dropped entries in the packed clusters
 	dirty       bool                   // packed offsets and indices need rebuilding
 	pending     bool                   // a cluster buffer write is still needed
 
@@ -82,7 +91,11 @@ func noClusters() clusterSpan { return clusterSpan{x0: 1} }
 
 func (s clusterSpan) empty() bool { return s.x1 < s.x0 || s.y1 < s.y0 || s.z1 < s.z0 }
 
-func (lb *lightBuffers) create(dev gfx.Device, label string) error {
+func (lb *lightBuffers) create(dev gfx.Device, label string, budget int) error {
+	lb.words = clusterWords(budget)
+	lb.residentLights = lb.residentLights[:0]
+	lb.residentClusters = lb.residentClusters[:0]
+	lb.residentIndices = lb.residentIndices[:0]
 	lb.pending = true
 	var err error
 	for _, b := range []struct {
@@ -90,20 +103,26 @@ func (lb *lightBuffers) create(dev gfx.Device, label string) error {
 		name string
 		size uint64
 	}{
-		{&lb.lights, ".lights", MaxLights * gpuLightSize},
+		{&lb.lights, ".lights", uint64(budget) * gpuLightSize},
 		{&lb.clusters, ".clusters", clusterCount * 8},
-		{&lb.indices, ".light_index", maxClusterIndices * 4},
+		{&lb.indices, ".light_index", uint64(clusterCount * lb.words * 4)},
 	} {
 		if *b.dst, err = dev.CreateBuffer(&gfx.BufferDesc{Label: label + b.name, Size: b.size,
 			Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
 			return err
 		}
 	}
-	return nil
+	lb.shadowData = lb.shadowData[:0]
+	lb.shadowTable, err = dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".shadow_table", Size: gpuShadowTableSize, Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform})
+	return err
 }
 
 func (lb *lightBuffers) free(r *Renderer) {
-	for _, id := range []*gfx.BufferID{&lb.lights, &lb.clusters, &lb.indices} {
+	if lb.gpu != nil {
+		lb.gpu.free(r)
+		lb.gpu = nil
+	}
+	for _, id := range []*gfx.BufferID{&lb.lights, &lb.clusters, &lb.indices, &lb.shadowTable} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -286,7 +305,7 @@ func (lb *lightBuffers) add(l *gfx.Light, slot float32, s clusterSpan) {
 	bin := &lb.bins[i]
 	if !bin.valid || bin.span != s || bin.bounded != lb.bounded || bin.reach != reach {
 		bin.span, bin.reach, bin.bounded, bin.valid = s, reach, lb.bounded, true
-		if !s.empty() {
+		if !lb.onGPU && !s.empty() {
 			bin.intersect(lb.bounds)
 		} else {
 			bin.hits = bin.hits[:0]
@@ -312,69 +331,65 @@ func clusterGrid() (grid, z mgl32.Vec4) {
 		mgl32.Vec4{scale, -float32(math.Log(clusterNear)) * scale, 0, 0}
 }
 
-// fill turns the lights' clusters into per-cluster offsets and light indices, in
-// light order (brightest first), so an overflow drops the dimmest.
-func (lb *lightBuffers) fill() int {
+// fill packs the selected lights into the same bitsets as the compute
+// shader. Scanning occupied words and then set bits, low to high, keeps
+// brightest-first order even when every light reaches every cluster.
+func (lb *lightBuffers) fill() {
 	n := lb.len()
-	if !lb.dirty && lb.filled == n {
-		return lb.overflow
+	if lb.indexData == nil {
+		if lb.words == 0 {
+			lb.words = clusterWords(DefaultLocalLights)
+		}
+		lb.indexData = []byte{} // headers initialized, no light storage yet
+		for c := range clusterCount {
+			binary.LittleEndian.PutUint32(lb.clusterData[c*8:], uint32(c*lb.words))
+		}
+	} else if !lb.dirty && lb.filled == n {
+		return
 	}
-	bins := lb.bins[:n]
-	if cap(lb.counts) < clusterCount {
-		lb.counts = make([]uint32, clusterCount)
+	// The tail after the previous upload already contains zeros.
+	clear(lb.indexData)
+	if n > 0 && cap(lb.indexData) == 0 {
+		lb.indexData = make([]byte, clusterCount*lb.words*4)
 	}
-	counts := lb.counts[:clusterCount]
-	clear(counts)
-	for i := range bins {
-		for _, c := range bins[i].hits {
-			counts[c]++
+	lb.indexData = lb.indexData[:cap(lb.indexData)]
+	for c := range clusterCount {
+		binary.LittleEndian.PutUint32(lb.clusterData[c*8+4:], 0)
+	}
+	for k := range lb.bins[:n] {
+		// The buffers are little-endian. Set the bit in its byte directly.
+		light, word := byte(1<<(k%8)), byte(1<<((k/32)%8))
+		for _, c := range lb.bins[k].hits {
+			lb.indexData[int(c)*lb.words*4+k/8] |= light
+			lb.clusterData[int(c)*8+4+k/256] |= word
 		}
 	}
-	// Pack capped ranges and reuse counts as each cluster's write cursor.
-	overflow := 0
-	off := uint32(0)
-	for c, n := range counts {
-		kept := min(n, maxClusterIndices-off)
-		overflow += int(n - kept)
-		binary.LittleEndian.PutUint32(lb.clusterData[c*8:], off)
-		binary.LittleEndian.PutUint32(lb.clusterData[c*8+4:], kept)
-		counts[c] = off
-		off += kept
-	}
-	if cap(lb.indexData) < maxClusterIndices*4 {
-		lb.indexData = make([]byte, 0, maxClusterIndices*4)
-	}
-	lb.indexData = lb.indexData[:off*4]
-	for k := range bins {
-		for _, c := range bins[k].hits {
-			end := binary.LittleEndian.Uint32(lb.clusterData[int(c)*8:]) + binary.LittleEndian.Uint32(lb.clusterData[int(c)*8+4:])
-			if counts[c] < end {
-				binary.LittleEndian.PutUint32(lb.indexData[counts[c]*4:], uint32(k))
-				counts[c]++
-			}
+	// The shader never reads words absent from the header mask. A probe
+	// capture, for instance, uses only cell zero.
+	end := 0
+	for c := clusterCount - 1; c >= 0; c-- {
+		if mask := binary.LittleEndian.Uint32(lb.clusterData[c*8+4:]); mask != 0 {
+			end = (c*lb.words + bits.Len32(mask)) * 4
+			break
 		}
 	}
-	lb.filled, lb.overflow = n, overflow
+	lb.indexData = lb.indexData[:end]
+	lb.filled = n
 	lb.dirty, lb.pending = false, true
-	return overflow
 }
 
 // upload writes the arrays to the buffers.
 func (lb *lightBuffers) upload(dev gfx.Device) error {
-	if len(lb.lightData) > 0 {
-		if err := dev.WriteBuffer(lb.lights, 0, lb.lightData); err != nil {
-			return err
-		}
+	if err := writeResidentRecords(dev, lb.lights, &lb.residentLights, lb.lightData, gpuLightSize); err != nil {
+		return err
 	}
-	if !lb.pending {
+	if lb.onGPU || !lb.pending {
 		return nil
 	}
-	if len(lb.indexData) > 0 {
-		if err := dev.WriteBuffer(lb.indices, 0, lb.indexData); err != nil {
-			return err
-		}
+	if err := writeResidentRecords(dev, lb.indices, &lb.residentIndices, lb.indexData, 4); err != nil {
+		return err
 	}
-	if err := dev.WriteBuffer(lb.clusters, 0, lb.clusterData[:]); err != nil {
+	if err := writeResidentRecords(dev, lb.clusters, &lb.residentClusters, lb.clusterData[:], 8); err != nil {
 		return err
 	}
 	lb.pending = false

@@ -24,6 +24,7 @@ type surfaceState struct {
 	material          gfx.MaterialID
 	count, restricted int
 	data              [gpuSurfaceDecalsSize]byte
+	resident          []byte
 }
 
 // SetSurfaceDecals routes selected packet decals to the rigid PBR shader.
@@ -62,6 +63,7 @@ func (r *Renderer) SetSurfaceDecals(selectBox func(gfx.Decal) bool) error {
 		}
 		s.layout = layout
 	}
+	r.invalidateResident()
 	s.selectBox = selectBox
 	return nil
 }
@@ -124,6 +126,7 @@ func (s *surfaceState) prepare(r *Renderer, p *gfx.FramePacket) error {
 			return err
 		}
 		s.buffer = buf
+		s.resident = s.resident[:0]
 	}
 	if s.group == 0 || id != s.material {
 		m, _ := r.material(id)
@@ -143,7 +146,8 @@ func (s *surfaceState) prepare(r *Renderer, p *gfx.FramePacket) error {
 	}
 	u.Encode(s.data[:])
 	s.count = int(u.Count)
-	return r.dev.WriteBuffer(s.buffer, 0, s.data[:])
+	// The uniform consists of vec4 rows plus a final row for the count.
+	return writeResidentRecords(r.dev, s.buffer, &s.resident, s.data[:], 16)
 }
 
 // Split only batches containing a boundary between eligible and excluded
@@ -157,6 +161,11 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 		selected := receives(b.first)
 		run := b
 		if s.restricted != 0 {
+			// Compacted draws cannot be sliced. Per-instance LOD
+			// commands can advance alongside the receiver runs.
+			if run.cameraSlot&cameraLODFlag == 0 {
+				run.cameraSlot = 0
+			}
 			run.count = 1
 			for run.count < b.count && receives(b.first+run.count) == selected {
 				run.count++
@@ -190,6 +199,9 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 		}
 		b.first += run.count
 		b.count -= run.count
+		if b.cameraSlot&cameraLODFlag != 0 {
+			b.cameraSlot += run.count
+		}
 		if b.job >= 0 {
 			b.job += int32(run.count)
 		}

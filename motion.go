@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/binary"
 	"fmt"
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
@@ -20,9 +21,11 @@ type motionPose struct {
 // Only tagged opaque parts enter this stream. Keep the main instance stride,
 // culling, picking and static scenery uploads unchanged.
 type motionStream struct {
+	slots           []uint32
 	last, next      map[uint64]motionPose
 	batches         []batch
 	data            []byte
+	resident        []byte
 	buf             gfx.BufferID
 	capacity        int
 	joints, weights motionStorage
@@ -63,6 +66,12 @@ func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lo
 	if !ok {
 		return nil
 	}
+	// Previous-frame validity and the motion draw both need the selected
+	// level. Reconstruct it for tagged slots only, without GPU readback.
+	if r.resident.levels.requested && r.resident.lodEligible(r, p, m, mat) {
+		i := binary.LittleEndian.Uint32(current[88:]) - 1
+		lod = r.resident.levels.referenceLevel(r, in, m, int(i))
+	}
 	if s.next == nil {
 		s.next = make(map[uint64]motionPose)
 	}
@@ -80,7 +89,7 @@ func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lo
 	s.data = append(s.data, make([]byte, 64)...)
 	record := s.data[len(s.data)-motionStride:]
 	if m.joints != 0 {
-		if err := s.joints.skin(p, record, palette, prev, valid); err != nil {
+		if err := s.joints.skin(p, r.animation.gpu, record, palette, prev, valid); err != nil {
 			return err
 		}
 	} else {
@@ -118,8 +127,9 @@ func (s *motionStream) upload(r *Renderer) error {
 		}
 		r.Defer(s.buf.Resource())
 		s.buf, s.capacity = id, cap(s.data)
+		s.resident = s.resident[:0]
 	}
-	return r.dev.WriteBuffer(s.buf, 0, s.data)
+	return writeResidentRecords(r.dev, s.buf, &s.resident, s.data, motionStride)
 }
 
 func motionKey() gfx.PipelineKey {
@@ -179,4 +189,29 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 	}
 	c.EndPass()
 	return true, nil
+}
+
+// replay advances temporal history without repacking static scenery.
+// A tag entering or leaving the stream changes its ordered subset.
+func (s *motionStream) replay(r *Renderer, p *gfx.FramePacket) error {
+	if a := r.scenes.source; a != nil && (a.motionLayout || a.tail != 0) {
+		s.slots = s.slots[:0]
+		for j, i := range r.order {
+			if p.Instances[i].MotionID != 0 {
+				s.slots = append(s.slots, uint32(j))
+			}
+		}
+	}
+	r.lod.reset(p, r.views)
+	for _, j := range s.slots {
+		i := r.order[j]
+		off := int(j) * instanceStride
+		current := r.instData[off : off+instanceStride]
+		palette := binary.LittleEndian.Uint32(current[84:])
+		shape := binary.LittleEndian.Uint32(current[96:])
+		if err := s.add(r, p, &p.Instances[i], r.instLOD[i], current, palette, shape); err != nil {
+			return err
+		}
+	}
+	return nil
 }

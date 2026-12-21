@@ -201,8 +201,69 @@ fn sun_shadow(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -
     return sun_cascade_visibility(world,n,view_dist,spin)*cloud_visibility(world);
 }
 
+// A virtual face covers four quadrants. Page numbers are one based. A
+// repeated page covers a whole face at half resolution under pressure.
+fn paged_shadow(i: u32, receiver: vec3<f32>, spin: vec2<f32>) -> f32 {
+    let face = shadow_table.faces[i];
+    let p = face.matrix * vec4<f32>(receiver, 1.0);
+    if (p.w <= 0.0) { return 1.0; }
+    let q = p.xyz / p.w;
+    var uv = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+    let depth = q.z + frame.shadow.w;
+    if (!in_map(uv, depth)) { return 1.0; }
+    let ids = face.pages;
+    let right = uv.x >= 0.5;
+    let bottom = uv.y >= 0.5;
+    let page = select(select(ids.x, ids.y, right), select(ids.z, ids.w, right), bottom);
+    if (page == 0u) { return 1.0; }
+    let index = page - 1u;
+    let layer = i32(frame.counts.w + (index >> 2u));
+    let size = frame.cluster.w;
+    let origin = vec2<f32>(f32(index & 1u), f32((index >> 1u) & 1u)) * size;
+    var pixels = size;
+    var limit = MAX_FILTER_TEXELS;
+    if (ids.x == 0u || ids.x != ids.y) {
+        // Same overlap as pageScale. Project into the interior so PCF
+        // and blocker search can cross a tile boundary without a seam.
+        let border = min(11.0, floor(size / 8.0));
+        let scale = 1.0 - 2.0 * border / size;
+        let tile = select(vec2<f32>(0.0), vec2<f32>(1.0), uv >= vec2<f32>(0.5));
+        uv = (uv * 2.0 - tile - vec2<f32>(0.5)) * scale + vec2<f32>(0.5);
+        pixels = 2.0 * size * scale;
+        limit = min(limit, border - 0.5);
+    }
+    let sp = face.params;
+    var radius = 1.0;
+    if (sp.w > 0.0) {
+        var sum = 0.0;
+        var hits = 0.0;
+        for (var tap = 0; tap < SHADOW_TAPS; tap++) {
+            let at = clamp(uv * size + shadow_offset(tap, spin * limit), vec2<f32>(0.0), vec2<f32>(size - 1.0));
+            let d = textureLoad(shadow_map, vec2<i32>(origin + at), layer, 0);
+            if (d > depth) {
+                sum += d;
+                hits += 1.0;
+            }
+        }
+        if (hits == 0.0) { return 1.0; }
+        let db = sp.y / (sum / hits + sp.x);
+        let penumbra = sp.w * max(p.w - db, 0.0) / max(db, 1e-3);
+        radius = min(limit, soft_radius(penumbra * sp.z / p.w * pixels));
+    }
+    let turn = spin * (radius / size);
+    var visibility = 0.0;
+    for (var tap = 0; tap < SHADOW_TAPS; tap++) {
+        let at = clamp((uv + shadow_offset(tap, turn)) * size, vec2<f32>(0.5), vec2<f32>(size - 0.5));
+        visibility += textureSampleCompareLevel(shadow_map, shadow_sampler, (origin + at) * frame.shadow.x, layer, depth);
+    }
+    return visibility / f32(SHADOW_TAPS);
+}
+
 // The shadow of a point or spot light from shadow slot i.
 fn slot_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32, spin: vec2<f32>) -> f32 {
+    if (frame.cluster.w > 0.0) {
+        return paged_shadow(i, world + n * (frame.shadow.z * 0.02 * dist), spin);
+    }
     let p = frame.slots[i] * vec4<f32>(world + n * (frame.shadow.z * 0.02 * dist), 1.0);
     if (p.w <= 0.0) {
         return 1.0;
@@ -449,6 +510,22 @@ fn box_project(world: vec3<f32>, dir: vec3<f32>, p: Probe) -> vec3<f32> {
 }
 #include "screen_shadows.wgsl"
 
+// The four angled blockers use the encoding in dynamicgi.packPlane.
+fn gi_wall_weight(wall: f32, delta: vec3<f32>, cell: vec3<f32>, radius: f32) -> f32 {
+    let bits = bitcast<u32>(wall)-0x00800000u;
+    let distance = f32(bits>>20u)*(radius/1023.0);
+    let e = vec2<f32>(f32(bits&1023u),f32((bits>>10u)&1023u))*(2.0/1023.0)-1.0;
+    var n = vec3<f32>(e,1.0-abs(e.x)-abs(e.y));
+    if (n.z<0.0) {
+        let signXY = select(vec2<f32>(-1.0),vec2<f32>(1.0),e>=vec2<f32>(0.0));
+        n = vec3<f32>((1.0-abs(e.yx))*signXY,n.z);
+    }
+    n = normalize(n);
+    let thickness = max(length(cell*n),0.001);
+    let crossed = dot(delta,n)-distance;
+    return 1.0-smoothstep(0.005,0.12,crossed/thickness);
+}
+
 // E(n)/pi from the irradiance volume at p: its probes' coefficients
 // interpolated trilinearly (clamped to the box), evaluated at n.
 fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -456,6 +533,7 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let ext = frame.gi_max.xyz - frame.gi_min.xyz;
     let top = vec3<f32>(max(res - vec3<i32>(1), vec3<i32>(0)));
     let cell = ext/max(top,vec3<f32>(1.0));
+    let radius = length(cell);
     // Sample on the lit side. Probes behind a curved receiver can sit
     // inside the object and see none of the surrounding illumination.
     let samplePos = select(p,p+n*cell*0.45,frame.gi_res.w!=0u);
@@ -485,6 +563,16 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
                 // Fade the contribution of probes across opaque walls.
                 let beyond = (abs(delta)-reach)/max(cell,vec3<f32>(0.001));
                 weight *= 1.0-smoothstep(0.01,0.23,max(beyond.x,max(beyond.y,beyond.z)));
+                // A diagonal wall can cut a cell before any single
+                // coordinate of the receiver exceeds the axial reach.
+                let walls = gi_probes[hist+2u];
+                // Keep component reads static for the native shader reader.
+                if (walls.x!=0.0) {
+                    weight *= gi_wall_weight(walls.x,delta,cell,radius);
+                    if (walls.y!=0.0) { weight *= gi_wall_weight(walls.y,delta,cell,radius); }
+                    if (walls.z!=0.0) { weight *= gi_wall_weight(walls.z,delta,cell,radius); }
+                    if (walls.w!=0.0) { weight *= gi_wall_weight(walls.w,delta,cell,radius); }
+                }
             }
             total += weight;
         }

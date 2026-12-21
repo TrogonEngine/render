@@ -43,7 +43,8 @@
 // unchanged, see world.Store.Changes), the uploads (no asset loading, none
 // reloaded), the renderer, the view's size, and on a play world the
 // frame's alpha, unless nothing drawn moved between the last two ticks.
-// See gfx.Packets.Extract.
+// See gfx.Packets.Extract. With RedrawOnChange, unchanged worlds can also
+// reuse their last viewport contribution when a tick forces publication.
 //
 // On a play world, every entity is drawn between its pose at the previous
 // tick and its current world.global_transform, blended by the frame's
@@ -182,6 +183,8 @@ type Plugin struct {
 	pending     int       // instances left out this frame: an asset still loading
 	moving      bool      // an entity drawn has a previous pose unlike its current one
 	last        lastFrame
+	snapshot    viewportSnapshot
+	changes     instanceChanges
 	extracted   uint64
 	textureID   func(assets.GUID) gfx.TextureID
 	desc        gfx.MaterialDesc // scratch for updateMaterial
@@ -314,6 +317,7 @@ func (p *Plugin) Init(app *core.App) error {
 func (p *Plugin) SetWorld(name string) {
 	if p.cfg.World != name {
 		p.cfg.World = name
+		p.snapshot.drop()
 		p.last = lastFrame{}
 	}
 }
@@ -337,12 +341,13 @@ func (p *Plugin) changed(t core.FrameTime) bool {
 		return true
 	}
 	if p.refresh() {
+		p.snapshot.valid = false
 		return true
 	}
 	if p.bounds(p.app.Resource[platform.Window]()) != l.viewRect {
 		return true
 	}
-	return l.play && l.moving && t.Alpha != l.alpha
+	return l.play && l.moving && (t.Ticks > 0 || t.Alpha != l.alpha)
 }
 
 // bounds returns the physical rectangle of the view this frame.
@@ -367,6 +372,7 @@ func (p *Plugin) bounds(win platform.Window, ok bool) image.Rectangle {
 // Shutdown frees every upload and releases the asset scope. It runs before
 // the renderer's, which the plugin requires.
 func (p *Plugin) Shutdown(*core.App) error {
+	p.snapshot.drop()
 	p.reportVRAM(nil)
 	for _, e := range p.materials {
 		p.freeMaterial(e)
@@ -423,13 +429,18 @@ func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	}
 	p.viewRect = p.bounds(ctx.Resource[platform.Window]())
 	p.publishing = pk.Published() + 1
-	p.draw(ctx, r, s, pk.Back())
+	changes := s.Changes()
+	tracker := p.beginTracking(pk, r)
+	before, first := p.snapshot.reused, len(pk.Back().Instances)
+	rebased := p.snapshot.morphBase != uint32(len(pk.Back().Morphs))
+	p.viewport(ctx, r, s, pk.Back(), w, changes)
+	p.finishTracking(pk, tracker, first, p.snapshot.reused != before, rebased)
 	pk.Back().Elapsed = float32(ctx.Time().Delta.Seconds())
 	p.extracted++
 	if (p.pending != p.last.pending || p.streaming) && p.cfg.OnPendingChanged != nil {
 		p.cfg.OnPendingChanged()
 	}
-	p.last = lastFrame{w: w, epoch: w.Epoch(), changes: s.Changes(), pending: p.pending,
+	p.last = lastFrame{w: w, epoch: w.Epoch(), changes: changes, pending: p.pending,
 		viewRect: p.viewRect, play: p.play, moving: p.moving, alpha: p.alpha}
 }
 
@@ -465,14 +476,29 @@ func (p *Plugin) ExtractWorld(w *core.World, dst *gfx.FramePacket) (int, error) 
 // draw brings the uploads up to date and fills dst from s. ctx is nil
 // outside the frame's system.
 func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *gfx.FramePacket) {
+	p.snapshot.valid = false
+	p.prepare(r)
+	p.emit(ctx, s, dst, true)
+}
+
+func (p *Plugin) prepare(r gfx.Renderer) {
 	if r != p.r {
+		p.snapshot.valid = false
 		p.renderer(r)
 	}
-	if p.refresh() && p.capture != nil && !p.cfg.OnDemand {
+	if !p.refresh() {
+		return
+	}
+	p.snapshot.valid = false
+	if p.capture != nil && !p.cfg.OnDemand {
 		// A capture may have refreshed a mesh or material in the front
 		// packet. Even a zero-tick viewport frame must now re-extract.
 		p.app.MustResource[*gfx.Packets]().Invalidate()
 	}
+}
+
+func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, meshes bool) {
+	p.snapshot.sun, p.snapshot.fog, p.snapshot.transient = false, false, false
 	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
 	p.streaming = false
 	p.inst = world.Read[gfx.MeshInstance](ctx, s)
@@ -493,8 +519,10 @@ func (p *Plugin) draw(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, dst *g
 	}
 	s.Each(p.withSun, p.visitSun)
 	s.Each(p.withFog, p.visitFog)
-	s.Each(p.withMesh, p.visitMesh)
-	p.flushMeshes()
+	if meshes {
+		s.Each(p.withMesh, p.visitMesh)
+		p.flushMeshes()
+	}
 	s.Each(p.withLight, p.visitLight)
 	s.Each(p.withDecal, p.visitDecal)
 	p.flushColors()
@@ -542,6 +570,7 @@ func (p *Plugin) drawSun(e world.Entity) bool {
 	if g == nil || !finite4(g.Rotation.V.Vec4(g.Rotation.W)) || g.Rotation.Len() == 0 {
 		return true
 	}
+	p.snapshot.sun = true
 	p.packet.Sun = gfx.DirectionalLight{
 		Direction:      g.Rotation.Normalize().Rotate(mgl32.Vec3{0, 0, -1}),
 		Color:          sun.Color,
@@ -557,16 +586,23 @@ func (p *Plugin) drawSun(e world.Entity) bool {
 // alpha, and nil for an entity on a play world that no tick has placed
 // yet. The result is valid until the next call.
 func (p *Plugin) pose(e world.Entity) *world.GlobalTransform {
-	g := p.global.Get(e)
+	return p.interpolate(p.store, e, p.global.Get(e))
+}
+
+func (p *Plugin) interpolate(s world.Store, e world.Entity, g *world.GlobalTransform) *world.GlobalTransform {
 	if !p.play {
 		return g
 	}
-	prev, ok := p.store.Previous(e)
+	prev, ok := s.Previous(e)
 	if !ok {
+		p.snapshot.transient = true // the first tick may place this entity
 		return nil
 	}
 	if prev != *g {
 		p.moving = true
+		if c := &p.snapshot; c.follow {
+			c.moving = append(c.moving, s.ID(e))
+		}
 	}
 	if p.alpha >= 1 {
 		return g
@@ -615,6 +651,7 @@ func (p *Plugin) drawFog(e world.Entity) bool {
 		return true
 	}
 	f := p.fogs.Get(e)
+	p.snapshot.fog = true
 	p.packet.Fog = gfx.Fog{Color: f.Color, Density: f.Density, Falloff: f.Falloff, Height: g.Position[1],
 		Start: f.Start, MaxOpacity: f.MaxOpacity, Sun: f.Sun}
 	return false
@@ -686,6 +723,7 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 		}
 		if entry := p.materials[g]; entry != nil {
 			if entry.pages != nil {
+				p.snapshot.transient = true
 				p.queueColor(me, in, entry.pages)
 			}
 			if p.virtual {
@@ -698,9 +736,10 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 			}
 		}
 		if me.stream != nil {
+			p.snapshot.transient = true
 			p.queueMesh(me.stream, in)
 		} else {
-			p.packet.Instances = append(p.packet.Instances, in)
+			p.appendInstance(in)
 		}
 	}
 	if waiting {

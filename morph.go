@@ -23,10 +23,11 @@ type morphs struct {
 	custom          map[string]uint32 // material name to SKINNED bit (next bit is MORPHED)
 	valid, previous int               // bytes mirrored on the device, then available for comparison during packing
 	uploads         instanceUploads
-	registered      bool     // the programs are
-	rigid, skinned  bool     // some mesh, without or with a skin, has targets
-	states          []uint32 // what morphs each of the packet's instances (see morphed); empty if nothing does
-	last            morphed  // the last instance's
+	registered      bool      // the programs are
+	rigid, skinned  bool      // some mesh, without or with a skin, has targets
+	states          []uint32  // what morphs each of the packet's instances (see morphed); empty if nothing does
+	active          []morphed // one per packed weight set, shared across adjacent submeshes
+	last            morphed   // the last instance's
 	lastMesh        gfx.MeshID
 	lastRange       gfx.MorphRange
 	count           uint32 // weights in data
@@ -57,6 +58,7 @@ type morphTarget struct {
 type morphed struct {
 	state        uint32
 	grow, spread float32
+	changed      bool // exact record comparison before merging upload spans
 }
 
 const morphCountBits = 5 // of a state; the rest is the first weight
@@ -344,16 +346,21 @@ func (s *morphs) reset() {
 	// bytes again only after a successful upload.
 	s.previous, s.valid = s.valid, 0
 	s.uploads.count = 0
+	s.active = s.active[:0]
 	s.states, s.data, s.count = s.states[:0], s.data[:0], 0
 	s.last, s.lastMesh, s.lastRange = morphed{}, 0, gfx.MorphRange{}
 }
 
 // state is what morphs the packet's instance i, or 0.
 func (s *morphs) state(i int32) uint32 {
-	if len(s.states) == 0 {
-		return 0
+	return s.shape(i).state
+}
+
+func (s *morphs) shape(i int32) morphed {
+	if len(s.states) == 0 || s.states[i] == 0 {
+		return morphed{}
 	}
-	return s.states[i]
+	return s.active[s.states[i]-1]
 }
 
 // morphInstance picks the weights of the packet's instance i, of mesh m, and
@@ -370,6 +377,9 @@ func (r *Renderer) morphInstance(p *gfx.FramePacket, i int, m *mesh) (morphed, e
 	}
 	if s.lastMesh != in.Mesh || s.lastRange != in.Morphs {
 		s.last, s.lastMesh, s.lastRange = r.packWeights(p.Morphs[in.Morphs.First:][:in.Morphs.Count], m.morphs.targets), in.Mesh, in.Morphs
+		if s.last.state != 0 {
+			s.active = append(s.active, s.last)
+		}
 	}
 	if s.last.state == 0 {
 		return s.last, nil
@@ -378,13 +388,16 @@ func (r *Renderer) morphInstance(p *gfx.FramePacket, i int, m *mesh) (morphed, e
 		s.states = slices.Grow(s.states, len(p.Instances))[:len(p.Instances)]
 		clear(s.states)
 	}
-	s.states[i] = s.last.state
+	s.states[i] = uint32(len(s.active))
 	r.stats.Morphs.Instances++
 	return s.last, nil
 }
 
 // packWeights appends the strongest weights, strongest first.
 func (r *Renderer) packWeights(weights []gfx.MorphWeight, targets []morphTarget) (out morphed) {
+	return r.packWeightSet(&r.morphs, weights, targets)
+}
+func (r *Renderer) packWeightSet(s *morphs, weights []gfx.MorphWeight, targets []morphTarget) (out morphed) {
 	stronger := func(a, b gfx.MorphWeight) bool {
 		x, y := max(a.Weight, -a.Weight), max(b.Weight, -b.Weight)
 		return x > y || x == y && a.Target < b.Target
@@ -409,7 +422,6 @@ func (r *Renderer) packWeights(weights []gfx.MorphWeight, targets []morphTarget)
 			r.stats.Morphs.Overflow++
 		}
 	}
-	s := &r.morphs
 	if n == 0 {
 		return out
 	}
@@ -425,6 +437,7 @@ func (r *Renderer) packWeights(weights []gfx.MorphWeight, targets []morphTarget)
 		t := &targets[w.Target]
 		if updateRecord16(s.data[at:], t.scale[0]*w.Weight, t.scale[1]*w.Weight, t.scale[2]*w.Weight, t.address) || at >= s.previous {
 			s.uploads.add(at, at+gpuMorphActiveSize)
+			out.changed = true
 		}
 		at += gpuMorphActiveSize
 		size := max(w.Weight, -w.Weight)
