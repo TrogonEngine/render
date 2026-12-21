@@ -30,28 +30,46 @@ func (s *Scene) samePose(p *gfx.FramePacket, item *part) bool {
 	}
 	pal := p.Palettes[i]
 	end := uint64(pal.First) + uint64(pal.Count)
-	return pal == s.palettes[i] && end <= uint64(len(p.Joints)) && end <= uint64(len(s.joints)) &&
-		slices.Equal(p.Joints[pal.First:end], s.joints[pal.First:end])
+	if pal != s.palettes[i] || end > uint64(len(p.Joints)) {
+		return false
+	}
+	return s.skinned || end <= uint64(len(s.joints)) && slices.Equal(p.Joints[pal.First:end], s.joints[pal.First:end])
 }
 
 // Stage every replacement before mutating the live tree. A changed number
 // of visible, nondegenerate triangles invalidates the instance ranges.
-func (s *Scene) updateGeometry(p *gfx.FramePacket) (bool, error) {
-	if len(s.parts) != len(s.staging) {
-		return s.rebuild(p)
+func (s *Scene) updateGeometry(p *gfx.FramePacket, skin bool) (bool, error) {
+	if len(s.parts) != len(s.staging) || skin != s.skinned {
+		return s.rebuild(p, skin)
 	}
 	s.scratch = s.scratch[:0]
+	modelsChanged := false
 	for i := range s.staging {
 		item := &s.staging[i]
-		if *item == s.parts[i] && s.samePose(p, item) {
+		prev := s.parts[i]
+		if skin && len(item.mesh.Skin) > 0 && item.Transform != prev.Transform {
+			for _, x := range item.Transform {
+				if !finite(x) {
+					return false, fmt.Errorf("dynamicgi: instance %d: invalid skin transform", i)
+				}
+			}
+			prev.Transform = item.Transform
+			modelsChanged = true
+		}
+		if *item == prev && s.samePose(p, item) {
 			continue
 		}
+		// The descriptor stream holds only skinned faces. Static edits can
+		// still take the sparse path while animated assets stay resident.
+		if skin && (len(item.mesh.Skin) > 0 || len(s.parts[i].mesh.Skin) > 0) {
+			return s.rebuild(p, skin)
+		}
 		start := len(s.scratch)
-		if err := s.appendMesh(p, item); err != nil {
+		if err := s.appendMesh(p, item, -1); err != nil {
 			return false, fmt.Errorf("dynamicgi: instance %d: %w", i, err)
 		}
 		if len(s.scratch)-start != s.offsets[i+1]-s.offsets[i] {
-			return s.rebuild(p)
+			return s.rebuild(p, skin)
 		}
 		for j := start; j < len(s.scratch); j++ {
 			s.scratch[j].source = s.offsets[i] + (j - start)
@@ -74,7 +92,8 @@ func (s *Scene) updateGeometry(p *gfx.FramePacket) (bool, error) {
 			w.changedTris = append(w.changedTris, t.source)
 		}
 		s.gpu.refit(nil, w.changedTris)
-		return len(w.changedTris) > 0, nil
+		s.gpu.skin.modelsDirty = s.gpu.skin.modelsDirty || modelsChanged
+		return modelsChanged || len(w.changedTris) > 0, nil
 	}
 	w.refit(s.scratch)
 	if len(w.changedTris) == 0 {
@@ -93,16 +112,25 @@ func (s *Scene) updateGeometry(p *gfx.FramePacket) (bool, error) {
 	return true, nil
 }
 
-func (s *Scene) rebuild(p *gfx.FramePacket) (bool, error) {
+func (s *Scene) rebuild(p *gfx.FramePacket, skin bool) (bool, error) {
 	offsets := make([]int, len(s.staging)+1)
+	s.skinScratch = s.skinScratch[:0]
 	s.scratch = s.scratch[:0]
+	models := 0
 	for i := range s.staging {
-		if err := s.appendMesh(p, &s.staging[i]); err != nil {
+		model := -1
+		if skin && len(s.staging[i].mesh.Skin) > 0 {
+			model = models
+			models++
+		}
+		if err := s.appendMesh(p, &s.staging[i], model); err != nil {
 			return false, fmt.Errorf("dynamicgi: instance %d: %w", i, err)
 		}
 		offsets[i+1] = len(s.scratch)
 	}
 	s.offsets = offsets
+	s.skinned, s.skinModels = skin, models
+	s.skinRecords, s.skinScratch = s.skinScratch, s.skinRecords
 	for i := range s.scratch {
 		s.scratch[i].source = i
 	}
