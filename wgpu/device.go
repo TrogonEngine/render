@@ -561,8 +561,8 @@ func (d *Device) CreateTexture(desc *gfx.TextureDesc) (gfx.TextureID, error) {
 	if err != nil {
 		return 0, err
 	}
-	if desc.Format.IsCompressed() && !d.caps.Features.Has(gfx.FeatureTextureCompressionBC) {
-		return 0, fmt.Errorf("%w: texture %q: %s needs texture-compression-bc", gfx.ErrUnsupported, desc.Label, desc.Format)
+	if !d.caps.Features.Samples(desc.Format) {
+		return 0, fmt.Errorf("%w: texture %q: %s needs %s", gfx.ErrUnsupported, desc.Label, desc.Format, compressionFeature(desc.Format))
 	}
 	layers, mips := desc.LayerCount(), desc.MipCount()
 	t, err := d.dev.CreateTexture(&gw.TextureDescriptor{
@@ -1236,3 +1236,14 @@ func (p *Plugin) Shutdown(app *core.App) error {
 
 // Device returns the device after Init.
 func (p *Plugin) Device() *Device { return p.dev }
+
+// compressionFeature names the WebGPU feature a compressed format needs.
+func compressionFeature(f gfx.TextureFormat) string {
+	switch {
+	case f.IsETC2():
+		return "texture-compression-etc2"
+	case f.IsASTC():
+		return "texture-compression-astc"
+	}
+	return "texture-compression-bc"
+}

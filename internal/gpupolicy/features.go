@@ -7,6 +7,8 @@ import "github.com/gogpu/gputypes"
 // indirect draws where supported. Passes must check the actual device.
 const OptionalFeatures = gputypes.Features(gputypes.FeatureTimestampQuery) |
 	gputypes.Features(gputypes.FeatureTextureCompressionBC) |
+	gputypes.Features(gputypes.FeatureTextureCompressionETC2) |
+	gputypes.Features(gputypes.FeatureTextureCompressionASTC) |
 	gputypes.Features(gputypes.FeatureFloat32Filterable) |
 	gputypes.Features(gputypes.FeatureIndirectFirstInstance) |
 	gputypes.Features(gputypes.FeatureMultiDrawIndirect)

@@ -32,7 +32,9 @@ func (r *Renderer) rememberAlpha(id gfx.TextureID, f gfx.TextureFormat, w, h uin
 			}
 			break
 		}
-	case gfx.FormatBC1RGBAUnorm, gfx.FormatBC1RGBAUnormSRGB, gfx.FormatBC3RGBAUnorm, gfx.FormatBC3RGBAUnormSRGB, gfx.FormatBC7RGBAUnorm, gfx.FormatBC7RGBAUnormSRGB:
+	case gfx.FormatBC1RGBAUnorm, gfx.FormatBC1RGBAUnormSRGB, gfx.FormatBC3RGBAUnorm, gfx.FormatBC3RGBAUnormSRGB, gfx.FormatBC7RGBAUnorm, gfx.FormatBC7RGBAUnormSRGB,
+		gfx.FormatETC2RGBA8Unorm, gfx.FormatETC2RGBA8UnormSRGB, gfx.FormatASTC4x4Unorm, gfx.FormatASTC4x4UnormSRGB,
+		gfx.FormatASTC6x6Unorm, gfx.FormatASTC6x6UnormSRGB, gfx.FormatASTC8x8Unorm, gfx.FormatASTC8x8UnormSRGB:
 		var err error
 		pixels, err = bc.AlphaPlane(f, w, h, src)
 		if err != nil {
