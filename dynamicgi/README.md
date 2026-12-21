@@ -175,9 +175,44 @@ if _, err := scene.Update(&packet, src, 32); err != nil { return err }
 packet.Environment.Irradiance = scene.Volume()
 ```
 
-Include off-camera blockers in the packet. The CPU applies morphs, skinning
-and model transforms to full-resolution indexed submeshes. At equal hit
-distances both backends prefer the first triangle in packet order.
+Include off-camera blockers in the packet. At equal hit distances both
+backends prefer the first triangle in packet order.
+
+### Animated geometry
+
+Automatic lighting enables `Sources.Deform`. Set this option for explicit
+GPU updates to apply morph targets, skinning and transforms on the GPU.
+The renderer uploads changed model matrices, joint ranges and active
+weights. A shared sparse table stores each mesh's morph deltas once.
+Changing the active set leaves triangle descriptors resident. The shader
+applies the strongest 16 targets before blending up to four joint
+influences. The tree then refits before the probes trace their first ray.
+
+For a GPU-generated palette, supply `Sources.Skin` with its storage
+buffer and increase `Skinning.Revision` when a referenced pose changes.
+For other deformations, use a live position stream. Each vertex starts
+with three float32 position components in object space. The example
+uses 16-byte vertices. Keep the buffer alive until submission completes.
+
+```go
+src.Positions = map[gfx.MeshID]dynamicgi.PositionStream{
+    meshID: {Buffer: simulationOutput, Stride: 16, Revision: simulationStep},
+}
+```
+
+Use the vertex order from `Sources.Meshes`. Advance the revision when
+positions change. A stream replaces bind positions before morphing and
+skinning. The ocean uses this path for current wave heights. Its indirect
+albedo uses the deep-water body color, since the shader uses the instance
+tint and material color for wave parameters.
+
+Both GPU buffer options enable deformation and require a GPU tree.
+For CPU snapshots, remove those options and supply current CPU vertices
+and joints. `Deform` alone allows a host tree on devices without GPU tree
+support. Automatic lighting also keeps a host fallback if a deformation
+buffer exceeds the device limit.
+
+### Tree construction
 
 On devices supporting 128-lane workgroups and 5 KiB of shared memory,
 `Compute` constructs a stackless bounding volume hierarchy (BVH) on the GPU.
@@ -191,7 +226,7 @@ moving up to 64 triangles updates only their branches in one workgroup.
 Larger edits recompute all bounds using the existing sort order. The next
 movement after 32 refits refreshes spatial ordering. A change to the number
 of instances or contributing triangles per instance rebuilds the tree.
-Light and material changes alone reuse it.
+Light-only changes reuse it. Changing a deformed mesh or its material can rebuild its descriptors.
 
 CPU snapshots and smaller compute devices use a CPU-built BVH. This path
 refits affected branches and rebuilds when total node surface area exceeds
@@ -254,7 +289,13 @@ reflect or refract according to the incident and destination media. Transmission
 takes the base color tint. An exiting ray beyond the critical angle reflects
 internally. Each interface consumes one hit, so a closed pane and a receiver
 need at least three hits. Shadow rays still use alpha and `NoCastShadows`.
-See [nested glass and absorption](glass.md) for closed volumes. Wind deformation is excluded.
+See [nested glass and absorption](glass.md) for closed volumes.
+
+Built-in wind deformation follows the same world-space field as the raster
+passes. Set the material’s `Wind` coefficients and `packet.Environment.Wind`.
+Bend uses vertex height after morphing and before skinning. Time changes
+update a 160-byte uniform while vertex and morph data stay resident. CPU
+snapshots use the same sway, bend, flutter and local tunnels.
 
 ## Single-bounce proxies
 

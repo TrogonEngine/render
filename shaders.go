@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/windfield"
 	"github.com/trogonengine/render/wgsl"
 )
 
@@ -52,6 +53,9 @@ func createBuiltinShader(dev gfx.Device, desc *gfx.ShaderDesc) (gfx.ShaderID, er
 
 // builtinFile returns one of the renderer's WGSL files.
 func builtinFile(name string) (string, bool) {
+	if name == "wind.wgsl" {
+		return windfield.WGSL, true
+	}
 	b, err := fs.ReadFile(builtinShaders, "shaders/"+name)
 	if err != nil {
 		return "", false

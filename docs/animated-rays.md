@@ -20,8 +20,10 @@ rays composite reflected layers front to back, leaving the uncovered fraction
 for environment lighting. A primary ray skips blends to find the surface
 that wrote depth. Each ray processes up to 24 intersections, counting both
 sides of closed meshes. This models opacity without bending secondary rays.
-Shader-specific
-vertex motion such as wind and custom displacements is outside this path.
+Built-in wind uses the raster world-space field after morphs and skinning.
+Each wind-driven placement has its own pose because its location affects
+the displacement. Use `OceanConfig.RayTracing` to include the wave surface.
+Custom shader displacement requires an explicit geometry source.
 
 The portable path applies morphs before skinning and transforms the
 normals on the CPU. It refits the tree from the
@@ -35,8 +37,8 @@ vertex processing.
 Portable traversal remembers the first 1,024 unique pose slots from the
 last successful upload. A slot can reuse its local bounds, packed nodes
 and triangles when its mesh, submesh, palette, morph range, buffer offsets,
-joint matrices and packed morph weights still match. Moving the instance
-in world space only changes the top-level bounds and shader records.
+joint matrices and packed morph weights still match. Moving an instance
+without wind only changes the top-level bounds and shader records.
 Keep packet order stable to maximize reuse. Additional slots still render.
 
 Animated geometry follows the rigid prefix in each buffer. The renderer
@@ -51,7 +53,7 @@ excludes rasterization, GPU execution and display time.
 
 ## Limits and fallback
 
-A frame can contain up to 262,144 animated vertices and 16 MiB of
+A frame can contain up to 524,288 animated vertices and 64 MiB of
 animated nodes and triangle data combined. Cached poses still count
 toward these limits. Each complete buffer
 must fit the device's storage limits. If an animated pose exceeds these
@@ -77,7 +79,7 @@ preset is active, select High. After rendering a settled frame, check
 
 Both paths share shading, primitive order and geometry exclusions. On
 Vulkan a compute pass reads the raster vertex, palette and morph buffers.
-It runs the same morph decoder and skinning functions as rasterization,
+It shares the raster morph decoder, skinning functions and wind field,
 then writes positions and packed normals in the submesh’s triangle order.
 The ray shader and acceleration structure builder use this buffer directly.
 No CPU vertex readback or portable node upload is required. A device
