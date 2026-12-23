@@ -102,7 +102,7 @@ func defaultMaterialDesc() gfx.MaterialDesc {
 
 func (r *Renderer) createDefaultMaterial() error {
 	d := defaultMaterialDesc()
-	m, err := r.makeMaterial(&d)
+	m, err := r.makeMaterial(&d, false)
 	if err != nil {
 		return err
 	}
@@ -160,10 +160,14 @@ func (r *Renderer) PrewarmMaterials() error {
 // queued for the background builder; until they are built, draws with it
 // are left out and the frame is not settled.
 func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
+	return r.createMaterial(d, false)
+}
+
+func (r *Renderer) createMaterial(d *gfx.MaterialDesc, impostor bool) (gfx.MaterialID, error) {
 	if r.closed {
 		return 0, gfx.ErrClosed
 	}
-	m, err := r.makeMaterial(d)
+	m, err := r.makeMaterial(d, impostor)
 	if err != nil {
 		return 0, err
 	}
@@ -178,7 +182,7 @@ func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
 	return id, nil
 }
 
-func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
+func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, error) {
 	shader := d.Shader
 	if shader == "" {
 		shader = LitShader
@@ -291,6 +295,12 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		Alpha:        mgl32.Vec4{p.AlphaCutoff, 0, 0, p.GlassIOR},
 		UvSets:       [4]uint32{uint32(d.Textures.UV1)},
 	}
+	if o.Film > 0 {
+		u.Film = mgl32.Vec4{o.Film, o.FilmIOR, o.FilmThickness, 0}
+		if o.FilmIOR == 0 {
+			u.Film[1] = 1.3
+		}
+	}
 	if o.UseDielectricF0 {
 		u.Coating[3] = 1
 	} else {
@@ -307,6 +317,9 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	}
 	if o.Strand {
 		u.UvSets[3] |= 4
+	}
+	if impostor {
+		u.UvSets[3] |= 16
 	}
 	useCoverage := neural.coverage != 0 && d.Alpha != gfx.AlphaOpaque
 	if useCoverage {

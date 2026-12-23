@@ -29,3 +29,45 @@ fn cell_hidden(pos: vec2<f32>, fade: f32) -> bool {
     let rank = cell_rank(pos);
     return select((rank < fade), (rank >= -fade), fade < 0.0);
 }
+
+// impostor turns a vertex of a baked picture (material.uv_sets.w bit 16)
+// into the corner of a quad seen by the eye of view_proj, in object space.
+// A mesh made by BakeImpostor holds its centre in pos, the corner and the
+// radius in normal, and the pictures per side in uv.x. Every pass that
+// shares a matrix picks the same picture, so their depths agree.
+fn impostor(raw: VSIn, view_proj: mat4x4<f32>) -> VSIn {
+    var out = raw;
+#ifndef SKINNED
+    if ((material.uv_sets.w & 16u) == 0u) { return out; }
+    let rows = transpose(view_proj * model_of(raw));
+    // The eye is the point all three rows send to zero. It is a direction
+    // for an orthographic view, such as the sun's shadow maps.
+    let x = rows[0];
+    let y = rows[1];
+    let w = rows[3];
+    let eye = vec3<f32>(dot(x.yzw, cross(y.yzw, w.yzw)), -dot(x.xzw, cross(y.xzw, w.xzw)), dot(x.xyw, cross(y.xyw, w.xyw)));
+    let scale = -dot(x.xyz, cross(y.xyz, w.xyz));
+    var to_eye = eye * select(-1.0, 1.0, dot(rows[2].xyz, eye) > 0.0);
+    if (any(w.xyz != vec3<f32>(0.0))) {
+        to_eye = (eye - raw.pos * scale) * select(-1.0, 1.0, scale > 0.0);
+    }
+    // The nearest picture on a hemisphere folded into a square. From
+    // below, the pictures taken at the horizon stand in.
+    let flat = vec3<f32>(to_eye.x, max(to_eye.y, 0.0), to_eye.z);
+    let p = flat.xz / max(abs(flat.x) + flat.y + abs(flat.z), 1e-30);
+    let last = raw.uv.x - 1.0;
+    let cell = clamp(round((vec2<f32>(p.x + p.y, p.x - p.y) * 0.5 + 0.5) * last), vec2<f32>(0.0), vec2<f32>(last));
+    let q = cell / last * 2.0 - 1.0;
+    let ground = vec2<f32>(q.x + q.y, q.x - q.y) * 0.5;
+    let facing = normalize(vec3<f32>(ground.x, 1.0 - abs(ground.x) - abs(ground.y), ground.y));
+    var right = vec3<f32>(1.0, 0.0, 0.0);
+    if (facing.y < 0.9999) { right = normalize(vec3<f32>(facing.z, 0.0, -facing.x)); }
+    let up = cross(facing, right);
+    let corner = raw.normal.xy;
+    out.pos = raw.pos + (right * corner.x + up * corner.y) * raw.normal.z;
+    out.normal = facing;
+    out.tangent = vec4<f32>(right * raw.normal.z, 1.0);
+    out.uv = (cell + 0.5 + vec2<f32>(corner.x, -corner.y) * 0.5) / raw.uv.x;
+#endif
+    return out;
+}

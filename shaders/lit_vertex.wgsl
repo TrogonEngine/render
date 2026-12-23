@@ -29,17 +29,15 @@ fn lit_uv(in: LitOut, slot: u32) -> vec2<f32> {
 
 @vertex
 fn vs_main(
-#ifdef MORPHED
     raw: VSIn,
-#else
-    in: VSIn,
-#endif
 #ifdef TROGON_VERTEX_EXTRA
     @location(13) extra: vec4<u32>,
 #endif
 ) -> LitOut {
 #ifdef MORPHED
     let in = morph(raw);
+#else
+    let in = impostor(raw, frame.view_proj);
 #endif
     let model = model_of(in);
     var out: LitOut;

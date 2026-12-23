@@ -87,3 +87,17 @@ The raster shadow pass projects the cable radius into each light's map. It distr
 Set `ReflectInWater: true` on the instance to include the cable in planar ocean captures. The mirror projects the wire independently using the reflected camera and the reflection texture's resolution.
 
 To preserve contrast against bright backgrounds, the main view reads the HDR snapshot shared with refractive glass. If no glass already requires it, this adds a full-view copy and an RGBA16F target at eight bytes per allocated pixel. A batch culled from the direct view can still reflect or cast a shadow without requesting the copy.
+
+## Thin films
+
+A film a few hundred nanometres thick colours the light it reflects, as on soap bubbles, oil and heated metal. The colour changes with the angle.
+
+| Field of `MaterialOptics` | In a `.material` file, under `optics` | Meaning |
+| --- | --- | --- |
+| `Film` | `film` | Strength from 0 to 1. Zero turns the film off. |
+| `FilmIOR` | `film_ior` | Index of refraction from 1 to 3. Zero is 1.3. |
+| `FilmThickness` | `film_thickness` | Nanometres, up to 10,000. The strongest colours lie between 200 and 600. |
+
+It works on opaque, masked and glass materials. For a soap bubble, use the `THIN_GLASS` feature with a glass IOR of 1, so that the film is the whole pane. glTF files bring the film in through `KHR_materials_iridescence`.
+
+The thickness is the same across the whole material, and glTF's film textures are ignored. Ray-traced reflections and reference captures show the surface without its film.
