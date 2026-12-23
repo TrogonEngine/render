@@ -328,8 +328,8 @@ fn fs_main(in: LitOut) ->
     }
     // @surface_indirect
     // Traced light already contains large-scale occlusion.
-    let ambience = mix(irr * intensity, ambient, inside);
-    let indirect = mix(ambience * occ, traced.rgb * occlusion, traced.a) * diffuse;
+    let ambience = mix(irr * intensity * screen.x, ambient * gi_occlusion(screen.x), inside);
+    let indirect = mix(ambience, traced.rgb, traced.a) * occlusion * diffuse;
     color = color + indirect;
     var diffuse_energy = skin_luma(indirect);
 

@@ -55,7 +55,7 @@ func checkDiagonalPartition(t *testing.T, backend gfx.Backend) {
 	sample := func(t *testing.T, x, z float32) int {
 		t.Helper()
 		p.Views[0].View = mgl32.LookAtV(vec{x, 3, z}, vec{x, 0, z}, vec{0, 0, -1})
-		for range 4 {
+		for range 32 {
 			if err := r.Render(&p); err != nil {
 				t.Fatal(err)
 			}

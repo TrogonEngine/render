@@ -60,7 +60,11 @@ func (w *world) hit(o, d mgl32.Vec3, limit float32, skip int) (int, float32) {
 }
 
 const (
-	noShadow  uint32 = 1 << 31
+	noShadow uint32 = 1 << 31
+	// twoSided marks surfaces drawn from behind too. Only the GPU's search
+	// for probes buried in solids reads it.
+	twoSided  uint32 = 1 << 30
+	flags            = noShadow | twoSided
 	maxLayers        = 16
 )
 
@@ -71,11 +75,11 @@ type surfaceHit struct {
 	metal, rough, coat, ior float32
 }
 
-// The high bit of material is reserved for shadow exclusion. The low bits
+// The two high bits of material are flags. The low bits
 // point to texture headers and material factors in the shared table.
 func (w *world) shade(t *triangle, u, v float32, shadow bool) surfaceHit {
 	h := surfaceHit{rough: -1, alpha: t.opacity, albedo: t.albedo, emission: t.emission}
-	if m := t.material &^ noShadow; m != 0 && (!shadow || t.cutoff != 0) {
+	if m := t.material &^ flags; m != 0 && (!shadow || t.cutoff != 0) {
 		table := w.textures
 		x, y := table.coords(t.uv, u, v)
 		base := table.sample(table[m], x, y)
@@ -171,11 +175,14 @@ func (w *world) visibility(o, d mgl32.Vec3, limit float32, skip int) float32 {
 	return 0
 }
 
+// direct adds the light the sun and lamps reflect off a surface. Like the
+// raster passes it leaves 1/pi out: a white surface facing a light of
+// intensity 1 from a metre away has radiance 1.
 func (w *world) direct(sum, pos, n, throughput mgl32.Vec3, i int) mgl32.Vec3 {
 	light := w.sun.Direction.Mul(-1)
 	if n.Dot(light) > 0 && w.sun.Color != (mgl32.Vec3{}) {
 		if tr := w.visibility(pos, light, math.MaxFloat32, i); tr > 0 {
-			sum = sum.Add(product(throughput, w.sun.Color).Mul(tr * n.Dot(light) / math.Pi))
+			sum = sum.Add(product(throughput, w.sun.Color).Mul(tr * n.Dot(light)))
 		}
 	}
 	for _, l := range w.lamps {
@@ -199,7 +206,7 @@ func (w *world) direct(sum, pos, n, throughput mgl32.Vec3, i int) mgl32.Vec3 {
 		if tr == 0 {
 			continue
 		}
-		gain := tr * n.Dot(dir) * l.Intensity * window * window * lobe / (math.Pi * max(float32(1e-4), d2+l.spread))
+		gain := tr * n.Dot(dir) * l.Intensity * window * window * lobe / max(float32(1e-4), d2+l.spread)
 		sum = sum.Add(product(throughput, l.Color).Mul(gain))
 	}
 	return sum
@@ -317,7 +324,7 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 			if h.ior != 0 && exiting {
 				// A probe can start inside a volume and encounter its back face first.
 				if level == 0 {
-					medium = t.material &^ noShadow
+					medium = t.material &^ flags
 				}
 				target = w.textures.ior(media[max(0, level-1)])
 			}
@@ -344,7 +351,7 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 						nextLevel = max(0, level-1)
 					case !exiting && bounce.transmits, exiting && level == 0 && !bounce.transmits:
 						nextLevel++
-						media[nextLevel] = t.material &^ noShadow
+						media[nextLevel] = t.material &^ flags
 					}
 				}
 			}

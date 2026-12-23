@@ -52,6 +52,8 @@ fn intersects(n: Node, o: vec3<f32>, d: vec3<f32>, limit: f32) -> bool {
 
 const MAX_LAYERS: u32 = 16u;
 const NO_SHADOW: u32 = 0x80000000u;
+const TWO_SIDED: u32 = 0x40000000u;
+const FLAGS: u32 = NO_SHADOW|TWO_SIDED;
 
 fn texel(image: u32, xy: vec2<u32>) -> vec4<f32> {
     let packed = maps[image + 3u + xy.y * maps[image] + xy.x];
@@ -81,7 +83,7 @@ fn coord(i: u32) -> vec2<f32> {
 
 fn shade(t: Triangle, u: f32, v: f32, shadow: bool) -> Hit {
     var h = Hit(MISS,0.0,t.opacity,t.albedo,t.emission,0.0,-1.0,0.0,0.0);
-    let m = t.material & ~NO_SHADOW;
+    let m = t.material & ~FLAGS;
     if (m != 0u && (!shadow || t.cutoff != 0.0)) {
         var uv = vec2<f32>(0.0);
         if (t.uv != 0u) {
@@ -165,11 +167,12 @@ fn visibility(o: vec3<f32>, d: vec3<f32>, limit: f32, skip: u32) -> f32 {
     return 0.0;
 }
 
+// In the raster passes' units, without 1/pi. See world.direct.
 fn direct(accumulated: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, throughput: vec3<f32>, skip: u32) -> vec3<f32> {
     var sum = accumulated;
     if (dot(n,cfg.sun)>0.0 && any(cfg.color>vec3<f32>(0.0))) {
         let tr = visibility(pos,cfg.sun,FAR,skip);
-        sum += throughput * cfg.color * (tr * dot(n,cfg.sun) / PI);
+        sum += throughput * cfg.color * (tr * dot(n,cfg.sun));
     }
     for (var j = 0u; j < arrayLength(&cfg.lamps); j++) {
         let l = cfg.lamps[j];
@@ -191,7 +194,7 @@ fn direct(accumulated: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, throughput: vec3
         if (window <= 0.0 || lobe <= 0.0) { continue; }
         let tr = visibility(pos,light,distance,skip);
         if l.cone.z==0.0 {lobe*=beam_gain(l.profile&65535u,l.profile>>16u,-light,l.direction_outer.xyz,l.direction_outer.w);}
-        let gain = tr*dot(n,light)*l.color_intensity.w*window*window*lobe/(PI*max(1e-4,d2+l.cone.y));
+        let gain = tr*dot(n,light)*l.color_intensity.w*window*window*lobe/max(1e-4,d2+l.cone.y);
         sum += throughput*l.color_intensity.xyz*gain;
     }
     return sum;
@@ -282,7 +285,50 @@ fn escapedLight(d: vec3<f32>) -> vec3<f32> {
                mix(skyTexel(offset,lo.x,hi.y),skyTexel(offset,hi.x,hi.y),f.x),f.y);
 }
 
-fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
+// Where a ray from inside a solid leaves the last of the shells around it.
+fn surface_exit(o: vec3<f32>, d: vec3<f32>) -> f32 {
+    var near = 1e-5;
+    for (var layer=0u; layer<MAX_LAYERS; layer++) {
+        let h = closest(o,d,near,FAR,MISS,false);
+        if (h.index==MISS) { break; }
+        let t = triangles[h.index];
+        if (dot(cross(t.e1,t.e2),d)<=0.0) { break; }
+        near = h.distance;
+    }
+    return near;
+}
+
+// A filtered probe numbers its rays across all its sweeps. The number
+// picks each segment's direction from additive sequences (Roberts 2018, R2,
+// then square roots of primes), so the sweeps together cover the sphere as
+// evenly as one large set. Random turns would leave patches of light on
+// the walls. Each probe shifts the sequences by its own amount.
+var<private> ray_number: u32;
+var<private> ray_shift: u32;
+
+fn scramble(v: u32) -> u32 {
+    var x = v*2654435769u+1013904223u;
+    x = (x^(x>>16u))*2246822519u;
+    x = (x^(x>>13u))*3266489917u;
+    return x^(x>>16u);
+}
+
+fn sequence_dir(depth: u32) -> vec3<f32> {
+    // Fractional parts in units of 2^-32.
+    var step = vec2<u32>(3242174889u,2447445414u);
+    if (depth==1u) { step = vec2<u32>(1779033703u,3144134277u); }
+    if (depth==2u) { step = vec2<u32>(1013904242u,2773480762u); }
+    if (depth>2u) { step = vec2<u32>(1359893119u,2600822924u); }
+    let shift = vec2<u32>(scramble(ray_shift*16u+2u*depth),scramble(ray_shift*16u+2u*depth+1u));
+    let q = vec2<f32>((ray_number*step+shift)>>vec2<u32>(8u))*(1.0/16777216.0);
+    let y = 1.0-2.0*q.x;
+    let ring = sqrt(max(0.0,1.0-y*y));
+    let turn = 2.0*PI*q.y;
+    return vec3<f32>(ring*cos(turn),y,ring*sin(turn));
+}
+
+// The first ray segment starts start metres along dir.
+fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32, start: f32) -> vec3<f32> {
     var o = origin;
     var d = dir;
     var skip = MISS;
@@ -295,7 +341,7 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
     for (var depth = 0u; depth < cfg.bounces; depth++) {
         let current = media[level];
         var nextLevel = level;
-        var near = 1e-5;
+        var near = select(1e-5,start,depth==0u);
         var remaining = 1.0;
         let choice = f32((seed*2654435769u+1013904223u)>>8u)*(1.0/16777216.0);
         var next = vec3<f32>(0.0);
@@ -320,7 +366,7 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
             var medium = current;
             var destination = h.ior;
             if (h.ior!=0.0 && exiting) {
-                if (level==0u) { medium=t.material & ~NO_SHADOW; }
+                if (level==0u) { medium=t.material & ~FLAGS; }
                 destination = mediumIOR(media[max(1u,level)-1u]);
             }
             if (h.rough>=0.0) { sampled = scatter(h,d,normal,mediumIOR(medium),destination,seed); }
@@ -339,7 +385,7 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
                         nextLevel = max(1u,level)-1u;
                     } else if ((!exiting && sampled.transmits) || (exiting && level==0u && !sampled.transmits)) {
                         nextLevel++;
-                        media[nextLevel] = t.material & ~NO_SHADOW;
+                        media[nextLevel] = t.material & ~FLAGS;
                     }
                 }
                 pos = at;
@@ -353,7 +399,9 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
         level = nextLevel;
         seed = seed*1664525u+1013904223u;
         if (dot(continuation.axis,n)<0.0) { n = -n; }
-        var bounce = n + dirs[(seed>>8u)%cfg.rays].xyz;
+        var bounce = n;
+        if (ray_shift!=0u) { bounce += sequence_dir(depth+1u); }
+        else { bounce += dirs[(seed>>8u)%cfg.rays].xyz; }
         if (any(continuation.axis!=vec3<f32>(0.0))) {
             let r = continuation.rough*continuation.rough;
             bounce = continuation.axis*(1.0-r)+bounce*r;
@@ -369,13 +417,44 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
 // Probe all 26 adjacent cell directions and 24 intermediate angles.
 // Each workgroup shares the candidate planes before confirmation.
 var<workgroup> reach: array<f32,6>;
+// How axial rays first meet a surface: 0 from in front, 1 from behind, 8
+// from behind and inside the grid. A node with all six from behind is in a
+// solid, or in a room drawn as a shell. The shell lies outside the grid or
+// is two-sided, as nothing could be seen in it otherwise.
+var<workgroup> behind: array<u32,6>;
 const SUPPORT_RAYS: u32 = 50u;
 var<workgroup> planes: array<vec4<f32>,50>;
+
+// Whether a ray that enters a surface at start comes out into the open
+// within the reach of a cell. If not, no probe the cell could use lies
+// behind the surface, so its plane need not hide anything. An endless plane
+// there would only cut off points beside a ball or in front of a step. A
+// sheet, which has no far side of its own, always counts as open.
+fn opens_behind(o: vec3<f32>, axis: vec3<f32>, start: f32, limit: f32) -> bool {
+    var near = start;
+    for (var layer=0u; layer<4u; layer++) {
+        let far = closest(o,axis,near+1e-4,FAR,MISS,true);
+        if (far.index==MISS) { return true; }
+        let t = triangles[far.index];
+        if ((t.material & TWO_SIDED)!=0u || dot(cross(t.e1,t.e2),axis)<=0.0) { return true; }
+        if (far.distance>limit) { return false; }
+        let at = o+axis*far.distance;
+        if (any(((at<cfg.lo) | (at>cfg.hi)) & (cfg.res>vec3<u32>(1u)))) { return false; }
+        // Solids that touch count as one.
+        let next = closest(o,axis,far.distance-1e-3,far.distance+1e-3,far.index,true);
+        if (next.index==MISS) { return true; }
+        let u = triangles[next.index];
+        if (dot(cross(u.e1,u.e2),axis)>=0.0) { return true; }
+        near = far.distance+1e-3;
+    }
+    return true;
+}
 fn support(o: vec3<f32>, lane: u32, radius: f32) {
     var axis = vec3<f32>(0.0);
     if (lane<6u) {
         axis[lane%3u] = select(1.0,-1.0,lane>=3u);
         reach[lane] = FAR;
+        behind[lane] = 0u;
     } else if (lane<14u) {
         let bits = vec3<u32>(lane-6u) & vec3<u32>(1u,2u,4u);
         axis = select(vec3<f32>(-0.57735027),vec3<f32>(0.57735027),bits!=vec3<u32>(0u));
@@ -400,11 +479,19 @@ fn support(o: vec3<f32>, lane: u32, radius: f32) {
         if (h.index==MISS) { break; }
         // Shadow hits sample coverage only. Read the interface IOR
         // directly from the packed specular material.
-        let m = triangles[h.index].material & ~NO_SHADOW;
+        let m = triangles[h.index].material & ~FLAGS;
         if (h.alpha>=0.95 && (m==0u || maps[m+6u]==0u)) {
-            if (lane<6u) { reach[lane] = h.distance; }
-            if (h.distance>radius) { break; }
             let tri = triangles[h.index];
+            if (lane<6u) {
+                reach[lane] = h.distance;
+                if ((tri.material & TWO_SIDED)==0u && dot(cross(tri.e1.xyz,tri.e2.xyz),axis)>0.0) {
+                    let at = o+axis*h.distance;
+                    behind[lane] = select(1u,8u,all(at>=cfg.lo) && all(at<=cfg.hi));
+                }
+            }
+            if (h.distance>radius) { break; }
+            if (dot(cross(tri.e1.xyz,tri.e2.xyz),axis)<0.0 && (tri.material & TWO_SIDED)==0u
+                && !opens_behind(o,axis,h.distance,radius)) { break; }
             var n = normalize(cross(tri.e1.xyz,tri.e2.xyz));
             if (dot(n,axis)<0.0) { n = -n; }
             planes[lane] = vec4<f32>(n,h.distance*dot(n,axis));
@@ -526,7 +613,19 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     }
     workgroupBarrier();
     var origin = at;
-    if (filtered && slot<cfg.budget) { origin = radiance_origin(at,cell); }
+    var buried = false;
+    var compact = false;
+    if (filtered && slot<cfg.budget) {
+        // All six from behind, at least three of them inside the grid.
+        let sum = behind[0]+behind[1]+behind[2]+behind[3]+behind[4]+behind[5];
+        buried = sum/8u+sum%8u==6u && sum>=24u;
+        // Light on the surface of an object about as deep as it is wide is
+        // close to that at its middle. Not so for a wall between two rooms.
+        let across = vec3<f32>(reach[0]+reach[3],reach[1]+reach[4],reach[2]+reach[5]);
+        compact = buried && sum==48u
+               && max(across.x,max(across.y,across.z))<3.0*min(across.x,min(across.y,across.z));
+        if (!buried) { origin = radiance_origin(at,cell); }
+    }
     let testingPlane = filtered && slot<cfg.budget && lane<SUPPORT_RAYS;
     var confirmed = false;
     if (testingPlane) { confirmed = confirmedPlane(lane); }
@@ -537,22 +636,19 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
             var d = dirs[j].xyz;
             var seed = j;
             if (filtered) {
-                // Each pair turns the same lattice by a half turn.
-                // The horizontal moments cancel in a uniform field.
-                // Tilt pairs independently to break up latitude bands.
-                let pair = (k%257u)*((cfg.sweeps+1u)/2u)+phase/2u;
-                let angle = 2.39996323*f32(pair);
-                let turn = select(1.0,-1.0,(phase&1u)!=0u);
-                let u = cos(angle)*turn;
-                let v = sin(angle)*turn;
-                let tilt = 1.94161104*f32(pair+1u);
-                let y = cos(tilt);
-                let z = sin(tilt);
-                let q = d.x*v+d.z*u;
-                d = vec3<f32>(d.x*u-d.z*v,d.y*y-q*z,d.y*z+q*y);
+                // Rays come in opposite pairs. In a uniform field their
+                // first moments cancel.
+                ray_number = (j+phase*cfg.rays)/2u;
+                ray_shift = k+1u;
+                d = sequence_dir(0u);
+                if (((j+phase*cfg.rays)&1u)!=0u) { d = -d; }
                 seed += 1664525u*(k+phase*count);
             }
-            let light = path(origin,d,seed);
+            // A buried node gathers the light around its solid, which
+            // stands in where every other probe is hidden.
+            var start = 1e-5;
+            if (buried) { start = surface_exit(origin,d); }
+            let light = path(origin,d,seed,start);
             let basis = vec4<f32>(0.2820947918,d.yzx*0.3257350079);
             a += basis*light.r;
             b += basis*light.g;
@@ -586,7 +682,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 result.green = mix(old.green,result.green,1.0/samples);
                 result.blue = mix(old.blue,result.blue,1.0/samples);
             }
-            probes[k+count] = SH(vec4<f32>(pos,samples),vec4<f32>(neg,f32((phase+1u)%cfg.sweeps)),walls);
+            probes[k+count] = SH(vec4<f32>(pos,samples+select(0.0,select(0.4,0.6,compact),buried)),vec4<f32>(neg,f32((phase+1u)%cfg.sweeps)),walls);
         }
         probes[k] = result;
     }
