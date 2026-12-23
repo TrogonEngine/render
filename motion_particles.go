@@ -1,6 +1,10 @@
 package render
 
-import "github.com/trogonengine/core/contracts/gfx"
+import (
+	"slices"
+
+	"github.com/trogonengine/core/contracts/gfx"
+)
 
 const particleMotionShader = "trogon.particle_motion"
 
@@ -29,8 +33,10 @@ type particleMotionRun struct {
 	first, count uint32
 }
 type particleHistory struct {
-	last, next map[uint64]gfx.Billboard
-	runs       []particleMotionRun
+	last, next  map[uint64]gfx.Billboard
+	runs        []particleMotionRun
+	records     []particleMotionRun
+	front, back []particleMotionRun
 }
 
 func (h *particleHistory) finish(ok bool) {
@@ -65,6 +71,14 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 		}
 		h.next[q.MotionID] = *q
 	}
+	// Mixed ordered draws need to map per-eye sorted quads back into
+	// the shared packet-order motion upload. Custom and additive IDs
+	// have no entry.
+	h.records = h.records[:0]
+	if len(s.blended) > 0 && len(h.next) > 0 {
+		h.records = slices.Grow(h.records, len(p.Billboards))[:len(p.Billboards)]
+		clear(h.records)
+	}
 	for i := range p.Billboards {
 		q := &p.Billboards[i]
 		if q.MotionID == 0 {
@@ -82,6 +96,9 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 		}
 		h.runs[len(h.runs)-1].count++
 		base := len(s.data)
+		if len(h.records) > 0 {
+			h.records[i] = particleMotionRun{group: group, first: uint32(base / motionStride), count: 1}
+		}
 		s.data = append(s.data, make([]byte, motionStride)...)
 		out := s.data[base:]
 		putBillboard(out, q, look.Params, r.looks.slot(q.Look), 0)
@@ -93,5 +110,35 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 		if h.next[q.MotionID].MotionID != 0 && old.MotionID != 0 && old.Emitter == q.Emitter && old.Seconds <= q.Seconds {
 			putF32(out[148:], 1)
 		}
+	}
+}
+
+// A single motion run can straddle a pane. Rebuild just its draw ranges
+// in the same sorted order as the two colour captures.
+func (h *particleHistory) partition(r *Renderer, draws []transparentDraw, cut int) {
+	h.front, h.back = h.front[:0], h.back[:0]
+	if len(h.records) == 0 {
+		return
+	}
+	for i, d := range draws {
+		if d.group >= 0 {
+			continue
+		}
+		rec := h.records[r.quadLayers[d.first].index]
+		if rec.count == 0 {
+			continue
+		}
+		runs := &h.back
+		if i >= cut {
+			runs = &h.front
+		}
+		if n := len(*runs); n > 0 {
+			last := &(*runs)[n-1]
+			if last.group == rec.group && last.first+last.count == rec.first {
+				last.count++
+				continue
+			}
+		}
+		*runs = append(*runs, rec)
 	}
 }

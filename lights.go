@@ -127,7 +127,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	*f = gpuFrame{}
 	vp := v.Proj.Mul4(v.View)
 	t.frustum = cameraFrustum(vp, false)
-	r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
+	fogSources := r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
 	if r.cfg.OrderIndependentTransparency && r.canAccumulate(p) {
 		f.OpticalBlend = 1
 	}
@@ -245,8 +245,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 			}
 			if slot >= 0 && !r.cfg.VirtualShadows && l.Volumetric > 0 && !isArea(l) {
 				for j := uint32(0); j < f.FogLampCount; j++ {
-					if f.FogSources[j] == uint32(i)+1 {
-						f.FogSlots[j] = uint32(slot) + 1
+					if fogSources[j] == int(i) {
+						f.FogSlots[j/4][j%4] = uint32(slot) + 1
+						break
 					}
 				}
 			}
@@ -320,7 +321,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 
 // fillCamera fills the camera, sun, environment and viewport of r.frame,
 // for a w by h view drawn in targets of tw by th.
-func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, tw, th uint32) {
+func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, tw, th uint32) [MaxVolumetricLights]int {
 	f := &r.frame
 	f.PixelLights = uint32(r.cfg.PixelLights)
 	f.View, f.Proj = view, proj
@@ -337,7 +338,6 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	f.SunColor = p.Sun.Color.Vec4(p.Sun.Ambient)
 	fillDaylight(f, &p.Environment)
 	fillFog(f, p.Environment.Fog)
-	fillFogLamps(f, p.Lights)
 	fillWeather(f, p.Environment.Wind, p.Environment.Clouds)
 	fillClimate(f, p.Environment.Climate)
 	ao := p.Environment.AO
@@ -358,6 +358,14 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	}
 	size := float32(r.cfg.ShadowSize)
 	f.Shadow = mgl32.Vec4{1 / size, sunDepthBias, normalOffset, spotDepthBias}
+	limit := r.cfg.VolumetricLights
+	if limit == 0 {
+		limit = MaxVolumetricLights
+	}
+	if r.low() {
+		limit = min(limit, 4)
+	}
+	return fillFogLamps(f, p.Lights, limit)
 }
 
 // fillProbes writes the packet's room probes into r.frame. A probe not

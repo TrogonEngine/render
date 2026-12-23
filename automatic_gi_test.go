@@ -14,11 +14,11 @@ import (
 func TestAutomaticGISettings(t *testing.T) {
 	r, dev := newRenderer(t, null.Config{}, Config{})
 	defer closeAll(t, r, dev)
-	defaults := GIConfig{Quality: "medium", Rays: 64, Bounces: 3, ProbeBudget: 32}
+	defaults := GIConfig{Quality: "medium", Rays: 64, Bounces: 3, Sweeps: 4, ProbeBudget: 32}
 	if r.DynamicGI() != defaults || r.autoGI.src.Meshes != nil {
 		t.Fatal("unexpected default cost", r.DynamicGI())
 	}
-	for _, bad := range []GIConfig{{Rays: 7}, {Rays: 4097}, {Bounces: 9}, {ProbeBudget: -1}, {Quality: "wrong"}} {
+	for _, bad := range []GIConfig{{Rays: 7}, {Rays: 4097}, {Bounces: 9}, {Sweeps: -1}, {Sweeps: 17}, {ProbeBudget: -1}, {Quality: "wrong"}} {
 		if r.SetDynamicGI(bad) == nil || r.DynamicGI() != defaults {
 			t.Fatalf("accepted %+v", bad)
 		}
@@ -178,6 +178,20 @@ func TestAutomaticGISettleAndUnload(t *testing.T) {
 		}
 		if s := r.Settled(0); s.PendingProbes != left || left > 0 && s.Settled {
 			t.Fatal("wrong probe count", s)
+		}
+	}
+	if !r.autoGI.src.Sky || r.autoGI.src.Sweeps != 4 {
+		t.Fatal("automatic sky or default sweep count was not forwarded")
+	}
+	if err := r.SetDynamicGI(GIConfig{Enabled: true, Rays: 8, ProbeBudget: 1, Sweeps: 2, DisableSky: true}); err != nil {
+		t.Fatal(err)
+	}
+	for left := 1; left >= 0; left-- {
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+		if n, active := r.GIProgress(); !active || n != left || r.autoGI.src.Sky {
+			t.Fatalf("two sweeps with sky disabled: pending %d active %t sky %t", n, active, r.autoGI.src.Sky)
 		}
 	}
 	if err := r.SetDynamicGI(GIConfig{}); err != nil {

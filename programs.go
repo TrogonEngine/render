@@ -22,6 +22,7 @@ const (
 	ssaoShader          = "god3.ssao"
 	skyShader           = "god3.sky"
 	motionResolveShader = "trogon.motion.resolve"
+	layerShader         = "trogon.temporal.layers"
 	opticalShader       = "trogon.optical"
 	refractionShader    = "god3.refraction"
 	volumeShader        = "god3.atmosphere"
@@ -231,6 +232,9 @@ func builtinPrograms() []builtinProgram {
 		{motionResolveShader, "motion_resolve.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
 		}, false, nil},
+		{layerShader, "temporal_layers.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
+		}, false, []string{"COMPOSE", "DUAL", "RESET_LAYER", "MERGE_MOTION"}},
 		{opticalShader, "optical.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
 		}, false, nil},

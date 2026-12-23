@@ -290,19 +290,20 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
     }
 #ifdef PARTICLE_MOTION
     if (alpha<0.25) {discard;}
-    if (in.prior_clip.w<=0.0) {
+    let tag=clamp(sqrt(in.clip.z),0.0001,0.999);
 #ifdef WEIGHTED_MOTION
-        discard;
+    let coverage=clamp(alpha,0.0,1.0);
+    let density=-log(max(1.0-coverage,0.00001));
+    if in.prior_clip.w<=0.0 {return vec4<f32>(0.0,0.0,density,0.0);}
 #else
-        return vec4<f32>(0.0,0.0,0.0,-1.0);
+    if in.prior_clip.w<=0.0 {return vec4<f32>(0.0,0.0,0.0,-tag);}
 #endif
-    }
     let prior_ndc = in.prior_clip.xyz/in.prior_clip.w;
     let now = in.clip.xy*frame.viewport.zw*vec2<f32>(2.0,-2.0)+vec2<f32>(-1.0,1.0)-frame.temporal_jitter.xy;
 #ifdef WEIGHTED_MOTION
-    return vec4<f32>(prior_ndc.xy-now,prior_ndc.z,1.0)*clamp(alpha,0.0,1.0);
+    return vec4<f32>((prior_ndc.xy-now)*coverage,density,coverage);
 #else
-    return vec4<f32>(prior_ndc.xy-now,prior_ndc.z,clamp(sqrt(in.clip.z),0.0001,0.999));
+    return vec4<f32>(prior_ndc.xy-now,prior_ndc.z,tag);
 #endif
 #else
     if (frame.fog.x > 0.0) {

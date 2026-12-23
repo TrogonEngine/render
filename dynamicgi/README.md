@@ -57,6 +57,7 @@ lights and animation poses already supplied by the engine.
 ```go
 cfg.DynamicGI = render.GIConfig{
     Enabled: true, Quality: "medium", Rays: 64, Bounces: 3, ProbeBudget: 32,
+    Sweeps: 4,
 }
 r, err := render.New(dev, cfg)
 ```
@@ -66,17 +67,34 @@ probe visits and whether automatic updates ran on the last frame.
 `r.Settled(revision)` includes those visits in `PendingProbes`. Hold a
 scene still while waiting for a converged capture. Automatic GI skips
 meshes and materials destroyed after the packet was extracted. With built-in
-passes on Vulkan, DX12 or Metal, each changed scene schedules four sweeps. Each pair
+passes on Vulkan, DX12 or Metal, each changed scene schedules four sweeps
+by default. Set `Sweeps` from 1 to 16. Each pair
 rotates the ray set by half a turn to cancel directional bias in uniform
 lighting. The second pair uses a different tilt to sample between the
-first pair's latitudes. A large color or blocker change discards old
-samples. A converged scene stops submitting probe work until an input changes.
+first pair's latitudes. Each probe replaces its previous lighting on the
+first visit after an edit. Subsequent visits average all samples from
+the new scene, including rare hits on small emitters. An unchanged
+scene stops submitting work after `Sweeps × probe count` visits. Each
+dispatch can visit a given probe at most once. Repeated edits keep the
+cursor moving but can prevent averaging.
+
+Escaping rays collect environment radiance. The tracer samples mip zero
+of `Environment.IBL` when supplied, otherwise the procedural sky or the
+uniform ambient color of the sun. `Environment.Intensity` scales this
+light. A ray that first bounces off a colored surface and then escapes
+needs at least two path steps. The default is three, and `Bounces` allows
+one through eight. Direct sunlight still uses shadow rays. Set
+`DisableSky: true` to isolate lamps and emissive surfaces. Cube lookup
+uses bilinear filtering within each face, and the procedural gradient
+matches the environment capture. Volumetric clouds and fog stay outside
+the probe calculation.
 
 Each updated probe traces 50 visibility rays. Six follow axes, twelve
 follow edge diagonals and eight follow corner diagonals. The other 24
 use slopes of 2 to 1 between axes to detect short, angled partitions. The renderer keeps the six
-axis distances and up to four nearest angled planes confirmed by at least
-two rays each within one cell diagonal. A probe contributes less light
+axis distances and up to four nearby planes confirmed by at least
+two rays each within one cell diagonal. An axis-aligned partition that
+misses the center ray can still be detected by two angled rays. A probe contributes less light
 across any of its planes. Each blocker uses a 20-bit octahedral normal
 and a 10-bit distance relative to the cell diagonal, so the history
 remains 48 bytes per probe. Small blockers between rays and additional
@@ -142,6 +160,10 @@ pixel edits are invisible to the cache. Delete entries on unload.
 Create one scene per volume.
 Supply optional static SH coefficients in the volume, excluding the
 dynamic lamps and emissive surfaces that the tracer will account for.
+For manual CPU and GPU scenes, set `src.Sky = true` to include the
+environment. Leave it off if the baseline already contains sky light.
+`src.Sweeps` applies only to `Scene.ComputeFiltered`. Ordinary `Compute`
+and `Update` visit each probe once after an edit.
 
 ```go
 scene, err := dynamicgi.NewScene(gfx.IrradianceVolume{
@@ -376,9 +398,8 @@ leak light. The first use includes CPU generation cost.
 `BurstProbeBudget` raises the update limit for one sweep after a sun
 direction change of about ten degrees or a substantial change in sun or
 aggregate lamp color and intensity. The comparison spans up to eight
-updates. A new large change extends the sweep. The filtered solver keeps
-the existing history and full convergence can still take four visits per
-probe. A zero burst budget leaves the usual fixed limit in place.
+updates. A new large change extends the sweep. Further visits up to
+`Sweeps` use the regular budget. A zero burst budget leaves the usual fixed limit in place.
 `renderer.GIWork()` reports the latest budget, counts of authored and
 simplified instances, and estimated triangle savings.
 

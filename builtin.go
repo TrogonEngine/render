@@ -669,7 +669,7 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 			input = lensPipe
 		}
 		// Object velocities feed both the HDR lens gather and temporal resolve.
-		if r.frame.MotionActive != 0 {
+		if r.frame.MotionActive != 0 || t.taa.layers.count != 0 {
 			if ok, err := r.drawMotion(ctx, t); err != nil || !ok {
 				return err
 			}
@@ -678,6 +678,11 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 				if err != nil {
 					return err
 				}
+			}
+		}
+		if t.taa.layers.count != 0 {
+			if ok, err := r.gradeTemporalLayers(ctx, t, input, lens); err != nil || !ok {
+				return err
 			}
 		}
 		if r.fsr() {

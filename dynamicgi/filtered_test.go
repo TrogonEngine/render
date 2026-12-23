@@ -171,11 +171,23 @@ func checkFilteredProbeHistory(t *testing.T, backend gfx.Backend) {
 			t.Fatal(err)
 		}
 		var normals [4]uint32
+		if angle == 0 {
+			// The centre of each face is a shared triangle edge. A gap
+			// here lets an axis-aligned visibility ray escape the box.
+			for axis, want := range (vec{halfWidth, .02, halfWidth}) {
+				for _, offset := range [...]int{0, 4} {
+					if got := word(count+1, axis+offset); abs(got-want) > .0001 {
+						t.Fatalf("axis ray missed a shared edge on side %d: got %g, want %g", axis+offset, got, want)
+					}
+				}
+			}
+		}
 		for i := range normals {
 			packed := word(count+1, 8+i)
 			if angle == 0 {
 				if packed != 0 {
-					t.Fatalf("stale plane %d after removing rotation", i)
+					t.Fatalf("stale plane %d (%08x) after removing rotation, reach +[%g %g %g] -[%g %g %g]", i, math.Float32bits(packed),
+						word(count+1, 0), word(count+1, 1), word(count+1, 2), word(count+1, 4), word(count+1, 5), word(count+1, 6))
 				}
 				continue
 			}

@@ -21,8 +21,9 @@ Changing mesh, submesh or level of detail invalidates that part's previous
 position. An incomplete or failed render discards pose history.
 
 Set `view.Lens.MotionBlur` above zero to use these velocities for shutter
-blur, including when the camera is stationary. The lens and temporal
-resolve share one scene-resolution RGBA16F texture. The shutter uses the
+blur, including when the camera is stationary. The lens reads one scene-resolution
+RGBA16F velocity texture. At overlaps it uses an opacity-weighted average
+of valid displacements and the visible pane’s depth tag. The shutter uses the
 existing sample and pixel limits. With temporal AA disabled, the lens uses
 camera motion alone.
 
@@ -39,15 +40,50 @@ instance IDs. A reused emitter ID with a decreasing age, or two particles
 sharing an ID in a frame, invalidates the previous position. Additive and
 custom particle shaders have no tracked motion.
 
-Tagged blended PBR surfaces, including glass and surface graphs, and
-tracked billboards contribute motion in front of opaque geometry.
-Fragments below 25% opacity leave the underlying motion alone. With
-multiple contributors the renderer sums valid vectors weighted by
-opacity, then divides by the accumulated weight. The pixel still stores
-one vector and one history tag. Independent layers cannot keep separate
-temporal histories. This path uses two extra RGBA16F targets per view
-once needed. Arbitrary vertex shaders and untagged objects receive
-camera motion only.
+### Transparent layers
+
+Built-in temporal AA keeps the opaque scene and up to two ordered
+transparent layers in separate histories. Give each blended PBR mesh,
+glass pane, surface graph or built-in alpha billboard a stable motion ID.
+A tracked fragment behind opaque depth or below 25% opacity leaves the
+underlying velocity alone. Untagged objects and arbitrary vertex shaders
+have no object velocity.
+
+The renderer captures the opaque scene, then takes a second snapshot
+before drawing the last visible tracked mesh if another tracked surface
+precedes it. Billboards use the same split as the sorted colour draws.
+A pair of panes can share a material and an instance batch. Each layer
+stores its own velocity, expected previous depth and current depth.
+The renderer sums optical depth within a layer to find its transmittance.
+It grades the captures with the scene lens and subtracts the transmitted
+background from the graded colour above it. This signed contribution
+includes refraction and the effect of the tone curve.
+
+Each transparent layer reprojects only its own samples. The resolve
+rejects mismatched depths before interpolation, limits history colour to
+the current neighbourhood, then composites over the independently
+filtered opaque image. Removing the last pane exposes the opaque history.
+A camera cut, resize or failed frame resets history. Changing the number
+of layers reseeds the affected transparent histories.
+
+The split follows draw order per eye. Intersecting surfaces and additional
+panes within a group share one history. Particle-only scenes, indirect
+draws without individually ordered meshes and order-independent optical
+mixtures use a single transparent group over the opaque scene. External
+upscalers receive the combined velocity and handle their own histories.
+
+The first tracked transparent draw allocates four scene-resolution and
+four output-resolution RGBA16F targets per view in addition to the normal
+velocity and history. A second group adds three scene-resolution and two
+output-resolution targets. The renderer reuses these targets across
+frames. Opaque-only views allocate none of them.
+
+Run `go test ./render -run '^TestTemporalTransparent' -v` from the
+workspace. The tests read back motion, colour and depth for panes moving
+in opposite directions above a moving wall. They also cover occlusion,
+cuts, particle order and half-resolution rendering.
+
+### Wind
 
 Tagged parts with wind bending use each view’s previous wind velocity,
 gust, time, origin and local tunnels. A change to the material’s bending

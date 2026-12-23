@@ -27,10 +27,15 @@ fn f_schlick(f0: vec3<f32>, vh: f32) -> vec3<f32> {
 // Light colours are what a white diffuse surface facing the light
 // reflects, so the diffuse term has no 1/pi and the specular term is
 // scaled by pi to match.
-fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
+#include "skin_profile.wgsl"
+#include "strand.wgsl"
+
+// RGB holds full lighting. W tracks diffuse luminance for skin diffusion,
+// so a glint or an emissive mark can stay sharp in the post pass.
+fn shade_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec4<f32> {
     let nl = dot(n, l);
     if (nl <= 0.0) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let h = normalize(v + l);
     let nv = max(dot(n, v), 1e-4);
@@ -38,7 +43,12 @@ fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse:
     let a = rough * rough;
     let f = f_schlick(f0, max(dot(v, h), 0.0));
     let spec = d_ggx(nh, a) * v_smith(nv, nl, a) * f * PI;
-    return (diffuse * (vec3<f32>(1.0) - f) + spec) * radiance * nl;
+    let body = diffuse * (vec3<f32>(1.0) - f);
+    return vec4<f32>((body + spec) * radiance * nl, skin_luma(body * radiance) * nl);
+}
+
+fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
+    return shade_lobes(n,v,l,radiance,diffuse,f0,rough).rgb;
 }
 
 struct Layers {
@@ -47,6 +57,7 @@ struct Layers {
     transmission: vec3<f32>,
     fibre: vec4<f32>,
     coat_alpha: f32,
+    strand: bool,
 };
 
 // Elliptical GGX distribution with height-correlated visibility. Swapping
@@ -68,12 +79,19 @@ fn brushed(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, a: f32, layer
 
 // Normalized wrap approximates diffuse scattering around a terminator.
 // At zero strength the original specular and diffuse terms are unchanged.
-fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
+fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, scatter: vec4<f32>, layers: Layers) -> vec4<f32> {
+    if layers.strand {
+        return vec4<f32>(strand_light(layers.axis,v,l,radiance,diffuse,f0,rough),0.0);
+    }
     let nl = dot(n, l);
     let body = diffuse * (vec3<f32>(1.0) - layers.transmission);
-    var surface = shade(n, v, l, radiance, body, f0, rough);
+    let base = shade_lobes(n, v, l, radiance, body, f0, rough);
+    var surface = base.rgb;
+    var energy = base.w;
     if (nl < 0.0) {
-        surface += diffuse * layers.transmission * radiance * (-nl);
+        let back = diffuse * layers.transmission * radiance * (-nl);
+        surface += back;
+        energy += skin_luma(back);
     }
     if (nl > 0.0 && any(layers.finish.yzw != vec3<f32>(0.0))) {
         let h = normalize(v + l);
@@ -99,13 +117,15 @@ fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, 
             let fresnel = (0.04 + 0.96 * pow(1.0 - vh, 5.0)) * layers.finish.w;
             let coat = d_ggx(nh, layers.coat_alpha) * v_smith(nv, nl, layers.coat_alpha) * PI * nl;
             surface = mix(surface, radiance * coat, fresnel);
+            energy *= 1.0-fresnel;
         }
     }
-    if (scatter.w <= 0.0) { return surface; }
+    if (scatter.w <= 0.0) { return vec4<f32>(surface,energy); }
     let wrapped = max(0.0, nl + 0.5) / 2.25;
     let delta = wrapped - max(nl, 0.0);
     let fresnel = f_schlick(f0, sqrt(clamp(0.5 + 0.5 * dot(v,l), 0.0, 1.0)));
-    return surface + body * (vec3<f32>(1.0) - fresnel) * radiance * scatter.rgb * delta;
+    let wrap = body * (vec3<f32>(1.0) - fresnel) * radiance * scatter.rgb * delta;
+    return vec4<f32>(surface+wrap,energy+skin_luma(wrap));
 }
 
 // The focal length in UV units converts the shadow texel to metres.
@@ -231,14 +251,14 @@ fn ltc_cell(c: vec4<u32>) -> vec4<f32> {
 
 // area_light adds the area light at index k. Its shadow is seen from its
 // centre, its front's in its slot and its back's in the next.
-fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>) -> vec3<f32> {
+fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>) -> vec4<f32> {
     let at = lights[k].position_range;
     let shape = lights[k].direction_type;
     let kind = u32(shape.w + 0.5);
     let to = world - at.xyz;
     let front = dot(to, shape.xyz) > 0.0;
     if (!front && (kind & 1u) == 0u) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let half_side = lights[k].cone;
     let right = half_side.xyz;
@@ -247,7 +267,7 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
     // Reject a source entirely below the receiver's tangent plane
     // before evaluating the two area integrals. A disc fits its rectangle.
     if (dot(n,to) >= abs(dot(n,right)) + abs(dot(n,up))) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     // The range is measured from the closest point of the light.
     var local = vec2<f32>(dot(to, right), dot(to, up)) / vec2<f32>(w * w, half_side.w * half_side.w);
@@ -259,14 +279,14 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
     let off = to - right * local.x - up * local.y;
     let f = dot(off, off) / (at.w * at.w);
     if (f >= 1.0) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     var window = (1.0 - f * f) * (1.0 - f * f);
     let slot = lights[k].color_shadow.w;
     if (slot >= 0.0) {
         window = window * slot_shadow(u32(slot) + select(1u, 0u, front), world, n, length(to), spin);
         if (window <= 0.0) {
-            return vec3<f32>(0.0);
+            return vec4<f32>(0.0);
         }
     }
     let polygon = area_shape(to, right, up, kind, n, v);
@@ -285,14 +305,15 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
     let minv = mat3x3<f32>(vec3<f32>(m.x, 0.0, m.y), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(m.z, 0.0, m.w));
     let spec = area_form_factor(minv, polygon, front) * (f0 * lobe.x + (vec3<f32>(1.0) - f0) * lobe.y);
     let diff = area_form_factor(mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0)), polygon, front);
-    return lights[k].color_shadow.rgb * (window * (diffuse * diff + spec));
+    let light = lights[k].color_shadow.rgb;
+    return vec4<f32>(light * (window * (diffuse * diff + spec)), skin_luma(light * diffuse) * (window * diff));
 }
 
 // point_light adds the light at index k, or the area light there. It
 // reads each field where it is used: a light behind the surface or out of
 // reach costs one read, and fewer values are held while the shadow is
 // filtered.
-fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
+fn point_lobes(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec4<f32> {
     if (lights[k].direction_type.w > 1.5) {
         return area_light(k, world, n, v, diffuse, f0, rough, spin);
     }
@@ -300,8 +321,8 @@ fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     let d = at.xyz - world;
     let dist2 = max(dot(d, d), 1e-4);
     let f = dist2 / (at.w * at.w);
-    if (f >= 1.0 || (scatter.w == 0.0 && !any(layers.transmission > vec3<f32>(0.0)) && dot(n, d) <= 0.0)) {
-        return vec3<f32>(0.0);
+    if (f >= 1.0 || (!layers.strand && scatter.w == 0.0 && !any(layers.transmission > vec3<f32>(0.0)) && dot(n, d) <= 0.0)) {
+        return vec4<f32>(0.0);
     }
     let dir = d * inverseSqrt(dist2);
     let window = 1.0 - f * f;
@@ -318,9 +339,13 @@ fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
         atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
     }
     if (atten <= 0.0) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     return shade_scatter(n, v, dir, lights[k].color_shadow.rgb * atten, diffuse, f0, rough, scatter, layers);
+}
+
+fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
+    return point_lobes(k,world,n,v,diffuse,f0,rough,spin,scatter,layers).rgb;
 }
 
 // The light cluster of a pixel at a view distance.
@@ -334,9 +359,9 @@ fn cluster_of(pos: vec2<f32>, view_dist: f32) -> u32 {
 
 // Use the same ranked light list, projector masks, area shapes and shadow
 // slots for opaque surfaces and water. Skip the grid for unlit captures.
-fn clustered_lighting(initial: vec3<f32>, pixel: vec2<f32>, view_dist: f32, world: vec3<f32>,
+fn clustered_lobes(initial: vec4<f32>, pixel: vec2<f32>, view_dist: f32, world: vec3<f32>,
                       n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>,
-                      rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
+                      rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec4<f32> {
     if frame.counts.x == 0u { return initial; }
     var color = initial;
     let cl = clusters[cluster_of(pixel, view_dist)];
@@ -346,10 +371,16 @@ fn clustered_lighting(initial: vec3<f32>, pixel: vec2<f32>, view_dist: f32, worl
         for (var bits = light_index[cl.x + word]; bits != 0u && left>0u; bits = bits & (bits - 1u)) {
             left--;
             let k = word * 32u + firstTrailingBit(bits);
-            color = color + point_light(k, world, n, v, diffuse, f0, rough, spin, scatter, layers);
+            color = color + point_lobes(k, world, n, v, diffuse, f0, rough, spin, scatter, layers);
         }
     }
     return color;
+}
+
+fn clustered_lighting(initial: vec3<f32>, pixel: vec2<f32>, view_dist: f32, world: vec3<f32>,
+                      n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>,
+                      rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
+    return clustered_lobes(vec4<f32>(initial,0.0),pixel,view_dist,world,n,v,diffuse,f0,rough,spin,scatter,layers).rgb;
 }
 
 // Box projection (§6 room probes): the reflected ray is intersected with

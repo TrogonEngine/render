@@ -31,7 +31,13 @@ type Sources struct {
 	SkipStale bool
 	// Specular includes reflected and refracted secondary light from
 	// explicit materials. The output remains diffuse irradiance.
-	Specular  bool
+	Specular bool
+	// Sky lights escaped rays from the packet's environment. Leave it
+	// off when the baseline already includes sky lighting.
+	Sky bool
+	// Sweeps controls ComputeFiltered visits per probe. Zero selects
+	// DefaultSweeps. Compute and Update always visit each probe once.
+	Sweeps    int
 	Meshes    map[gfx.MeshID]*gfx.MeshData
 	Materials map[gfx.MaterialID]*gfx.MaterialDesc
 	// Textures supplies mip zero of the base color, emission and metallic maps.
@@ -61,6 +67,7 @@ type world struct {
 	changedNodes, changedTris []int
 	area, buildArea           float64
 	sun                       gfx.DirectionalLight
+	sky                       skyLighting
 	lamps                     []emitter
 	textures                  textureTable
 }
@@ -193,6 +200,10 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		return fmt.Errorf("dynamicgi: expected a packet and a positive probe budget")
 	}
 	builder := s.gpu != nil && s.gpu.builder != nil
+	sky, err := resolveSky(p, src.Sky, s.world.sky)
+	if err != nil {
+		return err
+	}
 	external := src.Skin != nil
 	if external && (!builder || src.Skin.Joints == 0) {
 		return fmt.Errorf("%w: dynamicgi GPU skinning requires GPU tree construction and a palette", gfx.ErrUnsupported)
@@ -268,7 +279,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		repack = true
 	}
 	geometryChanged := wind != s.wind || !slices.Equal(s.parts, s.staging) || !slices.Equal(s.morphs, p.Morphs) || !slices.Equal(s.palettes, p.Palettes) || skin != s.skinned || packetPose != s.packetPose || !external && !slices.Equal(s.joints, p.Joints)
-	lightsChanged := sun != w.sun || len(p.Lights) != len(w.lamps)
+	lightsChanged := sky != w.sky || sun != w.sun || len(p.Lights) != len(w.lamps)
 	if !lightsChanged {
 		for j, l := range p.Lights {
 			if l != w.lamps[j].Light {
@@ -281,7 +292,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		return nil
 	}
 	var regions edits
-	if s.gpu != nil && s.gpu.filtered && sun == w.sun && s.gpu.submitted != 0 && budget < len(s.grid.base) {
+	if s.gpu != nil && s.gpu.filtered && sky == w.sky && sun == w.sun && s.gpu.submitted != 0 && budget < len(s.grid.base) {
 		regions = s.changedRegions(p.Lights)
 	}
 	var lamps []emitter
@@ -328,7 +339,10 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 		}
 	}
 	if lightsChanged {
-		w.sun, w.lamps = sun, lamps
+		if s.gpu != nil && w.sky.cube != sky.cube {
+			s.gpu.texturesDirty = true
+		}
+		w.sun, w.lamps, w.sky = sun, lamps, sky
 	}
 	if s.gpu != nil && s.gpu.filtered {
 		s.gpu.queue.prioritize(s.grid, regions, budget)
@@ -340,7 +354,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 func (s *Scene) restartProbes() {
 	s.grid.pending = len(s.grid.base)
 	if s.gpu != nil && s.gpu.filtered {
-		s.grid.pending *= 4
+		s.grid.pending *= s.gpu.sweeps
 	}
 }
 

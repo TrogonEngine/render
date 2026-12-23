@@ -39,6 +39,9 @@ func nativeSuites(backend string) []suite {
 			prefix + "ReferenceAnimatedMotion", "TestMorphedMeshLooksMoved", "TestThinGlass",
 			"TestLayeredTransmission", "TestRasterTransparentShadow", "TestOverlappingMotion",
 			"TestChannelReflection", "TestAnimatedGraphDecals",
+			"TestShadowedFogBeams", "TestGlossyReflection", "TestFrostedPanes",
+			"TestSkinDiffusion", "TestCharacterOptics",
+			"TestTemporalTransparentLayers", "TestTemporalTransparentTransitions", "TestTemporalTransparentMixed",
 		},
 		subtests: []string{
 			"TestLayeredTransmission/off", "TestLayeredTransmission/msaa4x",
@@ -56,7 +59,7 @@ func nativeSuites(backend string) []suite {
 		root,
 		{pkg: "./wgpu", binary: "wgpu", tests: []string{prefix + "CrossBitCount", "TestWriteTextureRegion"}},
 		{pkg: "./virtualtexture", binary: "virtualtexture", tests: []string{"TestSparseTextureReadback"}},
-		{pkg: "./dynamicgi", binary: "dynamicgi", tests: []string{prefix + "FilteredProbeHistory", prefix + "TexturedPanel"}},
+		{pkg: "./dynamicgi", binary: "dynamicgi", tests: []string{prefix + "FilteredProbeHistory", prefix + "TexturedPanel", prefix + "ProbeEnvironment"}},
 		{pkg: "./scene2d", binary: "scene2d", tests: []string{"TestLight"}},
 		{pkg: "./scenerender", binary: "scenerender", tests: []string{prefix + "VirtualMapFeedback", "TestAnimatedSubmeshStreaming", "TestAnimatedMapFeedback"}},
 		{pkg: "./geometrypages", binary: "geometrypages", tests: []string{prefix + "ArchiveStreaming", prefix + "PageFeedback", prefix + "PageInstances"}},

@@ -44,8 +44,7 @@ fn fog_jitter(uv: vec2<f32>) -> f32 {
 // The volume has a separate bounded list so beam cost stays independent
 // of the number of surface lights. The lamp's fourth color is scattering.
 fn fog_local_visibility(i:u32,p:vec3<f32>,delta:vec3<f32>)->f32 {
-    let ids=frame.fog_slots;
-    let base=select(select(ids.x,ids.y,i==1u),select(ids.z,ids.w,i==3u),i>=2u);
+    let base=frame.fog_slots[i/4u][i%4u];
     if base==0u { return 1.0; }
     let lamp=frame.fog_lamps[i];
     let slot=base-1u+local_shadow_face(-delta,lamp.direction_type,lamp.cone.x);

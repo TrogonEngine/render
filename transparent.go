@@ -27,6 +27,9 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	r := p.r
 	r.transparent = r.transparent[:0]
 	r.cur.mixed.consumedQuads = false
+	if err := r.beginTemporalLayers(ctx); err != nil {
+		return err
+	}
 	if err := r.prepareTransmission(ctx); err != nil {
 		return err
 	}
@@ -38,7 +41,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	// Cables read the snapshot but never need a refresh between draws.
 	multiple := len(r.blended) > 1 || len(ctx.Packet.Billboards) > 0 || len(r.blended) == 1 && r.blended[0].count > 1
 	layered := multiple && r.cur.transparentGroup != r.cur.litGroup && r.hasRefractivePanes(1)
-	if !layered {
+	if !layered && !r.cur.taa.layers.split {
 		if ok, err := r.cur.mixed.replay(r, ctx); ok || err != nil {
 			return err
 		}
@@ -84,7 +87,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	r.transparent = draws
-	if !layered {
+	if !layered && !r.cur.taa.layers.split {
 		if ok, err := r.resident.mixed.encode(r, ctx, draws); err != nil || ok {
 			return err
 		}
@@ -92,6 +95,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	slices.SortFunc(draws, func(a, b transparentDraw) int {
 		return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.depth, b.depth), cmp.Compare(a.packet, b.packet))
 	})
+	cut := r.cur.taa.layers.divide(r, ctx, draws)
 	c := ctx.Cmds
 	c.BeginPass(r.viewPass(ctx))
 	c.SetBindGroup(0, ctx.FrameGroup)
@@ -107,19 +111,27 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			m, ok := r.material(r.blended[d.group].material)
 			refract = ok && m.refractive
 		}
-		if refract && i > 1 && snapshots < maxTransmissionLayers-1 {
+		refresh := refract && i > 1 && snapshots < maxTransmissionLayers-1
+		if refresh || i-1 == cut {
 			c.EndPass()
 			ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
-			if err := r.prepareTransmission(ctx); err != nil {
-				return err
+			if i-1 == cut {
+				if err := r.captureTemporalLayer(ctx, &r.cur.taa.layers.rear); err != nil {
+					return err
+				}
+			}
+			if refresh {
+				if err := r.prepareTransmission(ctx); err != nil {
+					return err
+				}
+				snapshots++
 			}
 			c.BeginPass(r.viewPass(ctx))
 			c.SetBindGroup(0, ctx.FrameGroup)
 			c.SetBindGroup(1, r.cur.transparentGroup)
 			bound = 0
-			snapshots++
 		}
-		for (!refract || snapshots >= maxTransmissionLayers-1) && i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
+		for (!refract || snapshots >= maxTransmissionLayers-1) && i != cut && i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
 			count++
 			i++
 		}

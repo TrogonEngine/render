@@ -19,6 +19,7 @@ type motionPose struct {
 	submesh        uint32
 	lod            uint8
 	palette, morph uint32
+	record         uint32
 }
 
 // Only tagged solid, masked and blended parts enter this stream. Keep the main instance stride,
@@ -30,6 +31,7 @@ type motionStream struct {
 	last, next      map[uint64]motionPose
 	batches         []batch
 	blended         []batch
+	layerBatches    []batch
 	data            []byte
 	resident        []byte
 	buf             gfx.BufferID
@@ -88,7 +90,7 @@ func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lo
 	if _, ok := s.next[in.MotionID]; ok {
 		return fmt.Errorf("render: duplicate motion ID %d", in.MotionID)
 	}
-	s.next[in.MotionID] = motionPose{blended: mat.blend, bend: mat.wind, model: in.Transform, mesh: in.Mesh, submesh: in.Submesh, lod: lod, palette: palette, morph: shape}
+	s.next[in.MotionID] = motionPose{record: uint32(len(s.data) / motionStride), blended: mat.blend, bend: mat.wind, model: in.Transform, mesh: in.Mesh, submesh: in.Submesh, lod: lod, palette: palette, morph: shape}
 	prev := s.last[in.MotionID]
 	valid := prev.blended == mat.blend && prev.bend == mat.wind && prev.mesh == in.Mesh && prev.submesh == in.Submesh && prev.lod == lod
 	if d := m.deformation; d != nil && d.GPU() {
@@ -181,6 +183,9 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 		return false, err
 	}
 	h := &t.taa
+	if h.layers.count != 0 {
+		return r.drawLayerMotion(ctx, t)
+	}
 	var layers uint32
 	for _, b := range r.motion.blended {
 		layers += b.count
@@ -189,7 +194,7 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 		layers += run.count
 	}
 	if layers < 2 {
-		return r.drawMotionPass(ctx, t, h.velocity, false)
+		return r.drawMotionPass(ctx, t, h.velocity, false, r.motion.batches, r.motion.blended, r.motion.particles.runs)
 	}
 
 	// Keep the visible history tag separate from the coverage-weighted
@@ -220,10 +225,10 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 	if !ready {
 		return false, nil
 	}
-	if ok, err := r.drawMotionPass(ctx, t, h.base, false); !ok {
+	if ok, err := r.drawMotionPass(ctx, t, h.base, false, r.motion.batches, r.motion.blended, r.motion.particles.runs); !ok {
 		return false, err
 	}
-	if ok, err := r.drawMotionPass(ctx, t, h.sums, true); !ok {
+	if ok, err := r.drawMotionPass(ctx, t, h.sums, true, nil, r.motion.blended, r.motion.particles.runs); !ok {
 		return false, err
 	}
 	c := ctx.Cmds
@@ -236,16 +241,13 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 	return true, nil
 }
 
-func (r *Renderer) drawMotionPass(ctx *gfx.PassContext, t *viewTargets, target gfx.TextureID, weighted bool) (bool, error) {
+func (r *Renderer) drawMotionPass(ctx *gfx.PassContext, t *viewTargets, target gfx.TextureID, weighted bool, solids, blended []batch, runs []particleMotionRun) (bool, error) {
 	c := ctx.Cmds
 	c.BeginPass(gfx.RenderPassDesc{Label: "motion.parts", Width: t.w, Height: t.h, Color: gfx.ColorAttachment{Target: target, Load: gfx.LoadClear}, HasDepth: true, Depth: gfx.DepthAttachment{Target: t.depth, Load: gfx.LoadKeep}})
 	var active gfx.PipelineID
 	// Blended geometry is absent from the opaque depth prepass. Apply its motion
 	// after solids and reject fragments behind the visible depth.
-	for i, batches := range [2][]batch{r.motion.batches, r.motion.blended} {
-		if weighted && i == 0 {
-			continue
-		}
+	for _, batches := range [2][]batch{solids, blended} {
 		for _, b := range batches {
 			mat, m, ok := r.batchObjects(b)
 			if !ok {
@@ -298,7 +300,7 @@ func (r *Renderer) drawMotionPass(ctx *gfx.PassContext, t *viewTargets, target g
 			c.DrawIndexed(s.Count, b.count, s.First, 0, 0)
 		}
 	}
-	if runs := r.motion.particles.runs; len(runs) > 0 {
+	if len(runs) > 0 {
 		key := particleMotionKey()
 		if weighted {
 			key.Features |= 2

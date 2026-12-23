@@ -102,7 +102,7 @@ struct Frame {
     pixel_lights: u32,
     optical_blend: u32,
     fog_lamp_count: u32,
-    fog_lamps: array<Light,4>,
+    fog_lamps: array<Light,16>,
     ray_light_count: u32, // includes the off-camera tail of the light buffer
     climate: vec4<f32>, // wetness, snow, puddles, seconds
     immersion: vec4<f32>, // extinction and submerged fraction
@@ -110,8 +110,7 @@ struct Frame {
     display: vec4<f32>, // white / peak, peak / 80, UI / 80
     optics: vec4<f32>, // distortion, glare, metering, curves enabled
     tone_curve: array<vec4<f32>,17>,
-    fog_sources: vec4<u32>,
-    fog_slots: vec4<u32>,
+    fog_slots: array<vec4<u32>,4>, // four one-based shadow addresses per uniform row
     water_light: vec4<f32>, // caustic gain, rain intensity, puddle reflection gain
 };
 
@@ -126,7 +125,7 @@ struct Material {
     transmission: vec4<f32>, // RGB absorption per metre, w slab thickness
     surface: vec4<f32>,      // wetness, anisotropy, sheen, coating
     subsurface: vec4<f32>,   // RGB diffusion distances, w maximum
-    uv_sets: vec4<u32>,        // x: UV1 bits, y: virtual root width, z: two-sided, w: packed coat (1) and glass (2)
+    uv_sets: vec4<u32>,        // x: UV1, y: virtual root, z: two-sided, w: packed coat (1), glass (2), strand (4), iris recess in upper 16 bits
     dielectric: vec4<f32>,     // RGB normal-incidence reflectance, transmission fraction
     fibre: vec4<f32>,          // normalized sheen tint and roughness
     coating: vec4<f32>,        // tangent rotation cos/sin, coat roughness, custom dielectric flag

@@ -10,6 +10,7 @@
 #include "coverage.wgsl"
 #include "optical_weight.wgsl"
 #include "pbr.wgsl"
+#include "character.wgsl"
 #include "fog.wgsl"
 
 fn surface_fog(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
@@ -49,7 +50,13 @@ fn fs_main(in: LitOut) ->
     let mr_tex = vec4<f32>(1.0);
 #endif
 #else
-    let base_tex = textureSample(base_color_tex, material_sampler, lit_uv(in, 0u));
+    var base_tex = textureSample(base_color_tex, material_sampler, lit_uv(in, 0u));
+    let iris_depth = f32(material.uv_sets.w >> 16u) / 65535.0;
+    if iris_depth > 0.0 {
+        let uv = lit_uv(in,0u);
+        let eye = iris_uv(uv,in.normal,in.tangent,in.world,iris_depth);
+        base_tex = textureSampleGrad(base_color_tex,material_sampler,eye,dpdx(uv),dpdy(uv));
+    }
     let mr_tex = textureSample(metal_rough_tex, material_sampler, lit_uv(in, 1u));
 #endif
 #ifndef VIRTUAL_DETAIL
@@ -68,6 +75,11 @@ fn fs_main(in: LitOut) ->
     // Use the eye vector so mirrored captures and negative scales agree.
     let side = select(1.0, -1.0, material.uv_sets.z != 0u && dot(in.normal, frame.camera_pos.xyz-in.world) < 0.0);
     let geometric = normalize(in.normal)*side;
+    let strand = (material.uv_sets.w & 4u) != 0u;
+    var fibre_axis = vec3<f32>(0.0);
+    if strand {
+        fibre_axis = strand_axis(in.world,in.uv,in.tangent.xyz);
+    }
     let nx = dpdx(geometric);
     let ny = dpdy(geometric);
     var variance = (dot(nx, nx) + dot(ny, ny)) / 12.0;
@@ -183,6 +195,7 @@ fn fs_main(in: LitOut) ->
     var emission = material.emissive.rgb * emissive_tex_c.rgb;
 #endif
     var layers: Layers;
+    layers.strand = strand;
     layers.finish = material.surface;
     layers.fibre = material.fibre;
     let coat_maps = select(vec3<f32>(1.0), occ_tex.gba, (material.uv_sets.w & 1u) != 0u);
@@ -200,7 +213,9 @@ fn fs_main(in: LitOut) ->
     if (game_filters() && variance > 0.0) {
         rough = sqrt(sqrt(min(1.0, alpha * alpha + min(variance, 0.18))));
     }
-    if (layers.finish.y != 0.0) {
+    if strand {
+        layers.axis = fibre_axis;
+    } else if (layers.finish.y != 0.0) {
         var axis = in.tangent.xyz - n * dot(in.tangent.xyz,n);
         if (dot(axis,axis) < 1e-6) {
             axis = cross(n, select(vec3<f32>(0,1,0), vec3<f32>(1,0,0), abs(n.y) > 0.9));
@@ -307,7 +322,9 @@ fn fs_main(in: LitOut) ->
     }
     let irr = textureSampleLevel(env_irradiance, clamp_sampler, indirect_n, layer, 0.0).rgb;
     // @surface_indirect
-    color = color + mix(irr * intensity, ambient, inside) * diffuse * occ;
+    let indirect = mix(irr * intensity, ambient, inside) * diffuse * occ;
+    color = color + indirect;
+    var diffuse_energy = skin_luma(indirect);
 
     // Image-based reflections: split-sum specular, from the instance's room
     // probe (box-projected) or the sky (layer 0).
@@ -334,8 +351,8 @@ fn fs_main(in: LitOut) ->
         // surface roughens.
         let rt_refl = textureSampleLevel(rt_reflections, clamp_sampler, target_uv(in.clip.xy), 0.0);
         if (rt_refl.a > 0.01) {
-            let gloss = clamp(1.0 - rough * 2.0, 0.0, 1.0);
-            reflected = mix(reflected, rt_refl.rgb / rt_refl.a, rt_refl.a * gloss * gloss);
+            let gloss = 1.0 - smoothstep(0.05, 0.75, rough);
+            reflected = mix(reflected, rt_refl.rgb / rt_refl.a, rt_refl.a * gloss);
         }
     }
     let nv = clamp(dot(n, v), 0.0, 1.0);
@@ -345,14 +362,18 @@ fn fs_main(in: LitOut) ->
     let view_dist = -(frame.view * vec4<f32>(in.world, 1.0)).z;
     let spin = shadow_spin(in.clip.xy);
     let sun_l = -frame.sun_dir.xyz;
-    if (material.subsurface.w > 0.0 || dot(n, sun_l) > select(0.0, -0.5, material.scatter.w > 0.0)) {
+    if (strand || material.subsurface.w > 0.0 || dot(n, sun_l) > select(0.0, -0.5, material.scatter.w > 0.0)) {
         // Bias towards the lit side of the actual surface, independent
         // of the small variations in a normal map.
         let bias_normal = select(-geometric, geometric, dot(geometric, sun_l) >= 0.0);
         let sun_vis = sun_shadow(in.world, bias_normal, view_dist, spin) * screen.y;
-        color = color + shade_scatter(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough, material.scatter, layers);
+        let direct = shade_scatter(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough, material.scatter, layers);
+        color += direct.rgb;
+        diffuse_energy += direct.w;
     }
-    color = clustered_lighting(color, in.clip.xy, view_dist, in.world, n, v, diffuse, f0, rough, spin, material.scatter, layers);
+    let local = clustered_lobes(vec4<f32>(color,diffuse_energy), in.clip.xy, view_dist, in.world, n, v, diffuse, f0, rough, spin, material.scatter, layers);
+    color = local.rgb;
+    diffuse_energy = local.w;
     // Thin dielectric. Sample the same environment as the specular lobe,
     // using Snell's law and a Schlick split at the front interface.
     let ior = material.alpha.w;
@@ -371,10 +392,43 @@ fn fs_main(in: LitOut) ->
             let projected = frame.view_proj * vec4<f32>(exit_position, 1.0);
             let uv = projected.xy / max(projected.w, 0.00001) * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
             if (projected.w > 0.0 && all(uv >= vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0))) {
-                // Fetch colour and depth together so a nearer object's colour
-                // cannot bleed through a depth discontinuity.
-                let scene = textureLoad(rt_reflections, vec2<i32>(uv * frame.viewport.xy), 0);
-                if (scene.a < in.clip.z) { transmitted = scene.rgb; }
+                // Every tap reads the already composited panes and checks
+                // reverse-Z independently. Rejected foreground and off-screen
+                // taps keep their environment contribution. A rough slab
+                // widens the bilinear footprint with projected optical path.
+                let pixel = uv * frame.viewport.xy - vec2<f32>(0.5);
+                let radius = min(8.0,rough*rough*path*abs(frame.proj[1].y)*frame.viewport.y*0.25/projected.w);
+                // The smooth pane uses one bilinear footprint. Add four
+                // offsets around the centre when the cone spans a pixel.
+                let rings = select(1u,5u,radius>0.25);
+                var filtered = vec3<f32>(0.0);
+                for (var ring=0u; ring<rings; ring++) {
+                    var centre = pixel;
+                    var gain = 1.0;
+                    if (rings>1u) {
+                        let outer = 0.16*smoothstep(0.25,1.0,radius);
+                        gain = 1.0-4.0*outer;
+                        if (ring>0u) {
+                            let q = ring-1u;
+                            let offset = vec2<f32>(f32(q%2u),f32(q/2u))*2.0-vec2<f32>(1.0);
+                            centre += offset*radius*0.70710678;
+                            gain = outer;
+                        }
+                    }
+                    let fraction = fract(centre);
+                    for (var tap=0u; tap<4u; tap++) {
+                        let corner = vec2<f32>(f32(tap%2u),f32(tap/2u));
+                        let coord = floor(centre)+corner;
+                        let w = mix(vec2<f32>(1.0)-fraction,fraction,corner);
+                        var sample_rgb = transmitted;
+                        if (all(coord>=vec2<f32>(0.0)) && all(coord<frame.viewport.xy)) {
+                            let scene = textureLoad(rt_reflections,vec2<i32>(coord),0);
+                            if (scene.a < in.clip.z) { sample_rgb=scene.rgb; }
+                        }
+                        filtered += sample_rgb*(w.x*w.y*gain);
+                    }
+                }
+                transmitted=filtered;
             }
         }
         transmitted *= exp(-material.transmission.rgb * path);
@@ -390,6 +444,7 @@ fn fs_main(in: LitOut) ->
         let coat_nv = select(nv, min(1.0, abs(dot(n, v))), ior >= 1.0);
         let weight = layers.finish.w * (0.04 + 0.96 * pow(1.0-coat_nv,5.0));
         color = mix(color, coat, weight);
+        diffuse_energy *= 1.0-weight;
     }
     // @surface_style
     color = surface_fog(color, in.world);
@@ -410,11 +465,10 @@ fn fs_main(in: LitOut) ->
         let optical = optical_weight(color, opacity);
         return material_color(optical.rgb, optical.a, mask);
     }
-    // Signed half-float alpha carries a projected radius only on
-    // opaque tagged pixels. Blended surfaces keep ordinary coverage.
+    // Blended surfaces retain ordinary coverage. Tag opaque fragments
+    // with their per-channel distances and the diffuse share of lighting.
     if frame.grade.w>0.5 && material.subsurface.w>0.0 && material.alpha.z>=0.0 && frame.camera_pos.w<0.5 {
-        let radius=material.subsurface.w*frame.viewport.y*frame.proj[1].y/max(0.002,2.0*view_dist);
-        return material_color(color,-min(radius,16.0),mask);
+        return material_color(color,skin_tag(material.subsurface.rgb,diffuse_energy,color),mask);
     }
     // Positive values above one carry a film mask in the main HDR target.
     // Preserve the normal alpha convention for probes and transparency.

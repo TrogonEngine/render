@@ -116,7 +116,7 @@ func TestVulkanNightStreet(t *testing.T) {
 			t.Fatal(err)
 		}
 		pic := s.draw()
-		if s.r.frame.FogLampCount != 4 || s.r.frame.PixelLights != 8 || !s.r.views[0].lb.gpu.rank.active {
+		if s.r.frame.FogLampCount != uint32(MaxVolumetricLights) || s.r.frame.PixelLights != 8 || !s.r.views[0].lb.gpu.rank.active {
 			t.Fatal("missing budgets")
 		}
 		if frame == 0 {

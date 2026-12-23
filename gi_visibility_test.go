@@ -106,4 +106,15 @@ func checkGIReceiverVisibility(t *testing.T, backend gfx.Backend) {
 	if again, _ := read(); again != open {
 		t.Errorf("reopened %d, want %d", again, open)
 	}
+
+	// Close to the bright row, the biased sample passes the wall and
+	// the probe itself. The actual receiver remains behind the wall.
+	p.Instances[0].Transform = mgl32.Translate3D(0, 0, -2.25)
+	nearOpen, _ := read()
+	for k := 4; k < 8; k++ {
+		putF32(history[k*48+24:], .09)
+	}
+	if red, _ := read(); nearOpen < 130 || red > 25 {
+		t.Fatalf("normal bias crossed probe: open red %d, blocked red %d", nearOpen, red)
+	}
 }

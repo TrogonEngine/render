@@ -1,4 +1,11 @@
-// The four angled blockers use the encoding in dynamicgi.packPlane.
+// Preserve a smooth transition across small cells. A fixed 3% fade
+// otherwise collapses to less than a pixel on dense indoor grids.
+// Cap the receiver fade at 12% of a cell or 3 cm in fine grids.
+fn gi_visibility_scale(cell: vec3<f32>) -> vec3<f32> {
+    return max(max(cell,vec3<f32>(0.001)),min(cell*4.0,vec3<f32>(1.0)));
+}
+
+// The four blocker planes use the encoding in dynamicgi.packPlane.
 fn gi_wall_weight(wall: f32, delta: vec3<f32>, receiver: vec3<f32>, cell: vec3<f32>, radius: f32) -> f32 {
     let bits = bitcast<u32>(wall)-0x00800000u;
     let distance = f32(bits>>20u)*(radius/1023.0);
@@ -9,7 +16,7 @@ fn gi_wall_weight(wall: f32, delta: vec3<f32>, receiver: vec3<f32>, cell: vec3<f
         n = vec3<f32>((1.0-abs(e.yx))*signXY,n.z);
     }
     n = normalize(n);
-    let thickness = max(length(cell*n),0.001);
+    let thickness = length(gi_visibility_scale(cell)*n);
     let offset = dot(delta,n);
     let actual = dot(receiver,n);
     let crossed = smoothstep(0.003,0.045,(offset-distance)/thickness);
@@ -27,7 +34,11 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let radius = length(cell);
     // Sample on the lit side. Probes behind a curved receiver can sit
     // inside the object and see none of the surrounding illumination.
-    let samplePos = select(p,p+n*cell*0.45,frame.gi_res.w!=0u);
+    // Dense indoor grids need clearance around a curved receiver.
+    // Aim for 25 cm along the normal, keeping the usual 45% offset
+    // on coarse grids and never advancing more than 70% of a cell.
+    let bias = clamp(0.25/max(length(cell*n),0.001),0.45,0.70);
+    let samplePos = select(p,p+n*cell*bias,frame.gi_res.w!=0u);
     let g = clamp((samplePos - frame.gi_min.xyz) / max(ext, vec3<f32>(1e-6)) * top, vec3<f32>(0.0), top);
     let i0 = min(vec3<i32>(floor(g)), max(res - vec3<i32>(2), vec3<i32>(0)));
     let f = g - vec3<f32>(i0);
@@ -49,17 +60,22 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
             let pos = gi_probes[hist];
             let neg = gi_probes[hist+1u];
             if (pos.w>0.0) {
-                let origin = frame.gi_min.xyz+vec3<f32>(at)*cell;
+                let location = select(vec3<f32>(at),vec3<f32>(0.5),res==vec3<i32>(1));
+                let origin = frame.gi_min.xyz+location*cell;
                 let delta = samplePos - origin;
                 let receiver = p - origin;
                 // Test both ends of the bias segment. An offset alone
                 // can step through a thin blocker into the lit room.
-                let unit = max(cell,vec3<f32>(0.001));
+                let unit = gi_visibility_scale(cell);
                 let beyond = max(delta-pos.xyz,-delta-neg.xyz)/unit;
                 let crossed = smoothstep(0.005,0.065,max(beyond.x,max(beyond.y,beyond.z)));
+                // Measure the bias along the receiver's original side even
+                // when it passes the probe. Fade the correction at grazing
+                // angles to avoid tracing the receiver's own silhouette.
                 let side = select(neg.xyz,pos.xyz,receiver>=vec3<f32>(0.0));
+                let along = select(delta-receiver,receiver-delta,receiver>=vec3<f32>(0.0));
                 let leak = smoothstep(vec3<f32>(0.0),vec3<f32>(0.03),(abs(receiver)-side)/unit)
-                         * smoothstep(vec3<f32>(0.0),vec3<f32>(0.1),(abs(receiver)-abs(delta))/unit);
+                         * smoothstep(vec3<f32>(0.0),vec3<f32>(0.1),along/unit);
                 weight *= 1.0-max(crossed,max(leak.x,max(leak.y,leak.z)));
                 // A diagonal wall can cut a cell before any single
                 // coordinate of the receiver exceeds the axial reach.

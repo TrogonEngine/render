@@ -23,6 +23,12 @@ a strip of an otherwise hidden texture into view.
 The suite also checks GI visibility, refraction with and
 without 4× MSAA, transparent shadows and motion, ocean reflections,
 animated graph decals, 2D lights and offline animation motion vectors.
+Additional pixel checks cover the ninth shadowed fog light, a rough metal
+reflector, two frosted panes, skin diffusion, iris depth, strand highlights,
+and separate motion and depth histories for two transparent layers over
+an opaque object. The probe tests include indirect sky lighting and a
+thin off-axis wall.
+
 Each of the seven executables must report the same physical adapter.
 On devices with timestamp queries the suite checks that adaptive
 resolution accounts for probe time. Otherwise it checks that automatic
@@ -32,7 +38,7 @@ known virtual drivers fail qualification.
 ## Offline bundles
 
 Use Go 1.27.1, Bash and zip. The [standalone checkout](../../standalone/README.md)
-includes its dependencies.
+can be prepared with `bash standalone/prepare.sh` before disconnecting.
 
 ```sh
 export GOWORK=off GOPROXY=off

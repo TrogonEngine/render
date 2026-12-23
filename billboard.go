@@ -158,6 +158,7 @@ func (r *Renderer) PrewarmParticleLooks(looks ...gfx.ParticleLook) error {
 func unorm8(v float32) uint32 { return uint32(min(max(v, 0), 1)*255 + .5) }
 
 type quadLayer struct {
+	index int
 	z     float32
 	layer int32
 }
@@ -247,7 +248,7 @@ func (r *Renderer) packQuads(p *gfx.FramePacket, uploads *instanceUploads, oldVa
 		for k, d := range r.quadOrder {
 			q := &p.Billboards[d.index]
 			if layers {
-				r.quadLayers = append(r.quadLayers, quadLayer{d.z, d.layer})
+				r.quadLayers = append(r.quadLayers, quadLayer{d.index, d.z, d.layer})
 			}
 			if k == 0 || q.Look != last {
 				last, look = q.Look, lookOf(p, q)

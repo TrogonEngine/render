@@ -59,6 +59,8 @@ const (
 	// MaxShadowSlots matches the fixed projection array in the frame uniform.
 	// It is also the default atlas depth for virtual shadows.
 	MaxShadowSlots = len(gpuFrame{}.Slots)
+	// MaxVolumetricLights bounds local scattering evaluations per fog step.
+	MaxVolumetricLights = len(gpuFrame{}.FogLamps)
 	// MaxVirtualShadowLayers fits four pages per layer in a 64-bit mask.
 	MaxVirtualShadowLayers = 16
 	maxCascades            = 4
@@ -176,6 +178,10 @@ type Config struct {
 	// PixelLights caps local-light evaluations per surface, decal or
 	// particle fragment. Zero evaluates the entire cluster.
 	PixelLights int
+	// VolumetricLights limits the number of beams in a fog step. Zero uses
+	// MaxVolumetricLights. Low evaluates at most four. Shadow maps still
+	// share LocalShadowLayers with surface lighting.
+	VolumetricLights int
 	// TransparentShadows uses stable alpha coverage in raster shadow maps.
 	TransparentShadows bool
 	// OrderIndependentTransparency accumulates optical depths of overlapping
@@ -381,6 +387,9 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 		return nil, err
 	}
 	cfg.DynamicGI = giConfig
+	if cfg.VolumetricLights < 0 || cfg.VolumetricLights > MaxVolumetricLights {
+		return nil, fmt.Errorf("render: invalid VolumetricLights %d", cfg.VolumetricLights)
+	}
 	if cfg.PixelLights < 0 || cfg.PixelLights > MaxLights {
 		return nil, fmt.Errorf("render: invalid PixelLights %d", cfg.PixelLights)
 	}

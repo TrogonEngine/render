@@ -317,6 +317,57 @@ fn cone_dir(axis: vec3<f32>, tan_half: f32, r: vec2<f32>) -> vec3<f32> {
 
 #include "rt_hybrid.wgsl"
 
+// Stretch the visible hemisphere to sample GGX microfacet normals. A
+// disk projected along the stretched view avoids a grazing-angle bias.
+fn visible_gloss(v:vec3<f32>, n:vec3<f32>, alpha:f32, u:vec2<f32>)->vec3<f32> {
+    let eye = -v;
+    let nv = max(0.0,dot(n,eye));
+    let stretched = normalize((eye-n*nv)*alpha+n*nv);
+    let side = cross(n,stretched);
+    var t = cross(n,select(vec3<f32>(0.0,1.0,0.0),vec3<f32>(1.0,0.0,0.0),abs(n.y)>0.9));
+    if (dot(side,side)>0.000001) { t=side; }
+    t=normalize(t);
+    let angle = 6.2831853*u.y;
+    let x = sqrt(u.x)*cos(angle);
+    let y = mix(sqrt(max(0.0,1.0-x*x)),sqrt(u.x)*sin(angle),0.5+0.5*dot(stretched,n));
+    let m = x*t+y*cross(stretched,t)+sqrt(max(0.0,1.0-x*x-y*y))*stretched;
+    let h = normalize(m*alpha+n*((1.0-alpha)*max(0.0,dot(m,n))));
+    return reflected_direction(v,h);
+}
+
+fn trace_gloss(ro:vec3<f32>,rd:vec3<f32>)->vec4<f32> {
+    var refl = vec4<f32>(0.0);
+    var distance = 0.0;
+    for (var layer = 0u; layer < 24u && distance < RT_FAR; layer++) {
+        let hit = raw_trace(ro + rd * distance, rd, RT_FAR - distance, false);
+        if (!hit.hit) { break; }
+        let hp = ro + rd * (distance + hit.t);
+        distance = past_hit(distance + hit.t);
+        let opacity = hit_coverage(hit).x;
+        if (opacity <= 0.0) { continue; }
+        let surface = shade_ray(hit,hp,rd);
+        var color = surface.color;
+        // Only one additional specular segment, even for two facing
+        // mirrors. Never feed the second hit back into screen history.
+        if (any(surface.mirror>vec3<f32>(0.02))) {
+            let start = hp+surface.normal*0.002;
+            let dir = reflected_direction(rd,surface.normal);
+            let next = primary_hit(start,dir,RT_FAR);
+            if (next.hit) {
+                let second = shade_ray(next,start+dir*next.t,dir);
+                color += surface.mirror*second.color;
+            } else {
+                color += surface.mirror*reflected_ambient(hp,dir);
+            }
+        } else if (frame.ray_history!=0u && opacity>=0.999) {
+            color = ray_screen_color(hp,color);
+        }
+        refl += (1.0 - refl.a) * opacity * vec4<f32>(color, 1.0);
+        if (refl.a >= 0.999) { break; }
+    }
+    return refl;
+}
+
 // Each invocation traces one cell of a half-resolution grid, for the
 // top-left pixel of its 2x2 block; the resolve filters them back up.
 @compute @workgroup_size(8, 8)
@@ -383,49 +434,37 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let primary = primary_hit(eye, normalize(to_p), length(to_p) * 1.02 + 0.05);
     var rough = 1.0;
     if (primary.hit) { rough = rt_instances[primary.inst].albedo.w * ray_map(primary,9u,2u).g; }
-    if (rough < 0.5) {
+    if (rough < 0.75) {
         let v = normalize(to_p);
         var sn = mapped_hit_normal(primary);
         if (dot(sn, v) > 0.0) {
             sn = -sn;
         }
-        var rd = reflected_direction(v, sn);
-        if (rough>0.05) {
-            // Temporal jitter changes the sample sequence only while TAA
-            // accumulates. A settled frame remains deterministic.
-            let phase = u32(8.0+8.0*frame.temporal_jitter.x*min(frame.viewport.x,frame.output_size.x));
-            let candidate = cone_dir(rd,rough*rough,hash2(id.xy,3u+phase));
-            if (dot(sn,candidate)>0.0) {rd=candidate;}
-        }
         let ro = eye + v * primary.t + sn * (0.002 * dist + 0.01);
-        var distance = 0.0;
-        for (var layer = 0u; layer < 24u && distance < RT_FAR; layer++) {
-            let hit = raw_trace(ro + rd * distance, rd, RT_FAR - distance, false);
-            if (!hit.hit) { break; }
-            let hp = ro + rd * (distance + hit.t);
-            distance = past_hit(distance + hit.t);
-            let opacity = hit_coverage(hit).x;
-            if (opacity <= 0.0) { continue; }
-            let surface = shade_ray(hit,hp,rd);
-            var color = surface.color;
-            // Only one additional specular segment, even for two facing
-            // mirrors. Never feed the second hit back into screen history.
-            if (any(surface.mirror>vec3<f32>(0.02))) {
-                let start = hp+surface.normal*0.002;
-                let dir = reflected_direction(rd,surface.normal);
-                let next = primary_hit(start,dir,RT_FAR);
-                if (next.hit) {
-                    let second = shade_ray(next,start+dir*next.t,dir);
-                    color += surface.mirror*second.color;
-                } else {
-                    color += surface.mirror*reflected_ambient(hp,dir);
-                }
-            } else if (frame.ray_history!=0u && opacity>=0.999) {
-                color = ray_screen_color(hp,color);
+        // Stratify the visible GGX lobe. Keep a single call site for
+        // traversal because the direct DXIL compiler inlines all calls.
+        let phase = u32(8.0+8.0*frame.temporal_jitter.x*min(frame.viewport.x,frame.output_size.x));
+        let seed = hash2(id.xy,3u+phase);
+        let count = select(select(2u,4u,rough>=0.25),1u,rough<=0.05);
+        let alpha = rough*rough;
+        var total = 0.0;
+        for (var k=0u; k<count; k++) {
+            var rd = reflected_direction(v,sn);
+            var weight = 1.0;
+            if (count>1u) {
+                let u = vec2<f32>((f32(k)+seed.x)/f32(count),fract(seed.y+f32(k)*0.618033989));
+                rd = visible_gloss(v,sn,alpha,u);
+                let cosine = dot(sn,rd);
+                if (cosine<=0.0) { continue; }
+                // Smith G1 on the outgoing leg. The split-sum BRDF in the
+                // surface pass supplies Fresnel and total specular energy.
+                weight = 2.0*cosine/(cosine+sqrt(alpha*alpha+(1.0-alpha*alpha)*cosine*cosine));
             }
-            refl += (1.0 - refl.a) * opacity * vec4<f32>(color, 1.0);
-            if (refl.a >= 0.999) { break; }
+            refl += trace_gloss(ro,rd)*weight;
+            total += weight;
         }
+        // Uncovered samples retain their share of the prefiltered sky.
+        refl /= max(0.00001,total);
     }
     if (frame.ray_history!=0u && rough>0.05 && refl.a>0.0) {
         refl = ray_filter(world,refl,rough);

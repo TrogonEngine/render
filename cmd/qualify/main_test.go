@@ -24,3 +24,26 @@ func TestCheckAdapters(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeGraphicsCoverage(t *testing.T) {
+	for _, backend := range []string{"Vulkan", "DX12", "Metal"} {
+		byPkg := map[string]map[string]int{}
+		for _, s := range nativeSuites(backend) {
+			names := map[string]int{}
+			byPkg[s.pkg] = names
+			for _, test := range s.tests {
+				names[test]++
+			}
+		}
+		for pkg, required := range map[string][]string{
+			".":           {"Test" + backend + "ComputeParity", "TestAutomaticGISettleAndUnload", "TestShadowedFogBeams", "TestGlossyReflection", "TestFrostedPanes", "TestSkinDiffusion", "TestCharacterOptics", "TestTemporalTransparentLayers", "TestTemporalTransparentTransitions", "TestTemporalTransparentMixed"},
+			"./dynamicgi": {"Test" + backend + "ProbeEnvironment"},
+		} {
+			for _, name := range required {
+				if byPkg[pkg][name] != 1 {
+					t.Errorf("%s needs one %s in %s", backend, name, pkg)
+				}
+			}
+		}
+	}
+}

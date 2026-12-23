@@ -12,12 +12,17 @@ import (
 )
 
 // GIConfig controls automatic probe updates in Render. Quality selects the
-// grid density. Zero numeric settings use 64 rays, 3 hits and 32 probes/frame.
+// grid density. Zero settings use 64 rays, 3 hits, 4 sweeps and 32 probes/frame.
 type GIConfig struct {
 	Enabled                    bool
 	Quality                    string
 	Rays, Bounces, ProbeBudget int
 	Specular                   bool
+	// Sweeps sets visits per probe for a settled scene, from 1 to 16.
+	// Even counts complete pairs of complementary ray sets.
+	Sweeps int
+	// DisableSky excludes environment light from escaped probe paths.
+	DisableSky bool
 	// AutoProxies simplifies dense opaque rigid meshes for bounce light
 	// when a frame does not already supply an authored proxy model.
 	AutoProxies bool
@@ -40,6 +45,12 @@ func (c GIConfig) normalized() (GIConfig, error) {
 	}
 	if c.Bounces == 0 {
 		c.Bounces = 3
+	}
+	if c.Sweeps == 0 {
+		c.Sweeps = dynamicgi.DefaultSweeps
+	}
+	if c.Sweeps < 1 || c.Sweeps > dynamicgi.MaxSweeps {
+		return c, fmt.Errorf("render: GI requires 1–%d sweeps", dynamicgi.MaxSweeps)
 	}
 	if c.ProbeBudget == 0 {
 		c.ProbeBudget = 32
@@ -245,6 +256,8 @@ func (r *Renderer) updateAutomaticGI(p *gfx.FramePacket) error {
 		}
 		g.scene = s
 		g.src.Specular = c.Specular
+		g.src.Sky = !c.DisableSky
+		g.src.Sweeps = c.Sweeps
 	}
 	g.seed = p.Environment.Irradiance
 	defer func() { g.seed = nil }()

@@ -235,6 +235,11 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		return material{}, fmt.Errorf("render: invalid wind displacement for material %q", d.Label)
 	}
 	o := p.Optics
+	if o.Strand || o.IrisDepth != 0 {
+		if (shader != LitShader && d.Surface == nil) || features&LitUnlit != 0 || p.GlassIOR != 0 {
+			return material{}, fmt.Errorf("render: material %q needs lit PBR without glass for strand or iris optics", d.Label)
+		}
+	}
 	sin, cos := math.Sincos(float64(o.AnisotropyRotation))
 	u := gpuMaterial{
 		Dielectric:   o.DielectricF0.Vec4(orOne(o.Transmission)),
@@ -264,6 +269,14 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	}
 	if o.PackedGlass {
 		u.UvSets[3] |= 2
+	}
+	if o.Strand {
+		u.UvSets[3] |= 4
+	}
+	// The high half of the mode word stores the iris recess in UV units.
+	// These are uniform branches so skinned and morphed meshes reuse PBR.
+	if o.IrisDepth > 0 {
+		u.UvSets[3] |= max(1, uint32(o.IrisDepth*65535+0.5)) << 16
 	}
 	// A BC5 normal has no Z channel, including after software decode.
 	if d.NormalXY {

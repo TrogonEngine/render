@@ -5,12 +5,49 @@ Use the same parameters on a runtime `gfx.MaterialParams` or the corresponding l
 - Wetness darkens diffuse colour and smooths the surface. Clearcoat adds a smooth dielectric layer. Sheen adds a grazing cloth lobe. Set each from 0 to 1.
 - `Params.Optics` controls the coat roughness, normalized sheen tint and roughness, rotation of the anisotropy in radians, and the transmitted fraction of a glass material. Zero transmission on a runtime material with a positive glass IOR defaults to full transmission. Set `UseDielectricF0` to supply RGB reflectance at normal incidence. Otherwise opaque dielectrics use 0.04 and glass derives reflectance from its IOR.
 - Anisotropy stretches the GGX highlight along the mesh tangent. Negative values exchange axes. The range is −1 to 1.
-- Subsurface specifies RGB scattering distances in metres. The shader splits diffuse energy between the two sides using a normalized diffusion profile over the slab thickness. An omitted thickness uses 1 mm for this term. The approximation is local to a fragment.
+- `Subsurface` specifies RGB scattering distances in metres. The shader uses `Thickness` to split diffuse energy between the two sides of the surface. An omitted thickness uses 1 mm. Enable `view.Lens.SkinDiffusion` for spatial scattering on opaque and masked surfaces.
 - Use alpha blend, `glass_ior` between 1 and 3, a positive thickness in metres and RGB absorption per metre for glass or a water surface. For water try 1.333. The ordered pass refreshes one HDR texture between refractive panes. The view uses up to eight snapshots, then subsequent panes share the final snapshot. Depth rejection uses opaque depth. Nearer opaque obstructions, offscreen rays and zero thickness use environment radiance. Ray shadows attenuate by opacity. Enable `Config.TransparentShadows` for raster coverage with a stable per-texel threshold. `NoCastShadows` opts a material out.
 
 - For clear windows with negligible displacement, set `gfx.MaterialDesc.Features` to `[]string{"THIN_GLASS"}`, use `AlphaBlend` and set `GlassIOR` to 1.52. Use white RGBA for full coverage. The shader reflects the sky or local probe from both faces of a single sheet and blends it over the existing scene without an HDR copy. Roughness blurs the reflection, RGB tints it and alpha scales coverage. Leave thickness, absorption and clearcoat at zero. Set `NoCastShadows` for clear glazing.
 
 Enable **Order-independent transparency** in Studio's GPU pipeline settings or set `Config.OrderIndependentTransparency`. The single-sample RGBA16F accumulator costs eight bytes per allocated pixel. It adds optical depths and combines radiance as a homogeneous mixture, retaining the product of the layers' transmittances. Strongly separated opaque-looking layers can lose depth ordering. Additive lights draw after the mixture. Multiple refractive panes, explicit billboard layers or custom material shaders select the ordered pass for the view. Defocus uses opaque depth.
+
+## Character materials
+
+Start with `appearance.FacialMaterials()` from the characters module.
+
+**Skin.** The skin preset uses scattering distances of 3.5, 1.4 and 0.65 mm
+and an 8 mm thickness. With `SkinDiffusion` enabled, a screen-space filter
+integrates a two-exponential profile over four rings around each pixel.
+The filter compares depth and scattering profiles before sharing light.
+Set a channel's distance to zero to keep that channel sharp.
+
+This pass uses up to 16 neighbouring samples within 24 render pixels.
+The HDR target stores a four-bit distance per channel in half-octaves
+from about 0.09 to 11.3 mm and a two-bit estimate of the diffuse fraction.
+Pure highlights and emission stay local. Mixed pixels can soften some
+specular detail, and off-screen surfaces cannot contribute.
+
+**Eyes.** `appearance.BuildEye(0.012, 48)` creates three meshes looking along
+local +Z. Attach all three to the eye joint. Use the `eye` material for
+the sclera, `iris` for the disk and `cornea` for the convex transparent shell.
+For a coloured texture from `appearance.Iris`, set the iris base colour
+to white and bind the uploaded texture as `Textures.BaseColor`. The iris
+shader refracts the viewing direction into the eye and shifts the texture
+while keeping the outer ring fixed. `Params.Optics.IrisDepth`
+(`optics.iris_depth`) is the recess divided by iris diameter, from 0 to 0.5.
+The preset uses 0.18. Zero disables the effect.
+
+**Hair, fur and brows.** Use `groom.Material` with either `groom.Tubes` or
+`groom.Cards`. For another mesh, set `Params.Optics.Strand`
+(`optics.strand`) and run UV0's U coordinate from root to tip.
+The shader recovers the strand direction from the deformed surface,
+falling back to the mesh tangent for a degenerate UV gradient. Base
+colour controls pigment and roughness broadens the reflection,
+transmission and internal reflection lobes. Sun, point and spot lights
+use these lobes. Area lights keep the surface approximation.
+
+Use separate lit PBR materials for strands, irises and glass.
 
 ## Thin cables
 

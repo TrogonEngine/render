@@ -16,6 +16,12 @@ import (
 //go:embed probes.wgsl
 var probeShader string
 
+// ComputeFiltered rotates and averages one ray set per sweep.
+const (
+	DefaultSweeps = 4
+	MaxSweeps     = 16
+)
+
 // Byte strides of Node and Triangle in probes.wgsl.
 const (
 	nodeStride     = 48
@@ -35,6 +41,7 @@ type compute struct {
 	out                  gfx.BufferID
 	outSize              uint64
 	filtered             bool
+	sweeps               int
 	submitted            gfx.SubmissionIndex
 	dirty                bool  // Entire tree, including all triangles.
 	nodes, tris          []int // Refit indices pending a successful submit.
@@ -116,13 +123,14 @@ func (c *compute) close() error {
 }
 
 func (c *compute) configure(s *Scene, out gfx.BufferID) error {
+	size := uint64(s.world.sky.size())
 	sizes := [6]uint64{
-		80 + 64*uint64(max(1, len(s.world.lamps))),
+		144 + 64*uint64(max(1, len(s.world.lamps))),
 		nodeStride * uint64(max(1, c.nodeCount(&s.world))),
 		triangleStride * uint64(max(1, len(s.world.tris))),
 		16 * uint64(len(s.grid.dirs)),
 		48 * uint64(len(s.grid.base)),
-		4 * uint64(max(1, len(s.world.textures))),
+		4*uint64(max(1, len(s.world.textures))) + 6*8*size*size,
 	}
 	// An empty scene and a single triangle share minimum buffer sizes,
 	// but only the latter needs build passes and sort storage.
@@ -279,6 +287,13 @@ func (c *compute) upload(s *Scene, budget int) error {
 	c.word(uint32(len(g.dirs)))
 	c.row(w.sun.Direction.Mul(-1), uint32(s.bounces))
 	c.row(w.sun.Color, uint32(c.nodeCount(w)))
+	c.row(w.sky.Zenith, 0)
+	c.row(w.sky.Horizon, 0)
+	c.row(w.sky.Ground, 0)
+	c.word(math.Float32bits(w.sky.gain))
+	c.word(w.sky.size())
+	c.word(uint32(c.sweeps*len(g.base) - g.pending))
+	c.word(uint32(c.sweeps))
 	for _, l := range w.lamps {
 		c.row(l.Position, math.Float32bits(l.range2))
 		c.row(l.Color, math.Float32bits(l.Intensity))
@@ -349,6 +364,11 @@ func (c *compute) upload(s *Scene, budget int) error {
 		for _, x := range w.textures {
 			c.word(x)
 		}
+		if w.sky.cube != nil {
+			for _, face := range w.sky.cube.Specular[0] {
+				c.scratch = append(c.scratch, face...)
+			}
+		}
 		return c.write(5, 0)
 	}
 	return nil
@@ -362,7 +382,8 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 	return s.computeProbes(dev, out, p, src, budget, reset, false)
 }
 
-// ComputeFiltered rotates samples over four sweeps, averages stable lighting
+// ComputeFiltered rotates samples over Sources.Sweeps visits (default four),
+// averages the samples belonging to the current scene only
 // and records six axis distances and up to four angled blocker planes.
 // The buffer contains 48 bytes of SH per probe followed by 48 bytes of
 // history per probe. Zero the history when initializing or resetting out.
@@ -375,6 +396,16 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 	g := s.grid
 	if dev == nil || out == 0 || p == nil || budget < 1 {
 		return g.pending, 0, fmt.Errorf("dynamicgi: expected device, output buffer, packet and positive probe budget")
+	}
+	sweeps := 1
+	if filtered {
+		sweeps = src.Sweeps
+		if sweeps == 0 {
+			sweeps = DefaultSweeps
+		}
+		if sweeps < 1 || sweeps > MaxSweeps {
+			return g.pending, 0, fmt.Errorf("dynamicgi: expected 1 to %d sweeps", MaxSweeps)
+		}
 	}
 	if s.gpu == nil {
 		c, err := newCompute(dev)
@@ -389,8 +420,8 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 		return g.pending, 0, fmt.Errorf("dynamicgi: close scene before changing device")
 	}
 	c := s.gpu
-	if reset || c.out != out || c.filtered != filtered {
-		c.filtered = filtered
+	if reset || c.out != out || c.filtered != filtered || c.sweeps != sweeps {
+		c.filtered, c.sweeps = filtered, sweeps
 		s.restartProbes()
 	}
 	if err := s.prepare(p, src, budget); err != nil {
