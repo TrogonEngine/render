@@ -89,6 +89,9 @@ func (r *Renderer) fillLens(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 	if v.Optics.Gain > 0 && finite(v.Optics.Gain) {
 		f.Env[1] *= v.Optics.Gain
 	}
+	if r.cfg.ToneCurve == ToneAgX {
+		f.Grade[0] = 1
+	}
 	f.Optics = mgl32.Vec4{v.Optics.Distortion, v.Optics.Glare, v.Optics.Meter}
 	if v.Optics.UseCurve {
 		f.Optics[3] = 1

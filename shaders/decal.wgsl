@@ -161,14 +161,16 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     let reflected = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, rough * frame.env.z).rgb * intensity * occ;
     let nv = clamp(dot(n, v), 0.0, 1.0);
     let ab = textureSampleLevel(brdf_lut, clamp_sampler, vec2<f32>(nv, rough), 0.0).rg;
-    color = color + reflected * (f0 * ab.x + ab.y);
+    var layers: Layers;
+    layers.recovered = recovered_specular(f0, ab);
+    color = color + reflected * (f0 * ab.x + ab.y) * (vec3<f32>(1.0) + layers.recovered);
 
     let view_dist = -(frame.view * at).z;
     let spin = shadow_spin(in.clip.xy);
     let sun_l = -frame.sun_dir.xyz;
     if (dot(n, sun_l) > 0.0) {
         let sun_vis = sun_shadow(world, geometric, view_dist, spin) * screen.y;
-        color = color + shade(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough);
+        color = color + shade(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough, layers.recovered);
     }
     let cl = clusters[cluster_of(in.clip.xy, view_dist)];
     var left=select(1024u,frame.pixel_lights,frame.pixel_lights>0u);
@@ -177,7 +179,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         for (var bits = light_index[cl.x + word]; bits != 0u && left>0u; bits = bits & (bits - 1u)) {
             left--;
             let k = word * 32u + firstTrailingBit(bits);
-            color = color + point_light(k, world, n, v, diffuse, f0, rough, spin, vec4<f32>(0.0), Layers());
+            color = color + point_light(k, world, n, v, diffuse, f0, rough, spin, vec4<f32>(0.0), layers);
         }
     }
     return vec4<f32>(color, opacity);

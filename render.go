@@ -103,6 +103,7 @@ type Config struct {
 	// means DefaultDeferredBytes.
 	DeferredBytes uint64
 	Display       Display
+	ToneCurve     ToneCurve         // empty means ToneACES
 	ColorFormat   gfx.TextureFormat // offscreen view outputs; 0 means RGBA8Unorm
 	MaxVariants   int               // per shader; 0 means DefaultMaxVariants
 	Logger        *slog.Logger      // nil means slog.Default()
@@ -409,6 +410,12 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 		cfg.Display = Display{PaperWhite: 203, Peak: 1000, UI: 160}
 	}
 	if err := cfg.Display.validate(); err != nil {
+		return nil, err
+	}
+	if cfg.ToneCurve == "" {
+		cfg.ToneCurve = ToneACES
+	}
+	if err := cfg.ToneCurve.validate(); err != nil {
 		return nil, err
 	}
 	if cfg.ColorFormat == gfx.FormatUndefined {

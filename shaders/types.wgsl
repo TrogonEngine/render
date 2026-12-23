@@ -85,7 +85,7 @@ struct Frame {
     previous_clip: mat4x4<f32>, // current clip to previous clip, including world origin changes
     shutter: vec4<f32>, // open fraction, max streak pixels, protected depth, sample pairs
     defocus: vec4<f32>, // focal depth, radius at infinity in output pixels
-    grade: vec4<f32>, // reserved, contrast, vibrance
+    grade: vec4<f32>, // tone curve (0 ACES, 1 AgX), contrast, vibrance, skin diffusion
     air_filter: vec4<f32>,
     temporal_clip: mat4x4<f32>, // current stable clip space to prior stable clip space
     temporal_jitter: vec4<f32>, // XY current, ZW previous raster shift in NDC

@@ -357,7 +357,8 @@ fn fs_main(in: LitOut) ->
     }
     let nv = clamp(dot(n, v), 0.0, 1.0);
     let ab = textureSampleLevel(brdf_lut, clamp_sampler, vec2<f32>(nv, rough), 0.0).rg;
-    color = color + reflected * (f0 * ab.x + ab.y);
+    layers.recovered = recovered_specular(f0, ab);
+    color = color + reflected * (f0 * ab.x + ab.y) * (vec3<f32>(1.0) + layers.recovered);
 
     let view_dist = -(frame.view * vec4<f32>(in.world, 1.0)).z;
     let spin = shadow_spin(in.clip.xy);

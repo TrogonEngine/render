@@ -99,8 +99,8 @@ func (p *Plugin) rebuildAfterLoss(app *core.App) error {
 	if err != nil {
 		return fmt.Errorf("render: rebuilding the renderer: %w", err)
 	}
-	// Post-process volumes contain no device handles.
-	r.post = p.r.post
+	// These settings contain no device handles.
+	r.post, r.cfg.ToneCurve = p.r.post, p.r.cfg.ToneCurve
 	p.r = r
 	app.SetResource[gfx.Renderer](r)
 	return nil
