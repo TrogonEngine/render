@@ -10,7 +10,7 @@ import (
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
-	"github.com/trogonengine/render/internal/gpupolicy"
+	"github.com/trogonengine/render/internal/physical"
 	"github.com/trogonengine/render/testscene"
 )
 
@@ -155,7 +155,7 @@ func TestTemporalAdapterOutput(t *testing.T) {
 }
 
 func physicalAdapter(c gfx.Caps) bool {
-	return gpupolicy.PhysicalAdapter(c.DeviceType.String(), c.Adapter)
+	return physical.Adapter(c.DeviceType.String(), c.Adapter)
 }
 
 func TestPhysicalAdapter(t *testing.T) {
