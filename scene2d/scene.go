@@ -1,7 +1,7 @@
-// Package scene2d is a 2D scene drawn beside the 3D renderer: sprites in
-// world units, an orthographic camera that maps them to a view's pixels at
-// an integer or fractional scale, draw order by layer, hit testing and a
-// pointer that drags sprites.
+// Package scene2d is a 2D scene drawn beside the 3D renderer: sprites and
+// tile maps in world units, an orthographic camera that maps them to a
+// view's pixels at an integer or fractional scale, draw order by layer,
+// hit testing and a pointer that drags sprites.
 //
 // The scene draws through [Pass], an overlay after tone mapping, so it
 // works alone (a view with nothing 3D in it) and over a 3D scene. Hit
@@ -78,12 +78,14 @@ func (c Camera) Pixels(r Rect) image.Rectangle {
 
 func (Camera) snap(v float32) int { return int(math.Floor(float64(v) + 0.5)) }
 
-// Scene is a list of sprites seen through a camera, and the pointer's drag.
+// Scene is a list of sprites and tile maps seen through a camera, and the
+// pointer's drag.
 type Scene struct {
 	Scroll        [2]float32
 	Grade         Grade
 	Width, Height float32 // the world's size, which Fit shows
 	Sprites       []Sprite
+	TileMaps      []TileMap // drawn by [Pass.Show]
 	Camera        Camera
 
 	order          []int
