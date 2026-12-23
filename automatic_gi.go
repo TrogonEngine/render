@@ -12,13 +12,13 @@ import (
 )
 
 // GIConfig controls automatic probe updates in Render. Quality selects the
-// grid density. Zero settings use 64 rays, 3 hits, 4 sweeps and 32 probes/frame.
+// grid density. Zero settings use 64 rays, 3 hits, 16 sweeps and 32 probes/frame.
 type GIConfig struct {
 	Enabled                    bool
 	Quality                    string
 	Rays, Bounces, ProbeBudget int
 	Specular                   bool
-	// Sweeps sets visits per probe for a settled scene, from 1 to 16.
+	// Sweeps sets visits per probe for a settled scene, from 1 to 32.
 	// Even counts complete pairs of complementary ray sets.
 	Sweeps int
 	// DisableSky excludes environment light from escaped probe paths.

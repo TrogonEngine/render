@@ -22,6 +22,7 @@ const RT_STACK: u32 = 32u;
 const BOX_MISS: f32 = 3.0e38;
 const RT_FAR: f32 = 1e4;
 const AO_REACH: f32 = 1.0;
+const AO_RAYS: u32 = 2u;
 
 struct Hit {
     t: f32,
@@ -316,6 +317,27 @@ fn cone_dir(axis: vec3<f32>, tan_half: f32, r: vec2<f32>) -> vec3<f32> {
     return normalize(axis + (t * cos(a) + b * sin(a)) * rad);
 }
 
+// A cosine-weighted direction around n.
+fn cosine_dir(n: vec3<f32>, r: vec2<f32>) -> vec3<f32> {
+    let t = normalize(select(cross(n, vec3<f32>(0.0, 1.0, 0.0)), cross(n, vec3<f32>(1.0, 0.0, 0.0)), abs(n.y) > 0.9));
+    let b = cross(n, t);
+    let a = r.y * 6.2831853;
+    return normalize((t * cos(a) + b * sin(a)) * sqrt(r.x) + n * sqrt(max(0.0001, 1.0 - r.x)));
+}
+
+// Sample k of count at a cell. The 4x4 cells around any point share out one
+// evenly spread set, which the resolve averages in full: no noise remains.
+// Temporal anti-aliasing also turns the set from frame to frame.
+fn tile_sample(cell: vec2<u32>, k: u32, count: u32) -> vec2<f32> {
+    let x = cell.x & 3u;
+    let y = cell.y & 3u;
+    let q = x ^ y;
+    let order = ((q & 1u) << 3u) | ((y & 1u) << 2u) | (q & 2u) | (y >> 1u);
+    let i = order + 16u * k;
+    let turn = fract(8.0 * frame.temporal_jitter.x * min(frame.viewport.x, frame.output_size.x) * 0.618033989);
+    return vec2<f32>((f32(i) + 0.5) / f32(16u * count), fract(f32(i) * 0.618033989 + turn));
+}
+
 #include "rt_hybrid.wgsl"
 
 // Stretch the visible hemisphere to sample GGX microfacet normals. A
@@ -421,14 +443,16 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var sun = 1.0;
     let to_sun = -frame.sun_dir.xyz;
     if (dot(to_sun, to_sun) > 0.0 && dot(n, to_sun) > 0.0) {
-        let dir = cone_dir(normalize(to_sun), frame.soft.x * 0.5, hash2(id.xy, 1u));
+        let dir = cone_dir(normalize(to_sun), frame.soft.x * 0.5, tile_sample(id.xy, 0u, 1u));
         sun = visibility(o, dir, RT_FAR, false);
     }
-    // Ambient occlusion: a cosine-weighted ray a metre long (the resolve
-    // averages neighbours).
-    let ao_dir = cone_dir(n, 1e3, hash2(id.xy, 2u)); // a very wide cone: close to cosine-weighted
-    let ao = visibility(o, ao_dir, AO_REACH, true);
-    rt_out[i] = pack4x8unorm(vec4<f32>(ao * ao, sun, nv.xy*0.5+0.5));
+    // Ambient occlusion: cosine-weighted rays a metre long.
+    var ao = 0.0;
+    for (var k = 0u; k < AO_RAYS; k++) {
+        let open = visibility(o, cosine_dir(n, tile_sample(id.xy, k, AO_RAYS)), AO_REACH, true);
+        ao += open * open;
+    }
+    rt_out[i] = pack4x8unorm(vec4<f32>(ao / f32(AO_RAYS), sun, nv.xy*0.5+0.5));
 
     // The mirror reflection, for glossy surfaces only: a ray from the eye
     // finds the surface (its roughness and smooth normal), and the

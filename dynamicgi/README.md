@@ -57,7 +57,7 @@ lights and animation poses already supplied by the engine.
 ```go
 cfg.DynamicGI = render.GIConfig{
     Enabled: true, Quality: "medium", Rays: 64, Bounces: 3, ProbeBudget: 32,
-    Sweeps: 4,
+    Sweeps: 32,
 }
 r, err := render.New(dev, cfg)
 ```
@@ -67,16 +67,34 @@ probe visits and whether automatic updates ran on the last frame.
 `r.Settled(revision)` includes those visits in `PendingProbes`. Hold a
 scene still while waiting for a converged capture. Automatic GI skips
 meshes and materials destroyed after the packet was extracted. With built-in
-passes on Vulkan, DX12 or Metal, each changed scene schedules four sweeps
-by default. Set `Sweeps` from 1 to 16. Each pair
-rotates the ray set by half a turn to cancel directional bias in uniform
-lighting. The second pair uses a different tilt to sample between the
-first pair's latitudes. Each probe replaces its previous lighting on the
+passes on Vulkan, DX12 or Metal, each changed scene schedules 32 sweeps
+by default. Set `Sweeps` from 1 to 32. Fewer settle sooner and submit less
+work, but leave patches of light on the walls. The sweeps share one evenly
+spread sequence of directions, so each fills the gaps left by those before
+it. Rays come in opposite pairs to cancel directional bias in uniform
+lighting. Each probe replaces its previous lighting on the
 first visit after an edit. Subsequent visits average all samples from
 the new scene, including rare hits on small emitters. An unchanged
 scene stops submitting work after `Sweeps × probe count` visits. Each
 dispatch can visit a given probe at most once. Repeated edits keep the
 cursor moving but can prevent averaging.
+
+Screen-space and ray-traced ambient occlusion only darken probe light in
+tight creases. The probes already hold the shade of larger shapes.
+
+A probe inside a solid gathers the light around it. Where every other probe
+is hidden, such as under a ball, a share of that light keeps the shadow from
+turning black. This needs a closed mesh with outward faces and a
+single-sided material.
+
+A surface only hides probes past its plane if open space lies behind it
+within a cell. Round objects and steps would otherwise get spots and dark
+lines. Light can therefore reach a little way around the outer corner of a
+thick block, by less than a cell.
+
+Lamps and the sun light a surface as strongly as they do in the raster
+passes: a white surface facing a light of intensity 1 from a metre away has
+radiance 1. Bounced light keeps its true ratio to direct light.
 
 Escaping rays collect environment radiance. The tracer samples mip zero
 of `Environment.IBL` when supplied, otherwise the procedural sky or the

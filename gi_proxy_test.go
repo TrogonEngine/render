@@ -140,7 +140,7 @@ func TestVulkanGIProxyBurst(t *testing.T) {
 			t.Fatalf("GI work %+v, remaining %d active %t", work, left, on)
 		}
 	}
-	const visits = 4 * 7 * 4 * 7
+	const visits = 32 * 7 * 4 * 7
 	check(2, visits-2)
 	s.p.Sun.Color = mgl32.Vec3{.15, .15, .15}
 	check(16, visits-16)

@@ -137,7 +137,8 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     let diffuse = base.rgb * (1.0 - metallic);
     let f0 = mix(vec3<f32>(0.04), base.rgb, metallic);
     let screen = screen_shadows(in.clip.xy);
-    let occ = select(1.0, mix(1.0, occ_tex, material.params.w), (channels & 16u) != 0u) * screen.x;
+    let own = select(1.0, mix(1.0, occ_tex, material.params.w), (channels & 16u) != 0u);
+    let occ = own * screen.x;
 
     var color = select(vec3<f32>(0.0), material.emissive.rgb * emissive, (channels & 32u) != 0u);
     var intensity = frame.env.x;
@@ -151,19 +152,19 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         intensity = intensity * p.center_intensity.w;
     }
     let sky = textureSampleLevel(env_irradiance, clamp_sampler, n, layer, 0.0).rgb * intensity;
-    var ambient = sky;
+    var ambient = sky * screen.x;
     if (frame.gi_min.w > 0.5) {
         let outside = max(max(frame.gi_min.xyz - world, world - frame.gi_max.xyz), vec3<f32>(0.0));
         let inside = clamp(1.0 - length(outside) * 2.0, 0.0, 1.0);
         if (inside > 0.0) {
-            ambient = mix(ambient, gi_irradiance(world, n), inside);
+            ambient = mix(ambient, gi_irradiance(world, n) * gi_occlusion(screen.x), inside);
         }
     }
-    var ambient_light = ambient * occ;
+    var ambient_light = ambient * own;
     var openness = 1.0;
     if (frame.soft.w > 1.5) {
         let traced = pixel_indirect(in.clip.xy, n);
-        ambient_light = mix(ambient_light, traced.rgb * (occ / max(screen.x, 0.0001)), traced.a);
+        ambient_light = mix(ambient_light, traced.rgb * own, traced.a);
         openness = mix(1.0, traced_openness(traced.rgb, sky), traced.a);
     }
     color = color + ambient_light * diffuse;

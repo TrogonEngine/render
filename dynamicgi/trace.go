@@ -169,7 +169,8 @@ func intersect(origin, dir mgl32.Vec3, limit float32, faces []face, skip int) (i
 }
 
 // radiance computes outgoing diffuse radiance at the first visible hit.
-// It uses the same smooth inverse-square window and spot cone as the PBR pass.
+// It uses the same units (no 1/pi), smooth inverse-square window and spot cone
+// as the PBR pass.
 func radiance(at, dir mgl32.Vec3, faces []face, lamps []emitter) mgl32.Vec3 {
 	i, dist := intersect(at, dir, math.MaxFloat32, faces, -1)
 	if i < 0 {
@@ -209,7 +210,7 @@ func radiance(at, dir mgl32.Vec3, faces []face, lamps []emitter) mgl32.Vec3 {
 		if blocker, _ := intersect(position, toLight, length, faces, i); blocker >= 0 {
 			continue
 		}
-		gain := n.Dot(toLight) * l.Intensity * window * window * lobe / (math.Pi * max(1e-4, d2+l.spread))
+		gain := n.Dot(toLight) * l.Intensity * window * window * lobe / max(1e-4, d2+l.spread)
 		for k := range 3 {
 			out[k] += gain * l.Color[k] * s.Albedo[k]
 		}
