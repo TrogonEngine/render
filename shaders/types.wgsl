@@ -138,6 +138,7 @@ struct Material {
     dielectric: vec4<f32>,     // RGB normal-incidence reflectance, transmission fraction
     fibre: vec4<f32>,          // normalized sheen tint and roughness
     coating: vec4<f32>,        // tangent rotation cos/sin, coat roughness, custom dielectric flag
+    film: vec4<f32>,           // thin film strength, IOR and thickness in nanometres
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children

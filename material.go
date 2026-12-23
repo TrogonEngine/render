@@ -295,6 +295,12 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 		Alpha:        mgl32.Vec4{p.AlphaCutoff, 0, 0, p.GlassIOR},
 		UvSets:       [4]uint32{uint32(d.Textures.UV1)},
 	}
+	if o.Film > 0 {
+		u.Film = mgl32.Vec4{o.Film, o.FilmIOR, o.FilmThickness, 0}
+		if o.FilmIOR == 0 {
+			u.Film[1] = 1.3
+		}
+	}
 	if o.UseDielectricF0 {
 		u.Coating[3] = 1
 	} else {

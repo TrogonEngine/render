@@ -10,6 +10,7 @@
 #include "coverage.wgsl"
 #include "optical_weight.wgsl"
 #include "pbr.wgsl"
+#include "thin_film.wgsl"
 #include "pixel_gi_sample.wgsl"
 #include "character.wgsl"
 #include "fog.wgsl"
@@ -302,7 +303,10 @@ fn fs_main(in: LitOut) ->
         rough=mix(rough,mix(min(rough,0.19),0.075,pooling),layers.finish.x);
     }
     let diffuse = cover_color * ((1.0 - cover_metal) * (1.0 - 0.45 * layers.finish.x));
-    let f0 = mix(dielectric_f0, cover_color, cover_metal);
+    var f0 = mix(dielectric_f0, cover_color, cover_metal);
+    if (material.film.x > 0.0) {
+        f0 = film_f0(min(1.0, abs(dot(n, normalize(frame.camera_pos.xyz - in.world)))), f0, material.film);
+    }
     let screen = select(screen_shadows(in.clip.xy), vec2<f32>(1.0), material.alpha.z < 0.0);
     let occ = occlusion * screen.x;
     var indirect_n=n;
@@ -366,8 +370,16 @@ fn fs_main(in: LitOut) ->
     let r = (eta - 1.0) / (eta + 1.0);
     let edge = 1.0 - min(1.0, abs(dot(n,v)));
     let f = select(0.0, r*r + (1.0-r*r)*pow(edge,5.0), eta > 1.0);
-    let coverage = opacity * (2.0*f / (1.0+f));
-    let pane = surface_fog(reflected * albedo, in.world);
+    var share = vec3<f32>(2.0*f / (1.0+f));
+    if (material.film.x > 0.0) {
+        // The film covers one face, or is the whole pane at an IOR of 1.
+        let front = film_fresnel(1.0 - edge, vec3<f32>(r*r), material.film);
+        let past = vec3<f32>(1.0) - front;
+        share = mix(share, front + past*past*f / (vec3<f32>(1.0) - front*f), material.film.x);
+    }
+    let most = max(max(share.r, share.g), max(share.b, 1e-6));
+    let coverage = opacity * most;
+    let pane = surface_fog(reflected * albedo * (share / most), in.world);
     if (frame.optical_blend != 0u) {
         let optical = optical_weight(pane, coverage);
         return material_color(optical.rgb, optical.a, mask);
@@ -470,7 +482,10 @@ fn fs_main(in: LitOut) ->
         transmitted *= exp(-material.transmission.rgb * path);
         let f = (ior - 1.0) / (ior + 1.0);
         let glass_f0 = select(vec3<f32>(f*f) * coat_maps.z, dielectric_f0, material.coating.w > 0.5);
-        let fresnel = f_schlick(glass_f0, clamp(cosine,0.0,1.0));
+        var fresnel = f_schlick(glass_f0, clamp(cosine,0.0,1.0));
+        if (material.film.x > 0.0) {
+            fresnel = mix(fresnel, film_fresnel(clamp(cosine,0.0,1.0), glass_f0, material.film), material.film.x);
+        }
         let glass_color = emission + mix(transmitted * albedo, reflected, fresnel);
         color = mix(color, glass_color, material.dielectric.w * glass_maps.x);
     }
