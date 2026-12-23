@@ -112,6 +112,7 @@ type Config struct {
 	// means DefaultDeferredBytes.
 	DeferredBytes uint64
 	Display       Display
+	ToneCurve     ToneCurve         // empty means ToneACES
 	ColorFormat   gfx.TextureFormat // offscreen view outputs; 0 means RGBA8Unorm
 	MaxVariants   int               // per shader; 0 means DefaultMaxVariants
 	Logger        *slog.Logger      // nil means slog.Default()
@@ -212,6 +213,11 @@ type Config struct {
 	// supports it. Scene updates are queued ahead of the tracing pass.
 	// Ray tracing must also be enabled on the packet or quality preset.
 	HardwareRayQueries bool
+	// PixelGI traces indirect diffuse light for every pixel while ray
+	// tracing is on, instead of taking it from the sky or an irradiance
+	// volume. It takes about 36 bytes of GPU memory per pixel of a view's
+	// scene resolution. See docs/pixel-gi.md.
+	PixelGI bool
 	// GeometryStreaming and VirtualTextures opt scene assets into paged uploads.
 	GeometryStreaming, VirtualTextures bool
 	// AutoInstanceIndex builds a background spatial index for large,
@@ -320,7 +326,8 @@ type Renderer struct {
 	mirror                    []bool                        // each instance's transform mirrors (negative determinant) this frame
 	spheres                   []mgl32.Vec4                  // each instance's world bounding sphere this frame
 	rt                        rtScene                       // ray tracing
-	gi                        giState                       // the irradiance volume
+	pixelGI                   pixelGIPipelines
+	gi                        giState // the irradiance volume
 	decals                    decalState
 	dev                       gfx.Device
 	limits                    gfx.Limits
@@ -419,6 +426,12 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 		cfg.Display = Display{PaperWhite: 203, Peak: 1000, UI: 160}
 	}
 	if err := cfg.Display.validate(); err != nil {
+		return nil, err
+	}
+	if cfg.ToneCurve == "" {
+		cfg.ToneCurve = ToneACES
+	}
+	if err := cfg.ToneCurve.validate(); err != nil {
 		return nil, err
 	}
 	if cfg.ColorFormat == gfx.FormatUndefined {
@@ -666,6 +679,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 	}
 	if !r.cfg.DisableRayTracing {
 		keys = append(keys, fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat))
+		if r.cfg.PixelGI || r.allSettings {
+			keys = append(keys, fullscreenKey(pixelGIResolve, 0, hdrFormat))
+		}
 	}
 	for _, k := range keys {
 		switch k.Shader {
@@ -1123,6 +1139,10 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 					h.finish(err == nil && !r.incomplete && h.next.camera.frame == r.stats.Frames)
 				}
 			}
+		}
+
+		for i := range r.views {
+			r.views[i].indirect.finish(r.stats.Frames, err == nil && !r.incomplete)
 		}
 
 		// A failed or skipped frame submits nothing. Objects it deferred
@@ -1882,6 +1902,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 			return err
 		}
 	}
+	if err := r.preparePixelGI(t, i); err != nil {
+		return err
+	}
 	r.cur = t
 	r.stats.SceneSamples = 1
 	if t.msColor != 0 {
@@ -1893,6 +1916,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	r.fillViewFrame(p, v, t)
+	if err := t.indirect.upload(r, t, v); err != nil {
+		return err
+	}
 	if err := r.resident.dispatch(r, t); err != nil {
 		return err
 	}
@@ -2104,6 +2130,7 @@ func (r *Renderer) Close() error {
 		r.Defer(id.Resource())
 	}
 	r.rt.free(r)
+	r.pixelGI.free(r)
 	r.gi.free(r)
 	r.feedback.free(r)
 	r.effects.free(r)

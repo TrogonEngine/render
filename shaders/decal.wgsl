@@ -5,6 +5,7 @@
 #include "lit_pass.wgsl"
 #include "material.wgsl"
 #include "pbr.wgsl"
+#include "pixel_gi_sample.wgsl"
 #include "decal_pass.wgsl"
 
 struct DecalOut {
@@ -149,7 +150,8 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         layer = i32(p.box_min_layer.w);
         intensity = intensity * p.center_intensity.w;
     }
-    var ambient = textureSampleLevel(env_irradiance, clamp_sampler, n, layer, 0.0).rgb * intensity;
+    let sky = textureSampleLevel(env_irradiance, clamp_sampler, n, layer, 0.0).rgb * intensity;
+    var ambient = sky;
     if (frame.gi_min.w > 0.5) {
         let outside = max(max(frame.gi_min.xyz - world, world - frame.gi_max.xyz), vec3<f32>(0.0));
         let inside = clamp(1.0 - length(outside) * 2.0, 0.0, 1.0);
@@ -157,18 +159,27 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
             ambient = mix(ambient, gi_irradiance(world, n), inside);
         }
     }
-    color = color + ambient * diffuse * occ;
-    let reflected = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, rough * frame.env.z).rgb * intensity * occ;
+    var ambient_light = ambient * occ;
+    var openness = 1.0;
+    if (frame.soft.w > 1.5) {
+        let traced = pixel_indirect(in.clip.xy, n);
+        ambient_light = mix(ambient_light, traced.rgb * (occ / max(screen.x, 0.0001)), traced.a);
+        openness = mix(1.0, traced_openness(traced.rgb, sky), traced.a);
+    }
+    color = color + ambient_light * diffuse;
+    let reflected = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, rough * frame.env.z).rgb * (intensity * occ * openness);
     let nv = clamp(dot(n, v), 0.0, 1.0);
     let ab = textureSampleLevel(brdf_lut, clamp_sampler, vec2<f32>(nv, rough), 0.0).rg;
-    color = color + reflected * (f0 * ab.x + ab.y);
+    var layers: Layers;
+    layers.recovered = recovered_specular(f0, ab);
+    color = color + reflected * (f0 * ab.x + ab.y) * (vec3<f32>(1.0) + layers.recovered);
 
     let view_dist = -(frame.view * at).z;
     let spin = shadow_spin(in.clip.xy);
     let sun_l = -frame.sun_dir.xyz;
     if (dot(n, sun_l) > 0.0) {
         let sun_vis = sun_shadow(world, geometric, view_dist, spin) * screen.y;
-        color = color + shade(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough);
+        color = color + shade(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough, layers.recovered);
     }
     let cl = clusters[cluster_of(in.clip.xy, view_dist)];
     var left=select(1024u,frame.pixel_lights,frame.pixel_lights>0u);
@@ -177,7 +188,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         for (var bits = light_index[cl.x + word]; bits != 0u && left>0u; bits = bits & (bits - 1u)) {
             left--;
             let k = word * 32u + firstTrailingBit(bits);
-            color = color + point_light(k, world, n, v, diffuse, f0, rough, spin, vec4<f32>(0.0), Layers());
+            color = color + point_light(k, world, n, v, diffuse, f0, rough, spin, vec4<f32>(0.0), layers);
         }
     }
     return vec4<f32>(color, opacity);

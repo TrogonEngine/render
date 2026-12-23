@@ -173,6 +173,11 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 }
 
 func (r *Renderer) stableFrames(p *gfx.FramePacket) int {
+	for i := range p.Views {
+		if r.PixelGIActive(i) {
+			return 1 + pixelGIFrames
+		}
+	}
 	// The first frame can use a centered sample or motion from a previous
 	// camera. Give temporal reconstruction its eight subsequent samples.
 	if r.temporal() {

@@ -2,6 +2,7 @@
 
 Use the same parameters on a runtime `gfx.MaterialParams` or the corresponding lower-case JSON fields in a baked material. The direct sun, point and spot shaders use the detailed lobes. Area lights retain their integrated LTC approximation.
 
+- Rough metals keep the light that bounces between microfacets. The renderer scales direct, area and environment reflections by the energy missing from a single GGX bounce, so a white metal reflects as much light when rough as when smooth. There is no setting.
 - Wetness darkens diffuse colour and smooths the surface. Clearcoat adds a smooth dielectric layer. Sheen adds a grazing cloth lobe. Set each from 0 to 1.
 - `Params.Optics` controls the coat roughness, normalized sheen tint and roughness, rotation of the anisotropy in radians, and the transmitted fraction of a glass material. Zero transmission on a runtime material with a positive glass IOR defaults to full transmission. Set `UseDielectricF0` to supply RGB reflectance at normal incidence. Otherwise opaque dielectrics use 0.04 and glass derives reflectance from its IOR.
 - Anisotropy stretches the GGX highlight along the mesh tangent. Negative values exchange axes. The range is −1 to 1.

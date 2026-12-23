@@ -997,13 +997,19 @@ type rayTraceGroup struct {
 // rtGroup returns the view's trace group, remade when the scene's buffers
 // were replaced.
 func (r *Renderer) rtGroup(t *viewTargets) (gfx.BindGroupID, error) {
+	return r.rayGroup(t, &t.rtTrace, t.rtOut, r.shared.envIrr)
+}
+
+// rayGroup is a cached group of the ray-tracing layout that writes to out
+// and lights rays with env.
+func (r *Renderer) rayGroup(t *viewTargets, slots *[2]rayTraceGroup, out gfx.BufferID, env gfx.TextureID) (gfx.BindGroupID, error) {
 	s := &r.rt
 	prev := 1 - t.taa.write
 	depth := t.taa.frames[prev].color
 	if depth == 0 {
 		depth = r.shared.whiteLinear
 	}
-	slot := &t.rtTrace[prev]
+	slot := &slots[prev]
 	if slot.id != 0 && slot.sceneGen == s.gen && slot.giGen == r.gi.gen && slot.depth == depth && slot.lights == t.lb.lights {
 		return slot.id, nil
 	}
@@ -1012,7 +1018,7 @@ func (r *Renderer) rtGroup(t *viewTargets) (gfx.BindGroupID, error) {
 		return 0, err
 	}
 	b := rtComputeBindings{RtPreviousHdr: t.hdr, RtPreviousDepth: depth, RtPreviousRefl: t.rtRefl, RtLights: t.lb.lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
-		RtInstances: s.instances, RtOut: t.rtOut, RtIrradiance: r.shared.envIrr, RtSampler: r.shared.clampSampler}
+		RtInstances: s.instances, RtOut: out, RtIrradiance: env, RtSampler: r.shared.clampSampler}
 	g, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "rt.trace", Layout: r.lay.rtCompute, Entries: b.entries()})
 	if err != nil {
 		return 0, err
@@ -1057,6 +1063,11 @@ func (p rtPass) Encode(ctx *gfx.PassContext) error {
 	}
 	c.Dispatch(((t.w+1)/2+7)/8, ((t.h+1)/2+7)/8, 1)
 	c.EndPass()
+	if t.indirect.on {
+		if err := t.indirect.encode(ctx, r, t); err != nil {
+			return fmt.Errorf("render: per-pixel indirect light: %w", err)
+		}
+	}
 	// Until a resolve pipeline is built: no occlusion, no shadow, no hits.
 	for _, e := range []struct {
 		target gfx.TextureID
@@ -1073,6 +1084,9 @@ func (p rtPass) Encode(ctx *gfx.PassContext) error {
 			c.Draw(3, 1, 0, 0)
 		}
 		c.EndPass()
+	}
+	if t.indirect.on {
+		return t.indirect.encodeResolve(ctx, r, t)
 	}
 	return nil
 }

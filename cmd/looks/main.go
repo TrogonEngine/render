@@ -241,11 +241,13 @@ func run() error {
 	white := flag.Float64("white", 203, "paper white in nits")
 	peak := flag.Float64("peak", 1000, "display peak in nits")
 	ui := flag.Float64("ui", 160, "overlay white in nits")
+	tone := flag.String("tone", string(render.ToneACES), "tone curve, aces or agx")
 	flag.Parse()
 	if *pq && *hdr {
 		return fmt.Errorf("select either -hdr10 or -scrgb")
 	}
 	cfg := render.Config{AntiAliasing: render.AAFXAA, ShadowSize: 1024, ProbeSize: 64}
+	cfg.ToneCurve = render.ToneCurve(*tone)
 	cfg.Display = render.Display{PaperWhite: float32(*white), Peak: float32(*peak), UI: float32(*ui)}
 	if *out != "" {
 		if *hdr {

@@ -145,7 +145,8 @@ func surfaceWGSL(s *gfx.SurfaceGraph) (string, error) {
     let light_dir=occ_tex.rgb*2.0-1.0;
     let irradiance=emissive_tex_c.rgb*(emissive_tex_c.a*8.0);
     ambient=irradiance*max(0.0,1.0+dot(n-geometric,light_dir));
-    inside=1.0;`, 1)
+    inside=1.0;
+    traced.a=0.0;`, 1)
 		src = strings.ReplaceAll(src, "mix(1.0, occ_tex.r, material.params.w)", "1.0")
 		src = strings.ReplaceAll(src, "material.emissive.rgb * emissive_tex_c.rgb", "material.emissive.rgb")
 	}

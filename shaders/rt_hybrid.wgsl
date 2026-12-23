@@ -40,7 +40,9 @@ fn ray_screen_color(p: vec3<f32>, current: vec3<f32>) -> vec3<f32> {
 fn ray_filter(p: vec3<f32>, current: vec4<f32>, rough: f32) -> vec4<f32> {
     let old = ray_history_uv(p);
     if (old.z<=0.0) { return current; }
-    let prior = textureSampleLevel(rt_previous_refl,rt_sampler,old.xy,0.0);
+    // Per-pixel indirect light extends this texture downwards.
+    let tall = f32(textureDimensions(rt_previous_hdr).y)/f32(textureDimensions(rt_previous_refl).y);
+    let prior = textureSampleLevel(rt_previous_refl,rt_sampler,old.xy*vec2<f32>(1.0,tall),0.0);
     if (abs(prior.a-current.a)>0.1) {return current;}
     let delta = length(prior.rgb-current.rgb)/(0.02+length(prior.rgb)+length(current.rgb));
     let trust = old.z*(1.0-smoothstep(0.12,0.55,delta));

@@ -69,7 +69,7 @@ func builtinTargetSources(t *testing.T) map[string]string {
 		"cull.wgsl", "hzb.wgsl", "page_request.wgsl", "rt.wgsl", "effect_compute.wgsl",
 		"cluster_compute.wgsl", "light_rank_compute.wgsl", "reference.wgsl", "smoke_compute.wgsl", "neural_decode.wgsl",
 		"camera_lod.wgsl", "camera_sort_compute.wgsl", "caster_compute.wgsl",
-		"pose_compute.wgsl", "motion_snapshot_compute.wgsl",
+		"pose_compute.wgsl", "motion_snapshot_compute.wgsl", "pixel_gi.wgsl", "pixel_gi_filter.wgsl",
 	} {
 		text, _ := builtinFile(file)
 		s, err := expand(file, text, nil)
