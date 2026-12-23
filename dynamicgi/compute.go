@@ -16,10 +16,11 @@ import (
 //go:embed probes.wgsl
 var probeShader string
 
-// ComputeFiltered rotates and averages one ray set per sweep.
+// ComputeFiltered averages one ray set per sweep. Each set fills the gaps
+// left by those before it.
 const (
-	DefaultSweeps = 4
-	MaxSweeps     = 16
+	DefaultSweeps = 32
+	MaxSweeps     = 32
 )
 
 // Byte strides of Node and Triangle in probes.wgsl.
@@ -382,7 +383,7 @@ func (s *Scene) Compute(dev gfx.Device, out gfx.BufferID, p *gfx.FramePacket, sr
 	return s.computeProbes(dev, out, p, src, budget, reset, false)
 }
 
-// ComputeFiltered rotates samples over Sources.Sweeps visits (default four),
+// ComputeFiltered spreads samples over Sources.Sweeps visits (default 32),
 // averages the samples belonging to the current scene only
 // and records six axis distances and up to four angled blocker planes.
 // The buffer contains 48 bytes of SH per probe followed by 48 bytes of

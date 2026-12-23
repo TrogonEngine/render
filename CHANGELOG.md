@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.1 - 2026-12-23
+
+### Fixed
+
+- fix(ci): reject version downgrades and start checks for generated PRs ([#80](https://github.com/TrogonEngine/render/pull/80))
+
+### Dependencies
+
+- deps: use published graphics modules for standalone renderer builds ([#82](https://github.com/TrogonEngine/render/pull/82))
+
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.0...v0.1.1)
+
 ## v0.1.0 - 2026-12-21
 
 ### Added

@@ -203,7 +203,7 @@ func TestFilteredSweepSchedule(t *testing.T) {
 	s := sceneForTest(t, 2)
 	dev := &probeDevice{}
 	s.gpu = &compute{dev: dev}
-	for _, sweeps := range []int{1, 3, MaxSweeps, 0} {
+	for _, sweeps := range []int{1, 0, 3, MaxSweeps} {
 		src.Sweeps = sweeps
 		if sweeps == 0 {
 			sweeps = DefaultSweeps

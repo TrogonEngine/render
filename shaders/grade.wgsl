@@ -5,7 +5,7 @@ fn grade_tap(pixel: vec2<f32>, glow: vec3<f32>, air: vec4<f32>) -> vec3<f32> {
     let p = clamp(pixel, vec2<f32>(0.5), frame.viewport.xy - vec2<f32>(0.5));
     let scene = textureSampleLevel(hdr, post_sampler, target_uv(p), 0.0).rgb;
     let light = mix(scene, glow, frame.post.x)*air.w + air.rgb;
-    return aces(light * gain(p * frame.viewport.zw));
+    return tone_map(light * gain(p * frame.viewport.zw));
 }
 
 fn grade_scene(center: vec3<f32>, uv: vec2<f32>, glow: vec3<f32>, air: vec4<f32>, focus: f32) -> vec3<f32> {

@@ -30,9 +30,18 @@ fn f_schlick(f0: vec3<f32>, vh: f32) -> vec3<f32> {
 #include "skin_profile.wgsl"
 #include "strand.wgsl"
 
+// A single GGX bounce drops light that hits a second microfacet. ab is
+// the split-sum table's scale and bias, whose sum is the share a white
+// metal keeps. The result is the light to add back, relative to the
+// single bounce and tinted by f0 (Turquin 2019). The floor bounds the
+// gain when an imported table holds bad values.
+fn recovered_specular(f0: vec3<f32>, ab: vec2<f32>) -> vec3<f32> {
+    return f0 * (1.0 / clamp(ab.x + ab.y, 0.25, 1.0) - 1.0);
+}
+
 // RGB holds full lighting. W tracks diffuse luminance for skin diffusion,
 // so a glint or an emissive mark can stay sharp in the post pass.
-fn shade_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec4<f32> {
+fn shade_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, recovered: vec3<f32>) -> vec4<f32> {
     let nl = dot(n, l);
     if (nl <= 0.0) {
         return vec4<f32>(0.0);
@@ -42,13 +51,13 @@ fn shade_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, di
     let nh = max(dot(n, h), 0.0);
     let a = rough * rough;
     let f = f_schlick(f0, max(dot(v, h), 0.0));
-    let spec = d_ggx(nh, a) * v_smith(nv, nl, a) * f * PI;
+    let spec = d_ggx(nh, a) * v_smith(nv, nl, a) * f * PI * (vec3<f32>(1.0) + recovered);
     let body = diffuse * (vec3<f32>(1.0) - f);
     return vec4<f32>((body + spec) * radiance * nl, skin_luma(body * radiance) * nl);
 }
 
-fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
-    return shade_lobes(n,v,l,radiance,diffuse,f0,rough).rgb;
+fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, recovered: vec3<f32>) -> vec3<f32> {
+    return shade_lobes(n,v,l,radiance,diffuse,f0,rough,recovered).rgb;
 }
 
 struct Layers {
@@ -58,6 +67,7 @@ struct Layers {
     fibre: vec4<f32>,
     coat_alpha: f32,
     strand: bool,
+    recovered: vec3<f32>, // relative gain from recovered_specular, zero for none
 };
 
 // Elliptical GGX distribution with height-correlated visibility. Swapping
@@ -85,7 +95,7 @@ fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, 
     }
     let nl = dot(n, l);
     let body = diffuse * (vec3<f32>(1.0) - layers.transmission);
-    let base = shade_lobes(n, v, l, radiance, body, f0, rough);
+    let base = shade_lobes(n, v, l, radiance, body, f0, rough, layers.recovered);
     var surface = base.rgb;
     var energy = base.w;
     if (nl < 0.0) {
@@ -101,7 +111,7 @@ fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, 
         let a = rough * rough;
         if (layers.finish.y != 0.0) {
             let iso = d_ggx(nh,a) * v_smith(nv,nl,a) * PI;
-            surface += (brushed(n,v,l,h,a,layers) - iso) * f_schlick(f0,vh) * radiance * nl;
+            surface += (brushed(n,v,l,h,a,layers) - iso) * f_schlick(f0,vh) * (vec3<f32>(1.0) + layers.recovered) * radiance * nl;
         }
         if (layers.finish.z > 0.0) {
             // Charlie distribution and Neubelt visibility for woven fibres.
@@ -251,7 +261,7 @@ fn ltc_cell(c: vec4<u32>) -> vec4<f32> {
 
 // area_light adds the area light at index k. Its shadow is seen from its
 // centre, its front's in its slot and its back's in the next.
-fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>) -> vec4<f32> {
+fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, recovered: vec3<f32>) -> vec4<f32> {
     let at = lights[k].position_range;
     let shape = lights[k].direction_type;
     let kind = u32(shape.w + 0.5);
@@ -303,7 +313,7 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
     let m = mix(mix(ltc_cell(a), ltc_cell(b), w.x), mix(ltc_cell(c), ltc_cell(d), w.x), w.y);
     let lobe = mix(mix(unpack2x16float(a.z), unpack2x16float(b.z), w.x), mix(unpack2x16float(c.z), unpack2x16float(d.z), w.x), w.y);
     let minv = mat3x3<f32>(vec3<f32>(m.x, 0.0, m.y), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(m.z, 0.0, m.w));
-    let spec = area_form_factor(minv, polygon, front) * (f0 * lobe.x + (vec3<f32>(1.0) - f0) * lobe.y);
+    let spec = area_form_factor(minv, polygon, front) * (f0 * lobe.x + (vec3<f32>(1.0) - f0) * lobe.y) * (vec3<f32>(1.0) + recovered);
     let diff = area_form_factor(mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0)), polygon, front);
     let light = lights[k].color_shadow.rgb;
     return vec4<f32>(light * (window * (diffuse * diff + spec)), skin_luma(light * diffuse) * (window * diff));
@@ -315,7 +325,7 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
 // filtered.
 fn point_lobes(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec4<f32> {
     if (lights[k].direction_type.w > 1.5) {
-        return area_light(k, world, n, v, diffuse, f0, rough, spin);
+        return area_light(k, world, n, v, diffuse, f0, rough, spin, layers.recovered);
     }
     let at = lights[k].position_range;
     let d = at.xyz - world;

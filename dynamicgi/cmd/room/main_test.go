@@ -237,14 +237,15 @@ func checkSphereTransition(t *testing.T, name string, img *image.NRGBA) {
 		}
 	}
 	// Keep the contrast on the original shadow ramp. Blurring the entire
-	// receiver to hide a defect must not pass.
+	// receiver to hide a defect must not pass. Bounced light fills the
+	// shadow, which limits its contrast.
 	side := 1
 	if name == "right" {
 		side = -1
 	}
 	contrast := brightness(256+side*10, 207) - brightness(256+side*25, 207)
 	t.Logf("%s: largest dark dip %.2f at (%d,%d), shadow contrast %.2f", name, float32(worst)/4, atX, atY, float32(contrast)/4)
-	if worst > 13*4 || contrast < 50*4 {
+	if worst > 6*4 || contrast < 45*4 {
 		t.Errorf("%s: uneven or washed out shadow transition", name)
 	}
 }

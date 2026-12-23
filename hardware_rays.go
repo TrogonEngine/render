@@ -126,6 +126,9 @@ func (h *hardwareRays) prepare(r *Renderer, p *gfx.FramePacket, dev gfx.RayQuery
 	return nil
 }
 
+// nativeRayPrefix declares what NATIVE_RAYS needs ahead of a shader.
+const nativeRayPrefix = "enable wgpu_ray_query;\n@group(2) @binding(0) var ray_scene: acceleration_structure;\n"
+
 // The native group uses the same scene and frame layouts as compute
 // traversal, plus a separate acceleration structure at group two.
 func (h *hardwareRays) pipeline(r *Renderer, d gfx.RayQueryDevice) error {
@@ -143,9 +146,8 @@ func (h *hardwareRays) pipeline(r *Renderer, d gfx.RayQueryDevice) error {
 	if err != nil {
 		return err
 	}
-	const prefix = "enable wgpu_ray_query;\n@group(2) @binding(0) var ray_scene: acceleration_structure;\n"
 	const label = "trogon.native_rays"
-	sh, err := r.dev.CreateShader(&gfx.ShaderDesc{Label: label, WGSL: prefix + code})
+	sh, err := r.dev.CreateShader(&gfx.ShaderDesc{Label: label, WGSL: nativeRayPrefix + code})
 	if err != nil {
 		return fmt.Errorf("ray query shader: %w", err)
 	}

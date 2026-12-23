@@ -77,9 +77,9 @@ func checkFilteredProbeHistory(t *testing.T, backend gfx.Backend) {
 		p.Instances[0].Transform = mgl32.Translate3D(center[0], center[1], center[2])
 		src.Materials[2].Params.Emissive = emission
 		var initial [count]float32
-		for sweep := 1; sweep <= 4; sweep++ {
+		for sweep := 1; sweep <= DefaultSweeps; sweep++ {
 			left, fence, err := s.ComputeFiltered(dev, out, &p, src, count, false)
-			if err != nil || left != (4-sweep)*count || fence == 0 {
+			if err != nil || left != (DefaultSweeps-sweep)*count || fence == 0 {
 				t.Fatalf("sweep %d pending=%d fence=%d error=%v", sweep, left, fence, err)
 			}
 			if err := dev.ReadBuffer(out, 0, data); err != nil {
@@ -95,7 +95,7 @@ func checkFilteredProbeHistory(t *testing.T, backend gfx.Backend) {
 						t.Fatalf("probe %d axis %d reach +%g -%g, want +%g -%g", k, axis, pos, neg, 1+d, 1-d)
 					}
 				}
-				if n, phase := word(k+count, 3), word(k+count, 7); n != float32(sweep) || phase != float32(sweep%4) {
+				if n, phase := word(k+count, 3), word(k+count, 7); n != float32(sweep) || phase != float32(sweep%DefaultSweeps) {
 					t.Fatalf("probe %d sweep %d has %g samples, phase %g", k, sweep, n, phase)
 				}
 				var residual float32
@@ -131,7 +131,7 @@ func checkFilteredProbeHistory(t *testing.T, backend gfx.Backend) {
 	// that end first. Read the GPU data, including the retained history.
 	before := bytes.Clone(data)
 	p.Lights = []gfx.Light{{Position: v.Max, Range: 4, Color: vec{1, 1, 1}, Intensity: 3}}
-	if left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false); err != nil || left != 4*count-1 || fence == 0 {
+	if left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false); err != nil || left != DefaultSweeps*count-1 || fence == 0 {
 		t.Fatalf("priority dispatch: pending=%d fence=%d error=%v", left, fence, err)
 	}
 	if err := dev.ReadBuffer(out, 0, data); err != nil {
@@ -150,9 +150,9 @@ func checkFilteredProbeHistory(t *testing.T, backend gfx.Backend) {
 			}
 		}
 	}
-	for i := 1; i <= 4*count; i++ {
+	for i := 1; i <= DefaultSweeps*count; i++ {
 		left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false)
-		if err != nil || left != max(0, 4*count-i-1) || (fence == 0) != (i == 4*count) {
+		if err != nil || left != max(0, DefaultSweeps*count-i-1) || (fence == 0) != (i == DefaultSweeps*count) {
 			t.Fatalf("priority sweep %d pending=%d fence=%d error=%v", i, left, fence, err)
 		}
 	}
@@ -217,9 +217,9 @@ func checkFilteredProbeHistory(t *testing.T, backend gfx.Backend) {
 		emission := vec{}
 		emission[pass%2] = 1
 		src.Materials[2].Params.Emissive = emission
-		for i := range 4 * count {
+		for i := range DefaultSweeps * count {
 			left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false)
-			if err != nil || fence == 0 || left != 4*count-i-1 {
+			if err != nil || fence == 0 || left != DefaultSweeps*count-i-1 {
 				t.Fatalf("room %d step %d pending=%d fence=%d error=%v", pass, i, left, fence, err)
 			}
 		}

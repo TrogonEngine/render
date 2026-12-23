@@ -84,6 +84,7 @@ type part struct {
 	maps         textureSet
 	material, uv uint32
 	noShadow     bool
+	twoSided     bool
 }
 
 // Scene owns a mesh-based probe grid. Use it on the render thread and
@@ -251,7 +252,7 @@ func (s *Scene) prepare(p *gfx.FramePacket, src Sources, budget int) error {
 				}
 				return fmt.Errorf("dynamicgi: instance %d: missing material %d", i, in.Material)
 			}
-			item.alpha, item.params, item.noShadow = d.Alpha, d.Params, d.NoCastShadows
+			item.alpha, item.params, item.noShadow, item.twoSided = d.Alpha, d.Params, d.NoCastShadows, d.DoubleSided
 			item.bend = d.Wind
 			if item.bend != (gfx.WindBend{}) && windfield.Active(p.Environment.Wind) {
 				wind = p.Environment.Wind
@@ -378,6 +379,9 @@ func (s *Scene) appendMesh(p *gfx.FramePacket, item *part, model int) error {
 	material := item.material
 	if item.noShadow {
 		material |= noShadow
+	}
+	if item.twoSided {
+		material |= twoSided
 	}
 	metallic := params.Metallic
 	if item.maps.metal != nil || item.maps.specular {
