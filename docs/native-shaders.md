@@ -48,27 +48,45 @@ vector counts would still select WGSL. A compile error is reported to
 the caller.
 
 `GOGPU_DX12_DXIL=1` selects a separate experimental GPU compiler.
-That switch disables this translation path for Direct3D 12. The direct
-DXIL writer failed to emit several lighting and compute stages in a
-local probe. Leave it off for the parity check.
+That switch disables the SPIR-V translation path for Direct3D 12.
+The native qualification suite leaves it off to exercise HLSL and FXC.
 
 ### Portable compilation check
 
 `TestBuiltinShaderTargets` expands the registered graphics programs, their
-feature combinations, skinning and morphs, plus the culling, depth pyramid
-and ray tracing compute modules. It validates the WGSL, checks that both
+feature combinations, virtual materials, skinning and morphs. It also covers
+culling, the depth pyramid, page feedback, particle simulation, light
+ranking, clustering, real-time
+ray tracing and offline reference tracing. It validates the WGSL, checks that both
 backends receive the same input and parses the SPIR-V with the GPU
 backend's coordinate convention. It checks binding slots, address spaces,
-entry names, stages and compute workgroup sizes, then generates HLSL and
-MSL separately for each entry point.
+entry names, stages and compute workgroup sizes, then generates HLSL
+for Shader Model 5.1 and Metal Shading Language 3.2. Compute stages
+also run through the default WGSL path.
 
-On Linux all 62 distinct sources used SPIR-V, including 18 morph variants
-with and without skinning. Each target writer produced source for 137
-entry points. The test fails if a built-in falls back to WGSL.
-The writers use their default resource maps in this check. Testing the
-actual pipeline layouts, the platform compilers and the rendered pixels
-requires a Windows or macOS adapter. The test binaries cross-compiled for
-Windows amd64 and macOS arm64. Native parity and performance are open.
+`TestDXILTargets` compiles the built-ins for Shader Models 6.0 and 6.5,
+the lower and upper limits of the GPU library's direct DXIL path.
+`TestProbeShaderTargets` checks HLSL, MSL and both DXIL versions for GI
+probe updates, tree construction, refits and skinning. The DXIL check
+validates the container and bitcode locally. The platform compilers,
+driver acceptance and rendered pixels still need native testing.
+
+```sh
+go test -count=1 -v -run '^Test(BuiltinShaderTargets|DXILTargets|ProbeShaderTargets|DesktopCompute.*|DesktopPageFeedback)$' . ./dynamicgi
+```
+
+For an additional check, set `TROGON_DXC_DIR` to the absolute directory
+containing Microsoft's `dxc` and `dxv` executables and rerun the command.
+The tests compile each generated HLSL entry point with DXC at Shader
+Model 6.0 and pass each directly generated DXIL container to DXV.
+For example, the local bitcode reader accepted the GI shader's vector
+remainder operations while DXV rejected them. The shader now wraps the
+two texture coordinates separately. The native Windows suite still
+needs to check FXC at Shader Model 5.1 and execute the pipelines.
+
+Run the [native qualification suite](../cmd/qualify/README.md) on
+physical hardware to test all four compute features. The Python
+diagnostic below checks just the built-in image and bit-count shaders.
 
 ## Sharing built-in graphics modules
 

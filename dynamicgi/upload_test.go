@@ -26,6 +26,7 @@ type probeDevice struct {
 }
 
 func (*probeDevice) Caps() (c gfx.Caps) {
+	c.Limits = gfx.BaselineLimits()
 	c.Limits.MaxBufferSize, c.Limits.MaxStorageBufferBindingSize = 1<<24, 1<<24
 	return c
 }

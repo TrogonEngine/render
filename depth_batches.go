@@ -19,6 +19,10 @@ func (r *Renderer) prepareDepthBatches(p *gfx.FramePacket) {
 			if !b.shadowOnly {
 				r.blended = append(r.blended, b)
 			}
+			if !mat.noCast {
+				b.shadowOnly = true
+				r.depthBatches = append(r.depthBatches, b)
+			}
 			continue
 		}
 		if n := len(r.depthBatches); n > 0 && r.joinDepth(p, &r.depthBatches[n-1], b) {
@@ -40,7 +44,7 @@ func (r *Renderer) joinDepth(p *gfx.FramePacket, prev *batch, b batch) bool {
 	}
 	mat, m, ok := r.batchObjects(b)
 	other, found := r.material(prev.material)
-	if !ok || !found || mat.mask || other.mask || mat.lit.Cull != other.lit.Cull || mat.wind != other.wind || mat.noCast != other.noCast || len(m.levels) != 0 {
+	if !ok || !found || mat.blend || other.blend || mat.mask || other.mask || mat.lit.Cull != other.lit.Cull || mat.wind != other.wind || mat.noCast != other.noCast || len(m.levels) != 0 {
 		return false
 	}
 	first, next := m.submeshes[prev.submesh], m.submeshes[b.submesh]

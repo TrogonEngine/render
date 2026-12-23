@@ -176,12 +176,12 @@ func (r *Renderer) stableFrames(p *gfx.FramePacket) int {
 	// The first frame can use a centered sample or motion from a previous
 	// camera. Give temporal reconstruction its eight subsequent samples.
 	if r.temporal() {
-		return 1 + len(temporalOffsets)
+		return 1 + len(temporalOffsets())
 	}
 	n := 1
 	for i := range p.Views {
 		if h := r.views[i].volume.filter; h != nil && h.pipe != 0 {
-			return 1 + len(temporalOffsets)
+			return 1 + len(temporalOffsets())
 		}
 		if p.Views[i].Lens.MotionBlur > 0 {
 			n = 2

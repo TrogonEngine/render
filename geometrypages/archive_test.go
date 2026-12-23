@@ -147,15 +147,21 @@ func TestBackgroundPageChange(t *testing.T) {
 	}
 }
 
-func TestVulkanArchiveStreaming(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
+func TestVulkanArchiveStreaming(t *testing.T) { checkArchiveStreaming(t, gfx.BackendVulkan) }
+func TestDX12ArchiveStreaming(t *testing.T)   { checkArchiveStreaming(t, gfx.BackendDX12) }
+func TestMetalArchiveStreaming(t *testing.T)  { checkArchiveStreaming(t, gfx.BackendMetal) }
+
+func checkArchiveStreaming(t *testing.T, backend gfx.Backend) {
+	if os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s", backend)
 	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan, NoFallback: true})
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend, NoFallback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := device(t, dev)
+	caps := dev.Caps()
+	t.Log(caps.String())
 	id, err := r.CreateMaterial(&gfx.MaterialDesc{Features: []string{"UNLIT"}, Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 0, 0, 1}}})
 	if err != nil {
 		t.Fatal(err)
@@ -206,15 +212,21 @@ func TestVulkanArchiveStreaming(t *testing.T) {
 	t.Fatal("pending uploads")
 }
 
-func TestVulkanPageFeedback(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
+func TestVulkanPageFeedback(t *testing.T) { checkPageFeedback(t, gfx.BackendVulkan) }
+func TestDX12PageFeedback(t *testing.T)   { checkPageFeedback(t, gfx.BackendDX12) }
+func TestMetalPageFeedback(t *testing.T)  { checkPageFeedback(t, gfx.BackendMetal) }
+
+func checkPageFeedback(t *testing.T, backend gfx.Backend) {
+	if os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s", backend)
 	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan, NoFallback: true})
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend, NoFallback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := device(t, dev)
+	caps := dev.Caps()
+	t.Log(caps.String())
 	if err = r.PrewarmBuiltins(); err != nil {
 		t.Fatal(err)
 	}
@@ -337,15 +349,21 @@ func TestPageArchiveSkin(t *testing.T) {
 	}
 }
 
-func TestVulkanPageInstances(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
+func TestVulkanPageInstances(t *testing.T) { checkPageInstances(t, gfx.BackendVulkan) }
+func TestDX12PageInstances(t *testing.T)   { checkPageInstances(t, gfx.BackendDX12) }
+func TestMetalPageInstances(t *testing.T)  { checkPageInstances(t, gfx.BackendMetal) }
+
+func checkPageInstances(t *testing.T, backend gfx.Backend) {
+	if os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s", backend)
 	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan, NoFallback: true})
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend, NoFallback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := device(t, dev)
+	caps := dev.Caps()
+	t.Log(caps.String())
 	if err = r.PrewarmBuiltins(); err != nil {
 		t.Fatal(err)
 	}
@@ -426,4 +444,45 @@ func TestVulkanPageInstances(t *testing.T) {
 	check(0, template, true)
 	check(1, template, true)
 	check(0, []gfx.Instance{away}, false)
+}
+
+func TestArchiveAnimatedParts(t *testing.T) {
+	m := skinnedGrid()
+	half := uint32(len(m.Indices) / 2)
+	m.Submeshes = []gfx.IndexRange{{Count: half}, {First: half, Count: half}}
+	m.Morphs = []gfx.MorphTarget{{}, {Vertices: []uint32{0, uint32(len(m.Skin) - 1)}, Position: [][3]float32{{1, 2, 3}, {4, 5, 6}}, Normal: [][3]float32{{0, 1, 0}, {0, 0, 1}}, Tangent: [][3]float32{{0, 0, 1}, {1, 0, 0}}}}
+	var dst bytes.Buffer
+	if err := Bake(&dst, m, 32768); err != nil {
+		t.Fatal(err)
+	}
+	a, err := OpenArchive(bytes.NewReader(dst.Bytes()), int64(dst.Len()), []gfx.MaterialID{10, 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[gfx.MaterialID]bool{}
+	for i, p := range a.Pages {
+		mesh, err := a.Load(i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(mesh.Skin) == 0 || len(mesh.Morphs) != 2 || len(mesh.Morphs[0].Vertices) != 0 {
+			t.Fatal("lost pose data", i)
+		}
+		morph := mesh.Morphs[1]
+		for j, index := range morph.Vertices {
+			k := 0
+			if p.Material == 12 {
+				k = 1
+			}
+			v := mesh.Vertices[int(index)*mesh.Format.Floats():]
+			orig := m.Vertices[int(m.Morphs[1].Vertices[k])*m.Format.Floats():]
+			if v[6] != orig[6] || v[7] != orig[7] || morph.Position[j] != m.Morphs[1].Position[k] || morph.Normal[j] != m.Morphs[1].Normal[k] || morph.Tangent[j] != m.Morphs[1].Tangent[k] {
+				t.Fatal("changed delta or vertex", i, index)
+			}
+			seen[p.Material] = true
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatal("missing animated part", seen)
+	}
 }

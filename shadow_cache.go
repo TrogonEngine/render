@@ -24,6 +24,7 @@ type shadowLayer struct {
 	reach   mgl32.Vec4
 	uniform gfx.BufferID // last view buffer written for this projection
 	valid   bool
+	windDue uint64
 }
 
 // One record per physical map or page. The last view to write it
@@ -32,9 +33,12 @@ type shadowCache struct {
 	layers                [maxShadowProjections]shadowLayer
 	deferPages            bool // stage changed bounds until the shadow pass
 	exhausted             bool // all previously cached projections have been invalidated
+	windBoxes             []shadowBox
+	windPeriod, frame     uint64
+	localBase             int
 	changed               []shadowBox
-	moved                 []uint32    // changed animated slots in GPU order
-	poses                 []shadowBox // previous world boxes in depth batch order
+	moved                 []casterMotion // changed animated slots in GPU order
+	poses                 []shadowBox    // previous world boxes in depth batch order
 	batches               []batch
 	joints                []byte // owned copy of matrices used by skinned casters
 	stats                 ShadowCacheStats
@@ -75,8 +79,62 @@ func sameShadowBatches(a, b []batch) bool {
 	})
 }
 
+// A change in camera distance can split one mesh into several LOD runs.
+// Compare the overlapping ranges in packed-slot space. rememberCaster
+// already covers transforms moved by the sort, provided slot identity
+// (including the mesh) is unchanged. Cover stationary switches here too.
+func (s *shadowCache) updateLevels(r *Renderer, p *gfx.FramePacket) bool {
+	old, next := s.batches, r.depthBatches
+	if len(old) == 0 || len(next) == 0 {
+		return false
+	}
+	a, b := old[0], next[0]
+	for {
+		count := min(a.count, b.count)
+		x, y := a, b
+		x.lod, x.count, y.count = y.lod, count, count
+		if count == 0 || x != y {
+			return false
+		}
+		if a.lod != b.lod {
+			mat, m, ok := r.batchObjects(b)
+			if !ok || !mat.rigid || m.dynamic || m.joints != 0 || m.morphs != nil || b.cameraSlot&cameraLODFlag != 0 {
+				return false
+			}
+			for _, i := range r.order[b.first : b.first+count] {
+				model := &p.Instances[i].Transform
+				box := casterBox(model, m)
+				for k := range box.half {
+					box.half[k] += mat.margin
+				}
+				if !affineShadow(model) || !box.valid() {
+					return false
+				}
+				s.addChange(box)
+			}
+		}
+		a.first, a.count = a.first+count, a.count-count
+		b.first, b.count = b.first+count, b.count-count
+		if a.count == 0 {
+			old = old[1:]
+			if len(old) == 0 {
+				return b.count == 0 && len(next) == 1
+			}
+			a = old[0]
+		}
+		if b.count == 0 {
+			next = next[1:]
+			if len(next) == 0 {
+				return false
+			}
+			b = next[0]
+		}
+	}
+}
+
 func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
-	refresh := !s.enabled || !sameShadowBatches(s.batches, r.depthBatches)
+	changedLayout := !sameShadowBatches(s.batches, r.depthBatches)
+	refresh := !s.enabled || changedLayout && !s.updateLevels(r, p)
 	s.enabled = false
 	if r.cfg.NoShadowCache || s.customShader || !r.hasShadowLights(p) {
 		s.invalidate()
@@ -86,8 +144,10 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 	// even when none of the packed instance bytes changed.
 	if refresh {
 		s.invalidate()
-		s.batches = append(s.batches[:0], r.depthBatches...)
 		s.poses = s.poses[:0]
+	}
+	if refresh || changedLayout {
+		s.batches = append(s.batches[:0], r.depthBatches...)
 	}
 	current := uploadBytes(p.Joints[:min(len(p.Joints), gfx.MaxFrameJoints)])
 	// During compute playback the packet supplies only the palette layout.
@@ -112,7 +172,7 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 		}
 		// Unbounded vertex programs still require a full refresh. Paged
 		// shadows keep both footprints for all bounded moving casters.
-		mutable := m.dynamic || mat.mask || mat.margin > 0
+		mutable := m.dynamic || mat.texturedShadow() || mat.margin > 0
 		if mutable && ((!r.cfg.VirtualSunShadows && !r.cfg.VirtualShadows) || m.dynamic && m.deformation == nil || !mat.rigid) {
 			s.invalidate()
 			return
@@ -123,17 +183,19 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 		}
 		// Alpha coverage may be edited in place. Dynamic streams and
 		// masks only touch projections intersecting the affected object.
-		dirty := mat.mask || m.dynamic || mat.margin > 0 && windChanged
+		dirty := mat.texturedShadow() || m.dynamic || mat.margin > 0 && windChanged
 		if !refresh && !dirty && len(moved) == 0 && !jointsChanged && !playing && r.morphs.uploads.count == 0 {
 			pose += int(b.count)
 			continue
 		}
 		for j, i := range r.order[b.first : b.first+b.count] {
 			slot := b.first + uint32(j)
-			for len(moved) > 0 && moved[0] < slot {
+			for len(moved) > 0 && moved[0].slot < slot {
 				moved = moved[1:]
 			}
-			changed := refresh || dirty || len(moved) > 0 && moved[0] == slot
+			modified := len(moved) > 0 && moved[0].slot == slot
+			sway := modified && moved[0].fixedRoot && windChanged
+			changed := refresh || dirty || modified
 			in := &p.Instances[i]
 			var joints []mgl32.Mat4
 			if m.joints != 0 && playback {
@@ -172,8 +234,16 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 					s.poses = append(s.poses, box)
 				} else {
 					if !s.exhausted {
-						s.addChange(s.poses[pose])
-						s.addChange(box)
+						if s.windPeriod > 1 && mat.margin > 0 && (!modified || sway) && !m.dynamic && m.joints == 0 && m.morphs == nil {
+							// Cover the pivot's previous orientation too.
+							if sway {
+								s.windBoxes = append(s.windBoxes, s.poses[pose])
+							}
+							s.windBoxes = append(s.windBoxes, box)
+						} else {
+							s.addChange(s.poses[pose])
+							s.addChange(box)
+						}
 					}
 					s.poses[pose] = box
 				}
@@ -185,6 +255,9 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 	// palette (including nonadjacent or overlapping ranges) has seen it.
 	if jointsChanged {
 		s.joints = append(s.joints[:0], current...)
+	}
+	if len(s.windBoxes) > 0 {
+		s.testChanged(s.layers[:], s.windBoxes, true)
 	}
 	if !s.deferPages || len(s.changed) == 0 {
 		s.deferPages = false

@@ -53,7 +53,7 @@ func palmMesh(seed uint64, fronds, pairs int, cards bool) (*gfx.MeshData, error)
 		sweep := .32 * (r.Float32() - .5)
 		roll := .96 * (r.Float32() - .5)
 		var prev uint32
-		var root, tangent vec
+		var root vec
 		for j := 0; j <= pairs; j++ {
 			t := float32(j) / float32(pairs)
 			curve := 4 * t * (1 - t)
@@ -87,30 +87,40 @@ func palmMesh(seed uint64, fronds, pairs int, cards bool) (*gfx.MeshData, error)
 				face(prev, prev+1, k)
 				face(k, prev+1, k+1)
 				mid := t - .5/float32(pairs)
-				spread := width * (.17 + .83*float32(math.Sin(math.Pi*float64(mid)))) * (1.2 - .4*mid)
+				spread := width * (.13 + .87*float32(math.Sin(math.Pi*float64(mid)))) * (1.32 - .49*mid)
+				spine := center.Sub(root)
+				ridge := spine.Normalize()
 				for s := range 2 {
 					sign := float32(s*2 - 1)
-					span := spread * (.77 + .39*r.Float32())
-					droop := .34 + .63*r.Float32()
-					delta := across.Mul(sign * span).Add(along.Mul(span * (.38 + .45*mid))).Sub(up.Mul(span * droop))
+					span := spread * (.83 + .29*r.Float32())
+					droop := .5 + .56*r.Float32() + .23*(1-age)
+					delta := across.Mul(sign * span).Add(ridge.Mul(span * (.37 + .61*mid))).Sub(up.Mul(span * droop))
 					base := root.Add(center).Mul(.5)
 					end := base.Add(delta)
-					n := normal.Add(across.Mul(sign * droop)).Add(up.Mul(.16)).Normalize()
-					tan := tangent.Cross(n).Normalize()
-					tip := vertex(end, n, tan, float32(s), min(1, mid+.1))
-					// Each blade folds along its length. Leave a slit at the
-					// tip and keep the root attached to the curved rib.
-					bow := base.Add(delta.Mul(.56)).Add(up.Mul(span * .18))
-					half := center.Sub(root).Mul(.32 + .17*r.Float32())
+					// Differentiate the arched blade at its midsection and tip.
+					// Both sides face up, including the mirrored row of pinnae.
+					lift := up.Mul(span * (.145 + .09*mid))
+					n := delta.Sub(lift.Mul(.4)).Cross(ridge).Mul(sign).Normalize()
+					tan := ridge.Cross(n)
+					endN := delta.Sub(lift.Mul(4)).Cross(ridge).Mul(sign).Normalize()
+					tip := vertex(end, endN, ridge.Cross(endN), float32(s), min(1, mid+.48*span))
+					bow := base.Add(delta.Mul(.6)).Add(lift.Mul(.96))
+					half := spine.Mul(.305 + .15*r.Float32())
 					u := .5 + .27*sign
-					left := vertex(bow.Sub(half), n, tan, u, mid)
-					right := vertex(bow.Add(half), n, tan, u, t)
-					face(prev+uint32(s), k+uint32(s), left)
-					face(left, k+uint32(s), right)
+					bend := min(1, mid+.21*span)
+					left := vertex(bow.Sub(half), n, tan, u, bend)
+					right := vertex(bow.Add(half), n, tan, u, bend)
+					a, b := prev+uint32(s), k+uint32(s)
+					if s == 1 {
+						a, b = b, a
+						left, right = right, left
+					}
+					face(a, b, left)
+					face(left, b, right)
 					face(left, right, tip)
 				}
 			}
-			prev, root, tangent = k, center, along
+			prev, root = k, center
 		}
 	}
 	return mesh, nil

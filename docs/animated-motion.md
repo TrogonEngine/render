@@ -1,7 +1,7 @@
 # Animated motion vectors
 
 Enable `render.AATemporal` or `render.AATemporal4x` and give each moving
-opaque, alpha-masked or glass part a stable, unique `gfx.Instance.MotionID`.
+opaque, alpha-masked or blended part a stable, unique `gfx.Instance.MotionID`.
 Submit the current transform, palette and morph range as usual. The renderer
 retains its own copy of the last submitted pose. Packet order and palette
 offsets can change every frame.
@@ -39,17 +39,70 @@ instance IDs. A reused emitter ID with a decreasing age, or two particles
 sharing an ID in a frame, invalidates the previous position. Additive and
 custom particle shaders have no tracked motion.
 
-Alpha-blended glass with a positive glass IOR and tracked billboards
-contribute motion in front of opaque geometry. Faint or discarded fragments
-leave the underlying motion alone. Each pixel stores one vector, so where
-several transparent layers overlap, the last participating fragment wins.
-Ordinary blended meshes, arbitrary vertex shaders and untagged objects
-receive camera motion only.
+Tagged blended PBR surfaces, including glass and surface graphs, and
+tracked billboards contribute motion in front of opaque geometry.
+Fragments below 25% opacity leave the underlying motion alone. With
+multiple contributors the renderer sums valid vectors weighted by
+opacity, then divides by the accumulated weight. The pixel still stores
+one vector and one history tag. Independent layers cannot keep separate
+temporal histories. This path uses two extra RGBA16F targets per view
+once needed. Arbitrary vertex shaders and untagged objects receive
+camera motion only.
 
 Tagged parts with wind bending use each view’s previous wind velocity,
 gust, time, origin and local tunnels. A change to the material’s bending
 parameters invalidates the old pose. The first frame after a camera cut
 starts new wind history.
+
+### Texture detail during camera motion
+
+At native resolution, reprojecting history by a fraction of a pixel on
+every frame can blur lettering and paving during a camera pan. For a
+fractional offset `f`, bilinear sampling adds variance `f * (1 - f)` on
+that axis. The resolve estimates the lost contrast from the four axial
+neighbours already read for colour clipping. It weights the horizontal
+and vertical corrections separately, so a horizontal pan leaves vertical
+detail alone. Whole-pixel shifts need no correction.
+
+The correction applies only to camera motion on surfaces with consistent
+history depth. It skips sky, tracked motion, silhouettes with their own
+filter and temporal upscaling. The resolve clips corrected colour to the
+current neighbourhood and uses the original history for lighting-change
+detection. This adds no texture reads, passes or history buffers.
+
+Run `go test ./render -run '^TestTemporalPan' -v` from the workspace.
+The stripe test measures coverage and its change as the camera reverses
+direction at four speeds. A second test compares a panning diagonal
+texture with the expected brightness and contrast of its cosine pattern.
+
+### Thin moving edges
+
+At native resolution, temporal AA follows the foreground velocity on both
+sides of a moving silhouette. This keeps a blade of grass or a wire from
+growing thicker when the projection jitter alternates between foreground
+and background. The resolve searches the four adjacent depth samples. If
+the centre and all four neighbours show sky, it checks the diagonals for
+a moving silhouette that only crosses a corner.
+
+At a depth break, history from either visible layer can contribute. The
+four inner samples use the positive part of a cubic filter. On a moving
+edge with reliable history, eight outer samples restore contrast before
+the resolve clips the result to the current colour neighbourhood. The
+weights vary continuously across half-pixel boundaries. As a silhouette
+starts moving, the current-frame filter fades from quadratic to linear
+weights to suppress bright ringing. Stationary textures retain the
+quadratic filter.
+
+The foreground needs a valid motion vector and opaque or masked coverage.
+The extra filter only tracks displacements up to two pixels per frame.
+Faster motion, blended layers and temporal upscaling use the usual
+per-surface reprojection. No additional history texture is allocated.
+Run `go test ./render -run 'TestTemporal(MovingSilhouettes|DiagonalCoverage)' -v`
+from the workspace. The tests measure coverage, integrated brightness and
+trailing pixels as the blades reverse direction. The diagonal test also
+compares frame-to-frame changes against the projected area of each blade.
+
+### Temporal upscaling
 
 With temporal AA active, setting the scene resolution scale to 0.5 or
 0.75 enables reconstruction from jittered input pixels. The first frame

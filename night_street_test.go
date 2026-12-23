@@ -2,12 +2,13 @@ package render
 
 import (
 	"bytes"
-	"github.com/go-gl/mathgl/mgl32"
-	"github.com/trogonengine/core/contracts/gfx"
-	"github.com/trogonengine/render/testscene"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/testscene"
 )
 
 func TestVulkanNightStreet(t *testing.T) {
@@ -15,7 +16,13 @@ func TestVulkanNightStreet(t *testing.T) {
 		t.Skip("requires Vulkan")
 	}
 	const side = 128
-	s := newStage(t, side, side, Config{PixelLights: 8, GPUClusters: true, LocalLights: 256, AntiAliasing: AAOff, NoBackgroundPrewarm: true, DisableRayTracing: true})
+	map256 := new(Projector)
+	for i := range map256.Pixels {
+		if i%256 < 128 {
+			map256.Pixels[i] = 255
+		}
+	}
+	s := newStage(t, side, side, Config{Projectors: []*Projector{map256}, PixelLights: 8, GPUClusters: true, LocalLights: 256, AntiAliasing: AAOff, NoBackgroundPrewarm: true, DisableRayTracing: true})
 	p := s.p
 	white := mgl32.Vec3{1, 1, 1}
 	p.Views[0].View = mgl32.LookAtV(mgl32.Vec3{0, 6, 0}, mgl32.Vec3{}, mgl32.Vec3{0, 0, -1})
@@ -28,6 +35,13 @@ func TestVulkanNightStreet(t *testing.T) {
 	a, b := pattern.NRGBAAt(38, 64).R, pattern.NRGBAAt(90, 64).R
 	if min(a, b) > 12 || max(a, b) < 120 || base.NRGBAAt(38, 64).R < 120 || base.NRGBAAt(90, 64).R < 120 {
 		t.Fatal("projection", a, b, base.NRGBAAt(38, 64))
+	}
+	p.Lights[0] = lamp
+	p.Lights[0].Projector = 1
+	projected := s.draw()
+	left, right := projected.NRGBAAt(38, 64).R, projected.NRGBAAt(90, 64).R
+	if min(left, right) > 12 || max(left, right) < 120 {
+		t.Fatal("image projection", left, right)
 	}
 	p.Lights[0] = lamp
 	p.Lights[0].Profile = mgl32.Vec4{0, 1, 1, 1}

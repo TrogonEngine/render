@@ -92,9 +92,11 @@ func fillFogLamps(f *gpuFrame, lights []gfx.Light) {
 		for at > 0 && score > scores[at-1] {
 			scores[at] = scores[at-1]
 			f.FogLamps[at] = f.FogLamps[at-1]
+			f.FogSources[at] = f.FogSources[at-1]
 			at--
 		}
 		scores[at] = score
+		f.FogSources[at] = uint32(i) + 1
 		encodeLight(&f.FogLamps[at], l, gain)
 		f.FogLampCount = min(4, f.FogLampCount+1)
 	}

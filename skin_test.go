@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/binary"
+	"slices"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -225,5 +226,37 @@ func BenchmarkPrepareSkinnedCrowd(b *testing.B) {
 	}
 	if len(r.order) != len(p.Instances) {
 		b.Fatalf("prepared %d of %d instances", len(r.order), len(p.Instances))
+	}
+}
+
+// All three paths append deformation flags after the material's features.
+// Adding a material bit must never silently select it instead of a pose.
+func TestDeformationFeatureKeys(t *testing.T) {
+	r, d := newRenderer(t, null.Config{}, Config{ShadowSize: 64, ProbeSize: 16})
+	defer closeAll(t, r, d)
+	if err := r.registerMorphs(); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range builtinPrograms() {
+		if !b.mesh || b.name == errorShader {
+			continue
+		}
+		check := func(k gfx.PipelineKey, flags ...string) {
+			t.Helper()
+			features := r.cache.programs[k.Shader].src.Features
+			var got []string
+			for i, name := range features {
+				if k.Features&(1<<i) != 0 {
+					got = append(got, name)
+				}
+			}
+			if !slices.Equal(got, flags) || k.Features>>len(features) != 0 {
+				t.Errorf("%s mask %b selects %v, want %v", k.Shader, k.Features, got, flags)
+			}
+		}
+		base := gfx.PipelineKey{Shader: b.name}
+		check(r.skinKey(base), "SKINNED")
+		check(r.morphKey(base, false), "MORPHED")
+		check(r.morphKey(base, true), "SKINNED", "MORPHED")
 	}
 }

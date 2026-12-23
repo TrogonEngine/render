@@ -12,9 +12,13 @@ import (
 // Exercise the GPU interpolation separately from tracing noise. The receiver
 // faces +Z. A thin blocker between the lit row and the receiver is closer
 // than the old normal bias. Moving that blocker must expose the same light.
-func TestVulkanGIReceiverVisibility(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
+func TestVulkanGIReceiverVisibility(t *testing.T) { checkGIReceiverVisibility(t, gfx.BackendVulkan) }
+func TestDX12GIReceiverVisibility(t *testing.T)   { checkGIReceiverVisibility(t, gfx.BackendDX12) }
+func TestMetalGIReceiverVisibility(t *testing.T)  { checkGIReceiverVisibility(t, gfx.BackendMetal) }
+
+func checkGIReceiverVisibility(t *testing.T, backend gfx.Backend) {
+	if os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s", backend)
 	}
 	s := newStage(t, 64, 64, Config{AntiAliasing: AAOff})
 	white := mgl32.Vec4{1, 1, 1, 1}

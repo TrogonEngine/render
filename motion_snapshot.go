@@ -11,7 +11,7 @@ func streamMotionKey() gfx.PipelineKey {
 }
 
 func streamMotionProgram(p gfx.ShaderProgram) *gfx.ShaderProgram {
-	p.Name, p.Features = streamMotionShader, []string{"STREAM_MOTION"}
+	p.Name, p.Features = streamMotionShader, []string{"STREAM_MOTION", "WEIGHTED_MOTION"}
 	position := gfx.VertexBufferLayout{Stride: 12, Attributes: []gfx.VertexAttribute{{Format: gfx.VertexFloat32x3, Location: 15}}}
 	p.VertexLayouts = [][]gfx.VertexBufferLayout{append(programLayout(motionShader), position)}
 	return &p

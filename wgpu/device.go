@@ -734,6 +734,14 @@ func (d *Device) CreateSampler(desc *gfx.SamplerDesc) (gfx.SamplerID, error) {
 	a := addressMode(desc.Address)
 	sd := &gw.SamplerDescriptor{Label: desc.Label, AddressModeU: a, AddressModeV: a, AddressModeW: a,
 		MagFilter: filterMode(desc.Filter), MinFilter: filterMode(desc.Filter), MipmapFilter: filterMode(desc.MipFilter)}
+	if desc.Anisotropy > 1 {
+		if desc.Anisotropy > 16 || desc.Filter != gfx.FilterLinear || desc.MipFilter != gfx.FilterLinear {
+			return 0, fmt.Errorf("wgpu: sampler %q requires linear filters and anisotropy <= 16", desc.Label)
+		}
+		if d.ad.DownlevelCapabilities().Flags.Contains(gputypes.DownlevelFlagsAnisotropicFiltering) {
+			sd.Anisotropy = desc.Anisotropy
+		}
+	}
 	if desc.Compare != gfx.CompareUndefined {
 		sd.Compare = compareFunction(desc.Compare)
 	}
@@ -1061,13 +1069,12 @@ func (d *Device) Stats() gfx.DeviceStats {
 // Completed implements [gfx.Device].
 func (d *Device) Completed() gfx.SubmissionIndex { return gfx.SubmissionIndex(d.queue.Poll()) }
 
-// Wait implements [gfx.Device]. The library has no wait for one
-// submission, so this waits for the device to go idle when i has not
-// completed yet.
+// Wait implements [gfx.Device]. Wait only for the oldest required
+// submission on timeline devices so newer frames stay in flight.
 func (d *Device) Wait(i gfx.SubmissionIndex) error {
 	if d.Completed() < i {
 		start := time.Now()
-		err := d.dev.WaitIdle()
+		err := d.dev.WaitSubmission(uint64(i))
 		d.waited.Add(int64(time.Since(start)))
 		if err != nil {
 			return fmt.Errorf("wgpu: wait for submission %d: %w", i, err)

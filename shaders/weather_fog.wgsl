@@ -1,4 +1,5 @@
 #include "photometry.wgsl"
+#include "local_shadow_face.wgsl"
 #include "daylight.wgsl"
 #include "cloud_shadow.wgsl"
 
@@ -42,6 +43,20 @@ fn fog_jitter(uv: vec2<f32>) -> f32 {
 
 // The volume has a separate bounded list so beam cost stays independent
 // of the number of surface lights. The lamp's fourth color is scattering.
+fn fog_local_visibility(i:u32,p:vec3<f32>,delta:vec3<f32>)->f32 {
+    let ids=frame.fog_slots;
+    let base=select(select(ids.x,ids.y,i==1u),select(ids.z,ids.w,i==3u),i>=2u);
+    if base==0u { return 1.0; }
+    let lamp=frame.fog_lamps[i];
+    let slot=base-1u+local_shadow_face(-delta,lamp.direction_type,lamp.cone.x);
+    let clip=frame.slots[slot]*vec4<f32>(p,1.0);
+    if clip.w<=0.0 {return 1.0;}
+    let q=clip.xyz/clip.w;
+    let uv=q.xy*vec2<f32>(0.5,-0.5)+0.5;
+    if any(abs(q.xy)>vec2<f32>(1.0)) || q.z<=0.0 || q.z>=1.0 {return 1.0;}
+    return textureSampleCompareLevel(fog_shadows,fog_compare,uv,i32(frame.counts.w+slot),q.z+frame.shadow.w);
+}
+
 fn local_fog(p:vec3<f32>,eye_ray:vec3<f32>,g:f32)->vec3<f32>{
     var sum=vec3<f32>(0.0);
     for(var i=0u;i<frame.fog_lamp_count;i++){
@@ -56,7 +71,7 @@ fn local_fog(p:vec3<f32>,eye_ray:vec3<f32>,g:f32)->vec3<f32>{
             window*=clamp((dot(-dir,light.direction_type.xyz)-light.cone.x)*light.cone.y,0.0,1.0);
         }
         let phase=(1.0-g*g)/pow(max(0.01,1.0+g*g-2.0*g*dot(eye_ray,dir)),1.5);
-        sum+=light.color_shadow.rgb*(light.color_shadow.w*window*window*phase*beam_attenuation(light,dir)/max(0.04,d2));
+        sum+=fog_local_visibility(i,p,delta)*light.color_shadow.rgb*(light.color_shadow.w*window*window*phase*beam_attenuation(light,dir)/max(0.04,d2));
     }
     return sum;
 }

@@ -7,19 +7,12 @@ import (
 	"slices"
 
 	"github.com/go-gl/mathgl/mgl32"
-
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
-// The most lights and shadow-casting sprites drawn at once. With more, the
-// first ones win.
+// Four header vectors followed by pairs of vectors per light, box and edge.
 const (
-	MaxLights  = 16
-	MaxShadows = 16
-)
-
-const (
-	lightSize      = 48 + MaxLights*32 + MaxShadows*32
+	lightSize      = 64
 	particleStride = 128
 	particlePrefix = ShaderName + "/"
 )
@@ -32,6 +25,7 @@ const disc = "#include \"particle_disc.wgsl\"\n"
 // lights stand in front of it, at a height Z towards the viewer. Positions
 // are world units with Y down, as in the [Scene].
 type Lighting struct {
+	Occluders []Polygon
 	// Ambient is the linear RGB light that comes from everywhere.
 	Ambient mgl32.Vec3
 	// Sun is the light from far away. Its Direction is where the light
@@ -105,12 +99,14 @@ func (p *Pass) Show(s *Scene, l *Lighting, fx ...Effects) {
 	for i := range fx {
 		p.place(s.Camera, l, i, &fx[i])
 	}
-	p.dropTextures()
+
 	slices.SortStableFunc(p.particles, func(a, b particle) int {
 		return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.effect, b.effect),
 			cmp.Compare(a.sublayer, b.sublayer), cmp.Compare(a.emitter, b.emitter), cmp.Compare(a.z, b.z))
 	})
 	p.order(p.particles)
+	p.dropTextures()
+	appendFloats(p.light[:lightSize-16], s.Grade.ExposureEV, s.Grade.Contrast, s.Grade.Saturation, 0)
 }
 
 func orOne(v float32) float32 {
@@ -122,21 +118,56 @@ func orOne(v float32) float32 {
 
 func (e *Effects) unit(l *Lighting) float32 { return orOne(cmp.Or(e.Unit, l.Unit)) }
 
+// The three arrays share a stackless bounding tree layout. Interior
+// records have a negative fourth component giving the subtree length.
+// Small scenes consist entirely of leaves and require no sorting.
+type lightItem struct {
+	a, b   mgl32.Vec4
+	lo, hi mgl32.Vec2
+}
+
+func appendLightTree(dst []byte, items []lightItem) []byte {
+	if len(items) <= 16 {
+		for _, v := range items {
+			dst = appendFloats(dst, v.a[:]...)
+			dst = appendFloats(dst, v.b[:]...)
+		}
+		return dst
+	}
+	lo, hi := items[0].lo, items[0].hi
+	for _, v := range items[1:] {
+		for axis := range 2 {
+			lo[axis] = min(lo[axis], v.lo[axis])
+			hi[axis] = max(hi[axis], v.hi[axis])
+		}
+	}
+	axis := 0
+	if hi[1]-lo[1] > hi[0]-lo[0] {
+		axis = 1
+	}
+	slices.SortFunc(items, func(a, b lightItem) int { return cmp.Compare(a.lo[axis]+a.hi[axis], b.lo[axis]+b.hi[axis]) })
+	at := len(dst)
+	dst = appendFloats(dst, lo[0], lo[1], 0, 0, hi[0], hi[1], 0, 0)
+	mid := len(items) / 2
+	dst = appendLightTree(dst, items[:mid])
+	dst = appendLightTree(dst, items[mid:])
+	appendFloats(dst[:at+12], -float32((len(dst)-at)/32))
+	return dst
+}
+
 func (p *Pass) setLight(cam Camera, l *Lighting, fx []Effects) {
-	var lights, boxes int
-	b := p.light[:0:lightSize]
+	items := p.lightItems[:0]
 	clear(p.light[:])
-	head := b[:48]
-	b = b[:48]
+	head := p.light[:48]
 	add := func(g *gfx.Light, at mgl32.Vec3, unit float32) {
-		if lights == MaxLights || g.Range <= 0 || g.Intensity <= 0 {
+		if !(g.Range > 0 && g.Intensity > 0 && unit*cam.Scale > 0) {
 			return
 		}
-		lights++
 		px := unit * cam.Scale
 		c := g.Color.Mul(g.Intensity * px * px)
-		b = appendFloats(b, cam.OffsetX+at[0]*cam.Scale, cam.OffsetY+at[1]*cam.Scale, at[2]*cam.Scale, g.Range*px,
-			c[0], c[1], c[2], .04*px*px) // The falloff stops at 20 cm, as in 3D.
+		x, y, r := cam.OffsetX+at[0]*cam.Scale, cam.OffsetY+at[1]*cam.Scale, g.Range*px
+		// The falloff stops at 20 cm, as in 3D.
+		items = append(items, lightItem{mgl32.Vec4{x, y, at[2] * cam.Scale, r}, c.Vec4(.04 * px * px), mgl32.Vec2{x - r, y - r}, mgl32.Vec2{x + r, y + r}})
 	}
 	for i := range l.Lights {
 		// A light's Range is in metres and its Position in world units.
@@ -151,24 +182,46 @@ func (p *Pass) setLight(cam Camera, l *Lighting, fx []Effects) {
 			add(g, at, unit)
 		}
 	}
-	b = p.light[:48+MaxLights*32]
-	lo, hi := b, p.light[:48+MaxLights*32+MaxShadows*16]
+
+	b := appendLightTree(p.records[:0], items)
+	lights := len(b) / 32
+	items = items[:0]
 	for _, q := range p.quads {
-		if q.Height <= 0 || boxes == MaxShadows {
+		if q.Height <= 0 {
 			continue
 		}
-		boxes++
 		r := q.Rect
-		lo = appendFloats(lo, float32(r.Min.X), float32(r.Min.Y), 0, 0)
-		hi = appendFloats(hi, float32(r.Max.X), float32(r.Max.Y), q.Height, 0)
+		lo, hi := mgl32.Vec2{float32(r.Min.X), float32(r.Min.Y)}, mgl32.Vec2{float32(r.Max.X), float32(r.Max.Y)}
+		items = append(items, lightItem{lo.Vec4(0, 0), hi.Vec4(q.Height, 0), lo, hi})
 	}
+	b = appendLightTree(b, items)
+	boxes := len(b)/32 - lights
+	items = items[:0]
+
+	for _, poly := range l.Occluders {
+		if len(poly.Points) < 3 || poly.Height <= 0 {
+			continue
+		}
+		for i, v := range poly.Points {
+			w := poly.Points[(i+1)%len(poly.Points)]
+			start := mgl32.Vec2{cam.OffsetX + v[0]*cam.Scale, cam.OffsetY + v[1]*cam.Scale}
+			delta := w.Sub(v).Mul(cam.Scale)
+			end := start.Add(delta)
+			lo := mgl32.Vec2{min(start[0], end[0]), min(start[1], end[1])}
+			hi := mgl32.Vec2{max(start[0], end[0]), max(start[1], end[1])}
+			items = append(items, lightItem{start.Vec4(poly.Height*cam.Scale, 0), delta.Vec4(0, 0), lo, hi})
+		}
+	}
+	p.lightItems = items[:0]
+	p.records = appendLightTree(b, items)
+	edges := len(p.records)/32 - lights - boxes
 	toward := l.Sun.Direction.Mul(-1)
 	if n := toward.Len(); n > 0 {
 		toward = toward.Mul(1 / n)
 	}
 	c := l.Sun.Color
 	appendFloats(head[:0], l.Ambient[0], l.Ambient[1], l.Ambient[2], float32(lights),
-		toward[0], toward[1], toward[2], float32(boxes), c[0], c[1], c[2], 0)
+		toward[0], toward[1], toward[2], float32(boxes), c[0], c[1], c[2], float32(edges))
 }
 
 // place converts an effect's billboards to pixels.
@@ -224,9 +277,20 @@ func (p *Pass) order(particles []particle) {
 	p.runs = p.runs[:0]
 	i := 0
 	quads := func(until int) {
-		if until > i {
-			p.runs = append(p.runs, run{first: i, count: until - i})
-			i = until
+		for i < until {
+			a := p.quads[i].Art
+			if a.Texture != 0 {
+				p.texture(a.Texture)
+			}
+			if a.Normal != 0 {
+				p.texture(a.Normal)
+			}
+			end := i + 1
+			for end < until && p.quads[end].Art.Texture == a.Texture && p.quads[end].Art.Normal == a.Normal {
+				end++
+			}
+			p.runs = append(p.runs, run{first: i, count: end - i})
+			i = end
 		}
 	}
 	for j := range particles {

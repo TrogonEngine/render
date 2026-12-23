@@ -12,8 +12,8 @@ fn gi_wall_weight(wall: f32, delta: vec3<f32>, receiver: vec3<f32>, cell: vec3<f
     let thickness = max(length(cell*n),0.001);
     let offset = dot(delta,n);
     let actual = dot(receiver,n);
-    let crossed = smoothstep(0.005,0.12,(offset-distance)/thickness);
-    let leak = smoothstep(0.0,0.065,(actual-distance)/thickness);
+    let crossed = smoothstep(0.003,0.045,(offset-distance)/thickness);
+    let leak = smoothstep(0.0,0.03,(actual-distance)/thickness);
     return 1.0-max(crossed,leak*smoothstep(0.0,0.1,(actual-offset)/thickness));
 }
 
@@ -56,9 +56,9 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
                 // can step through a thin blocker into the lit room.
                 let unit = max(cell,vec3<f32>(0.001));
                 let beyond = max(delta-pos.xyz,-delta-neg.xyz)/unit;
-                let crossed = smoothstep(0.01,0.23,max(beyond.x,max(beyond.y,beyond.z)));
+                let crossed = smoothstep(0.005,0.065,max(beyond.x,max(beyond.y,beyond.z)));
                 let side = select(neg.xyz,pos.xyz,receiver>=vec3<f32>(0.0));
-                let leak = smoothstep(vec3<f32>(0.0),vec3<f32>(0.065),(abs(receiver)-side)/unit)
+                let leak = smoothstep(vec3<f32>(0.0),vec3<f32>(0.03),(abs(receiver)-side)/unit)
                          * smoothstep(vec3<f32>(0.0),vec3<f32>(0.1),(abs(receiver)-abs(delta))/unit);
                 weight *= 1.0-max(crossed,max(leak.x,max(leak.y,leak.z)));
                 // A diagonal wall can cut a cell before any single

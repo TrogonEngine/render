@@ -11,7 +11,10 @@ func fillClimate(f *gpuFrame, c gfx.Climate) {
 	f.Climate = mgl32.Vec4{c.Wetness, c.Snow, c.Puddles, c.Seconds}
 	f.Immersion = c.Absorption.Vec4(c.Submerged)
 	f.WaterTint = c.Inscatter.Vec4(c.WaterLevel)
-	f.WaterLight = mgl32.Vec4{c.Caustics}
+	f.WaterLight = mgl32.Vec4{c.Caustics, min(1, max(0, c.Rain))}
+	if c.Puddles > 0 && c.Submerged == 0 && c.PuddleReflections > 0 {
+		f.WaterLight[2] = min(1, c.PuddleReflections)
+	}
 }
 
 // WeatherCycle is persistent simulation state. One Advance applies a
@@ -53,7 +56,7 @@ func (w WeatherCycle) Apply(p *gfx.FramePacket, x Forecast, origin [2]float64, s
 	sky.Fog.Color = sky.Sky.Horizon
 	sky.Apply(env, AtmosphereFrame{Origin: origin, Seconds: x.Seconds})
 	env.Exposure = 1 / (.32 + light)
-	env.Climate = gfx.Climate{Snow: w.Snow, Wetness: w.Wetness, Puddles: w.Puddles, Seconds: env.Wind.Seconds}
+	env.Climate = gfx.Climate{Rain: x.Rain, Snow: w.Snow, Wetness: w.Wetness, Puddles: w.Puddles, Seconds: env.Wind.Seconds}
 	if x.Rain+x.Snow == 0 || len(p.Views) == 0 {
 		return
 	}

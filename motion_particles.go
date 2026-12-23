@@ -12,7 +12,7 @@ func particleMotionKey() gfx.PipelineKey {
 
 func (r *Renderer) particleMotionProgram(disc string) *gfx.ShaderProgram {
 	p := r.particleProgram(particleMotionShader, disc)
-	p.Features = []string{"PARTICLE_MOTION"}
+	p.Features = []string{"PARTICLE_MOTION", "WEIGHTED_MOTION"}
 	v := &p.VertexLayouts[0][0]
 	v.Stride = motionStride
 	v.Attributes = append(v.Attributes,

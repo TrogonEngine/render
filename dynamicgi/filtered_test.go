@@ -12,22 +12,33 @@ import (
 	"github.com/trogonengine/render/wgpu"
 )
 
-// A uniformly emitting box has constant radiance. Its directional SH
-// coefficients should tend to zero as rotated ray sets are averaged.
-func TestVulkanFilteredProbeHistory(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+func TestVulkanFilteredProbeHistory(t *testing.T) { checkFilteredProbeHistory(t, gfx.BackendVulkan) }
+func TestDX12FilteredProbeHistory(t *testing.T)   { checkFilteredProbeHistory(t, gfx.BackendDX12) }
+func TestMetalFilteredProbeHistory(t *testing.T)  { checkFilteredProbeHistory(t, gfx.BackendMetal) }
+
+func openProbeDevice(t *testing.T, backend gfx.Backend) *wgpu.Device {
+	t.Helper()
+	if os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s for probe readback", backend)
 	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan})
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend, NoFallback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := dev.Close(); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	caps := dev.Caps()
+	t.Log(caps.String())
+	return dev
+}
 
+// A uniformly emitting box has constant radiance. Its directional SH
+// coefficients should tend to zero as rotated ray sets are averaged.
+func checkFilteredProbeHistory(t *testing.T, backend gfx.Backend) {
+	dev := openProbeDevice(t, backend)
 	const count = 3
 	v := gfx.IrradianceVolume{Min: vec{-.25, 0, 0}, Max: vec{.25, 0, 0}, Res: [3]int{count, 1, 1}}
 	// A small ray set leaves a measurable directional error in one sweep.
@@ -181,6 +192,32 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 				if normals[i] == normals[j] {
 					t.Fatalf("planes %d and %d have identical normals", i, j)
 				}
+			}
+		}
+	}
+
+	// Queue a full sweep without intermediate reads. A synchronous read
+	// must return both the lighting and the visibility of the last room.
+	// Changing both catches a stale second half of the staging buffer.
+	for pass := range 4 {
+		z := float32(pass+1) / 8
+		p.Instances[0].Transform = mgl32.Translate3D(0, 0, z)
+		emission := vec{}
+		emission[pass%2] = 1
+		src.Materials[2].Params.Emissive = emission
+		for i := range 4 * count {
+			left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false)
+			if err != nil || fence == 0 || left != 4*count-i-1 {
+				t.Fatalf("room %d step %d pending=%d fence=%d error=%v", pass, i, left, fence, err)
+			}
+		}
+		if err := dev.ReadBuffer(out, 0, data); err != nil {
+			t.Fatal(err)
+		}
+		for k := range count {
+			dc, reach := word(k, 4*(pass%2)), word(k+count, 2)
+			if mgl32.Abs(dc-float32(math.Sqrt(4*math.Pi))) > .001 || mgl32.Abs(reach-(1+z)) > .0001 {
+				t.Fatalf("room %d probe %d read DC=%g and +Z reach=%g, want reach=%g", pass, k, dc, reach, 1+z)
 			}
 		}
 	}

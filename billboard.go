@@ -138,6 +138,23 @@ func (r *Renderer) lookKey(l *gfx.ParticleLook) gfx.PipelineKey {
 	return r.sceneKey(particleKey(program, l.Light > 0, l.Blend), false)
 }
 
+// PrewarmParticleLooks builds the billboard pipelines used by these looks
+// at the current graphics settings. Call after registering particle shaders
+// to avoid compiling the lit or additive variants on their first frame.
+func (r *Renderer) PrewarmParticleLooks(looks ...gfx.ParticleLook) error {
+	if r.closed {
+		return gfx.ErrClosed
+	}
+	keys := make([]gfx.PipelineKey, 0, len(looks))
+	for i := range looks {
+		key := r.lookKey(&looks[i])
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return r.cache.Prewarm(keys...)
+}
+
 func unorm8(v float32) uint32 { return uint32(min(max(v, 0), 1)*255 + .5) }
 
 type quadLayer struct {

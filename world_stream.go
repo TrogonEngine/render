@@ -33,10 +33,42 @@ type CellSource interface {
 	Release(WorldKey)
 }
 
+// CellBytes accounts for a working set of decoded assets and GPU payloads.
+// A zero limit on either axis means unrestricted use of that pool.
+type CellBytes struct {
+	CPU, GPU uint64
+}
+
+// Reserve charges both pools together. On overflow or rejection neither changes.
+func (used *CellBytes) Reserve(cost, limit CellBytes) bool {
+	next := CellBytes{CPU: used.CPU + cost.CPU, GPU: used.GPU + cost.GPU}
+	if next.CPU < used.CPU || next.GPU < used.GPU ||
+		limit.CPU != 0 && next.CPU > limit.CPU || limit.GPU != 0 && next.GPU > limit.GPU {
+		return false
+	}
+	*used = next
+	return true
+}
+
+// CellCollisions receives one lifecycle event per populated, validated
+// cell, independent of Append, visual LOD or rebasing. Instances are borrowed
+// read-only, local to the absolute cell origin. UnloadCell must undo even a
+// partially failed LoadCell. Callbacks run synchronously on the stream owner.
+type CellCollisions interface {
+	LoadCell(WorldKey, [3]float64, []gfx.Instance) error
+	UnloadCell(WorldKey)
+}
+
 type WorldStreamConfig struct {
 	Size            float64
 	Lookahead       float64 // seconds
 	Capacity, Polls int
+	// Estimate gives per-cell reservations, including decoding and uploading.
+	// Budget requires Estimate. Shared, permanently resident resources should
+	// be deducted from the available budget once, outside the stream.
+	Budget     CellBytes
+	Estimate   func(WorldKey) CellBytes
+	Collisions CellCollisions
 	// Optional axis-aligned proxy geometry with bounds [-1,+1] on each axis.
 	Proxy                gfx.MeshID
 	Near, Far, GroupSize float32
@@ -52,6 +84,8 @@ type WorldStream struct {
 	last       []WorldFocus
 	mask       uint64
 	requested  int
+	reserved   CellBytes
+	replan     bool
 	polling    []WorldKey
 	attempted  map[WorldKey]uint64
 	tick       uint64
@@ -61,6 +95,10 @@ type worldChunk struct {
 }
 type WorldStreamStats struct {
 	Requested, Resident, Pending, Evicted, Polled int
+	// Denied counts cells excluded by capacity or memory. Pending only
+	// counts admitted cells so a bounded stream can reach a settled state.
+	Denied   int
+	Reserved CellBytes
 }
 
 func (r *Renderer) NewWorldStream(cfg WorldStreamConfig, src CellSource) (*WorldStream, error) {
@@ -70,14 +108,29 @@ func (r *Renderer) NewWorldStream(cfg WorldStreamConfig, src CellSource) (*World
 	if cfg.Proxy != 0 && !(cfg.Near > 0 && cfg.Far > cfg.Near && cfg.GroupSize > 0 && finite(cfg.Near, cfg.Far, cfg.GroupSize)) {
 		return nil, errors.New("render: invalid cell proxy settings")
 	}
+	if cfg.Estimate == nil && cfg.Budget != (CellBytes{}) {
+		return nil, errors.New("render: a cell budget requires an estimate")
+	}
 	return &WorldStream{r: r, cfg: cfg, source: src, active: make(map[WorldKey]*worldChunk), attempted: make(map[WorldKey]uint64)}, nil
+}
+
+// SetBudget also refreshes changed cost estimates on the next Update.
+func (s *WorldStream) SetBudget(budget CellBytes) error {
+	if s.cfg.Estimate == nil && budget != (CellBytes{}) {
+		return errors.New("render: a cell budget requires an estimate")
+	}
+	s.cfg.Budget, s.replan = budget, true
+	return nil
 }
 
 // Invalidate retires the old record and requests fresh data on the next update.
 func (s *WorldStream) Invalidate(key WorldKey) {
-	if _, ok := s.active[key]; ok {
+	if chunk, ok := s.active[key]; ok {
 		delete(s.active, key)
 		delete(s.attempted, key)
+		if chunk != nil && s.cfg.Collisions != nil && len(chunk.cell.levels[0].batch.instances) != 0 {
+			s.cfg.Collisions.UnloadCell(key)
+		}
 		s.source.Release(key)
 	}
 }
@@ -86,11 +139,36 @@ func (s *WorldStream) Close() {
 		s.Invalidate(key)
 	}
 	s.order, s.last, s.mask, s.requested = nil, nil, 0, 0
+	s.reserved = CellBytes{}
 	clear(s.placements)
 	s.placements = nil
 }
 
 type cellRank struct{ step, distance int }
+
+// Walking inside a cell does not change a non-predictive plan. Skip map
+// building, sorting, estimates and cancellations during these frames.
+func (s *WorldStream) samePlan(foci []WorldFocus) bool {
+	if len(foci) != len(s.last) {
+		return false
+	}
+	for i, f := range foci {
+		last := s.last[i]
+		if f == last {
+			continue
+		}
+		if s.cfg.Lookahead != 0 || f.Radius != last.Radius {
+			return false
+		}
+		for j := 0; j < 3; j += 2 {
+			if !(math.Abs(f.Velocity[j]) <= math.MaxFloat64) ||
+				math.Floor(f.Position[j]/s.cfg.Size) != math.Floor(last.Position[j]/s.cfg.Size) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 func (a cellRank) compare(b cellRank) int {
 	return cmp.Or(cmp.Compare(a.step, b.step), cmp.Compare(a.distance, b.distance))
@@ -172,16 +250,29 @@ func (s *WorldStream) Update(foci []WorldFocus, layers uint64) (WorldStreamStats
 	if s.r.closed {
 		return stats, gfx.ErrClosed
 	}
-	if layers != s.mask || !slices.Equal(foci, s.last) {
+	if finish := s.r.BeginStreamingProfile("World streaming"); finish != nil {
+		defer func() {
+			finish(Residency{Resident: stats.Resident, Pending: stats.Pending, Evicted: stats.Evicted, Denied: stats.Denied})
+		}()
+	}
+	if s.replan || layers != s.mask || !s.samePlan(foci) {
 		keys, err := s.plan(foci, layers)
 		if err != nil {
 			return stats, err
 		}
 		s.requested = len(keys)
-		keys = keys[:min(len(keys), s.cfg.Capacity)]
-		keep := make(map[WorldKey]bool, len(keys))
+		s.reserved, s.replan = CellBytes{}, false
+		keep := make(map[WorldKey]bool, min(len(keys), s.cfg.Capacity))
+		selected := keys[:0]
 		for _, k := range keys {
+			if len(selected) == s.cfg.Capacity {
+				break
+			}
+			if s.cfg.Estimate != nil && !s.reserved.Reserve(s.cfg.Estimate(k), s.cfg.Budget) {
+				continue
+			}
 			keep[k] = true
+			selected = append(selected, k)
 		}
 		for _, k := range s.order {
 			if !keep[k] {
@@ -191,12 +282,13 @@ func (s *WorldStream) Update(foci []WorldFocus, layers uint64) (WorldStreamStats
 				s.Invalidate(k)
 			}
 		}
-		s.order = keys
+		s.order = selected
 		s.last = append(s.last[:0], foci...)
 		s.mask = layers
 	}
 	keys := s.order
 	stats.Requested = s.requested
+	stats.Denied, stats.Reserved = stats.Requested-len(keys), s.reserved
 	s.polling = s.polling[:0]
 	for _, k := range keys {
 		if s.active[k] == nil {
@@ -227,13 +319,20 @@ func (s *WorldStream) Update(foci []WorldFocus, layers uint64) (WorldStreamStats
 			return stats, fmt.Errorf("cell %v: %w", k, err)
 		}
 		s.active[k] = &worldChunk{cell}
+		if s.cfg.Collisions != nil && len(items) > 0 {
+			origin := [3]float64{float64(k.X) * s.cfg.Size, 0, float64(k.Z) * s.cfg.Size}
+			if err := s.cfg.Collisions.LoadCell(k, origin, cell.levels[0].batch.instances); err != nil {
+				s.Invalidate(k)
+				return stats, fmt.Errorf("cell %v collisions: %w", k, err)
+			}
+		}
 	}
 	for _, k := range keys {
 		if s.active[k] != nil {
 			stats.Resident++
 		}
 	}
-	stats.Pending = stats.Requested - stats.Resident
+	stats.Pending = len(keys) - stats.Resident
 	return stats, nil
 }
 

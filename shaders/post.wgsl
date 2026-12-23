@@ -8,6 +8,7 @@
 #include "weather_fog.wgsl"
 #include "volume_resolve.wgsl"
 #include "weather_lens.wgsl"
+#include "puddles.wgsl"
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -66,9 +67,39 @@ fn curve_lookup(channel:u32,value:f32)->f32{
     let j=min(u32(at),15u);
     return mix(frame.tone_curve[j][channel],frame.tone_curve[j+1u][channel],at-f32(j));
 }
+fn skin_diffuse(uv:vec2<f32>,center:vec3<f32>)->vec3<f32>{
+    if frame.grade.w<0.5 {return center;}
+    let p=uv*frame.viewport.xy;
+    let radius=-textureLoad(hdr,vec2<i32>(p),0).a;
+    if radius<0.45 {return center;}
+    let z=lens_distance(lens_clip(uv,lens_depth(uv)));
+    var sum=center;
+    var total=vec3<f32>(1.0);
+    for(var i=0;i<12;i++){
+        let a=f32(i)*2.399963;
+        let r=(f32(i)+0.5)/12.0;
+        let q=clamp(p+radius*r*vec2<f32>(cos(a),sin(a)),vec2<f32>(0.5),frame.viewport.xy-0.5);
+        let tap=textureLoad(hdr,vec2<i32>(q),0);
+        if tap.a>=0.0{continue;}
+        let other=q*frame.viewport.zw;
+        let d=lens_distance(lens_clip(other,lens_depth(other)));
+        let w=exp(-vec3<f32>(2.1,5.6,11.0)*r*r)*(1.0-smoothstep(0.004,0.023,abs(z-d)));
+        sum+=tap.rgb*w;
+        total+=w;
+    }
+    return sum/total;
+}
+
 fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
-    let filtered = lens_filter(screen_uv,radiance);
+    let filtered = lens_filter(screen_uv,skin_diffuse(screen_uv,radiance));
     var hdr_c = filtered.rgb;
+    if frame.water_light.z>0.0 && filtered.w>0.0 {
+        hdr_c = puddle_reflection(screen_uv,hdr_c,filtered.w);
+    }
+    // The neighbouring HDR texels predate the reflection. Carry the
+    // centre's contribution into local filters too, otherwise FXAA
+    // mistakes the reflected object for a single bright pixel.
+    let reflection_delta = hdr_c - filtered.rgb;
     var glow = vec3<f32>(0.0);
     if (frame.post.x > 0.0) {
         // The first bloom level, drawn in the top-left frame.post.zw texels
@@ -89,6 +120,7 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         hdr_c+=frame.optics.y*streak*0.18;
     }
     let fog = resolve_air(screen_uv,radiance);
+    let tap_air = vec4<f32>(fog.rgb + reflection_delta*((1.0-frame.post.x)*fog.w),fog.w);
     var linear_scene=hdr_c*fog.w+fog.rgb;
     if (frame.immersion.w>0.0) {
         let clip=lens_clip(screen_uv,lens_depth(screen_uv));
@@ -112,13 +144,13 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
     var m = aces(c);
 #ifdef FXAA
     if (filtered.w > 0.0 && frame.immersion.w==0.0) {
-        let aa = fxaa(screen_uv * frame.viewport.xy, m, glow, fog);
+        let aa = fxaa(screen_uv * frame.viewport.xy, m, glow, tap_air);
         m = mix(m,aa,filtered.w);
     }
 #endif
 #ifdef LENS
     if (frame.balance.x > 0.0) {
-        m = grade_scene(m, screen_uv, glow);
+        m = grade_scene(m, screen_uv, glow, tap_air, filtered.w*(1.0-frame.immersion.w));
     }
     if (frame.lens.y > 0.0) {
         m = grain(m, screen_uv * frame.output_size.xy);

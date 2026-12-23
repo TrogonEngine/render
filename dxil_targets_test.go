@@ -5,6 +5,7 @@ package render
 import (
 	"testing"
 
+	"github.com/trogonengine/render/internal/shadertest"
 	"github.com/trogonengine/shader/backend"
 	"github.com/trogonengine/shader/dxil"
 	"github.com/trogonengine/shader/wgsl"
@@ -20,20 +21,27 @@ func TestDXILTargets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, ep := range m.EntryPoints {
-				opts := dxil.DefaultOptions()
-				opts.ShaderModel = backend.ShaderModel{Major: 6, Minor: 6}
-				opts.EntryPoint = &backend.EntryPointSelector{Name: ep.Name, Stage: ep.Stage}
-				blob, _, err := dxil.Compile(m, opts)
-				if err != nil {
-					t.Fatalf("%s: %v", ep.Name, err)
+			// The DX12 backend uses 6.0 through 6.5. Its handle encoding
+			// cannot pass the native validator at 6.6.
+			for _, minor := range []uint8{0, 5} {
+				for _, ep := range m.EntryPoints {
+					opts := dxil.Options{
+						ShaderModel:         backend.ShaderModel{Major: 6, Minor: minor},
+						BoundsCheckPolicies: backend.BoundsCheckPolicies{BindingArray: backend.BoundsCheckUnchecked},
+					}
+					opts.EntryPoint = &backend.EntryPointSelector{Name: ep.Name, Stage: ep.Stage}
+					blob, _, err := dxil.Compile(m, opts)
+					if err != nil {
+						t.Fatalf("%s SM 6.%d: %v", ep.Name, minor, err)
+					}
+					if err := dxil.Validate(blob, dxil.ValidateBitcode); err != nil {
+						t.Fatalf("%s SM 6.%d: invalid DXIL container: %v", ep.Name, minor, err)
+					}
+					shadertest.DXIL(t, ep.Name, minor, blob)
 				}
-				if err := dxil.Validate(blob, dxil.ValidateBitcode); err != nil {
-					t.Fatalf("%s: invalid DXIL container: %v", ep.Name, err)
-				}
-				count++
 			}
+			count += len(m.EntryPoints)
 		})
 	}
-	t.Logf("%d DXIL entry points", count)
+	t.Logf("%d DXIL entry points per shader model (6.0 and 6.5)", count)
 }

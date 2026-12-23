@@ -27,9 +27,9 @@ fn reflected_local(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f
         let off = delta + right * uv.x + up * uv.y;
         f = dot(off,off) / (at.w * at.w);
         if (f >= 1.0) { return vec3<f32>(0.0); }
-        let corners = area_corners(-delta, right, up, kind, n, eye);
+        let polygon = area_shape(-delta, right, up, kind, n, eye);
         let identity = mat3x3<f32>(vec3<f32>(1,0,0),vec3<f32>(0,1,0),vec3<f32>(0,0,1));
-        factor = area_form_factor(identity, corners, select(4u,8u,kind >= 4u), front);
+        factor = area_form_factor(identity, polygon, front);
     } else if (kind == 1u) {
         let cone = rt_lights[k].cone.xy;
         let spot = clamp((dot(-dir, shape.xyz) - cone.x) * cone.y, 0.0, 1.0);

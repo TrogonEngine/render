@@ -63,8 +63,11 @@ fn sampleMap(image: u32, uv: vec2<f32>) -> vec4<f32> {
     if (image == 0u) { return vec4<f32>(1.0); }
     let size = vec2<u32>(maps[image],maps[image+1u]);
     let p = fract(uv) * vec2<f32>(size) - 0.5;
-    let a = vec2<u32>(vec2<i32>(floor(p)) + vec2<i32>(size)) % size;
-    let b = (a + vec2<u32>(1u)) % size;
+    // The direct DXIL writer emits invalid bitcode for vector remainders.
+    // Wrap each axis separately, including negative half-texel offsets.
+    let start = vec2<u32>(vec2<i32>(floor(p)) + vec2<i32>(size));
+    let a = vec2<u32>(start.x % size.x, start.y % size.y);
+    let b = vec2<u32>((a.x + 1u) % size.x, (a.y + 1u) % size.y);
     let f = fract(p);
     return mix(mix(texel(image,a),texel(image,vec2<u32>(b.x,a.y)),f.x),
                mix(texel(image,vec2<u32>(a.x,b.y)),texel(image,b),f.x),f.y);
@@ -316,11 +319,11 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
     return sum;
 }
 
-// Probe all 26 directions to adjacent cells. Edge diagonals also catch
-// short partitions that lie between the axes and the cube corners.
+// Probe all 26 adjacent cell directions and 24 intermediate angles.
+// Each workgroup shares the candidate planes before confirmation.
 var<workgroup> reach: array<f32,6>;
-const SUPPORT_RAYS: u32 = 26u;
-var<workgroup> planes: array<vec4<f32>,26>;
+const SUPPORT_RAYS: u32 = 50u;
+var<workgroup> planes: array<vec4<f32>,50>;
 fn support(o: vec3<f32>, lane: u32, radius: f32) {
     var axis = vec3<f32>(0.0);
     if (lane<6u) {
@@ -329,11 +332,19 @@ fn support(o: vec3<f32>, lane: u32, radius: f32) {
     } else if (lane<14u) {
         let bits = vec3<u32>(lane-6u) & vec3<u32>(1u,2u,4u);
         axis = select(vec3<f32>(-0.57735027),vec3<f32>(0.57735027),bits!=vec3<u32>(0u));
-    } else {
+    } else if (lane<26u) {
         let edge = lane-14u;
         let plane = edge/4u;
         axis[plane] = select(-0.70710678,0.70710678,(edge&1u)!=0u);
         axis[(plane+1u)%3u] = select(-0.70710678,0.70710678,(edge&2u)!=0u);
+    } else {
+        // Two additional slopes between each pair of axial probes catch
+        // thin partitions falling between the 45 degree and axial rays.
+        let edge = lane-26u;
+        let major = edge/8u;
+        let minor = (major+1u+((edge>>2u)&1u))%3u;
+        axis[major] = select(-0.89442719,0.89442719,(edge&1u)!=0u);
+        axis[minor] = select(-0.4472136,0.4472136,(edge&2u)!=0u);
     }
     planes[lane] = vec4<f32>(0.0);
     var near = 1e-5;

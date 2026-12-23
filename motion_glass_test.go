@@ -103,3 +103,40 @@ func TestMotionParticles(t *testing.T) {
 	p.Billboards[1].Look = 1
 	check(0, 0)
 }
+
+func TestOverlappingMotion(t *testing.T) {
+	const w, h = 64, 64
+	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, DisableRayTracing: true})
+	d := defaultMaterialDesc()
+	d.Alpha = gfx.AlphaBlend
+	d.Params.GlassIOR = 1.5
+	d.Params.BaseColor[3] = .5
+	mat, err := s.r.CreateMaterial(&d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	panel := &gfx.MeshData{Format: gfx.MeshPosNormalUVTangentUV1Color}
+	white := mgl32.Vec4{1, 1, 1, 1}
+	extraQuad(panel, 0, 0, mgl32.Vec2{}, mgl32.Vec2{}, white)
+	mesh := s.mesh(standardOf(panel))
+	p := s.p
+	for i := range 2 {
+		p.Instances = append(p.Instances, gfx.Instance{Mesh: mesh, Material: mat, MotionID: uint64(i + 1), Transform: mgl32.Translate3D(0, 0, -2), Color: white})
+	}
+	for range 4 {
+		p.Frame++
+		s.draw()
+	}
+	p.Instances[0].Transform[12] = .25 / p.Views[0].Proj[0]
+	p.Instances[1].Transform[12] = -p.Instances[0].Transform[12]
+	p.Frame++
+	s.draw()
+	pixels := make([]byte, w*h*8)
+	if err := s.r.dev.ReadTextureRegion(s.r.views[0].taa.velocity, w, h, pixels); err != nil {
+		t.Fatal(err)
+	}
+	center := pixels[8*(h/2*w+w/2):]
+	if x, tag := halfValue(center), halfValue(center[6:]); mgl32.Abs(x) > .001 || tag < .22 || tag > .23 {
+		t.Fatal("opposite velocities", x, tag)
+	}
+}

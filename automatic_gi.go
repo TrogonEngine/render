@@ -18,6 +18,12 @@ type GIConfig struct {
 	Quality                    string
 	Rays, Bounces, ProbeBudget int
 	Specular                   bool
+	// AutoProxies simplifies dense opaque rigid meshes for bounce light
+	// when a frame does not already supply an authored proxy model.
+	AutoProxies bool
+	// BurstProbeBudget temporarily raises the probe budget for a sweep
+	// after a major lighting change. Zero keeps the usual fixed budget.
+	BurstProbeBudget int
 }
 
 func (c GIConfig) normalized() (GIConfig, error) {
@@ -41,10 +47,16 @@ func (c GIConfig) normalized() (GIConfig, error) {
 	if c.Rays < 8 || c.Rays > 4096 || c.Bounces < 1 || c.Bounces > 8 || c.ProbeBudget < 1 || c.ProbeBudget > 4096 {
 		return c, fmt.Errorf("render: GI requires 8–4096 rays, 1–8 bounces and a probe budget of 1–4096")
 	}
+	if c.BurstProbeBudget != 0 && (c.BurstProbeBudget < c.ProbeBudget || c.BurstProbeBudget > 4096) {
+		return c, fmt.Errorf("render: GI burst budget must be at least the normal budget and at most 4096")
+	}
 	return c, nil
 }
 
 type automaticGI struct {
+	lighting        giLighting
+	proxies         giProxyCache
+	work            GIWork
 	src             dynamicgi.Sources
 	scene           *dynamicgi.Scene
 	remaining       int
@@ -74,6 +86,8 @@ func (g *automaticGI) stop() error {
 		g.scene = nil
 	}
 	g.remaining, g.active = 0, false
+	g.lighting, g.work = giLighting{}, GIWork{}
+	clear(g.proxies.selected)
 	return nil
 }
 
@@ -92,6 +106,7 @@ func (r *Renderer) SetDynamicGI(config GIConfig) error {
 	}
 	old := r.cfg.DynamicGI
 	old.ProbeBudget = c.ProbeBudget
+	old.BurstProbeBudget = c.BurstProbeBudget
 	if c != old {
 		if c.Enabled && r.autoGI.src.Meshes == nil {
 			if r.meshes.Len() != 0 || r.materials.Len() != 0 || len(r.textures) != 0 {
@@ -133,6 +148,7 @@ func (g *automaticGI) mesh(id gfx.MeshID, m *gfx.MeshData) {
 		t.Tangent = slices.Clone(t.Tangent)
 	}
 	g.src.Meshes[id] = d
+	g.proxies.retain(id, m, d)
 }
 
 func (g *automaticGI) material(id gfx.MaterialID, d *gfx.MaterialDesc) {
@@ -233,6 +249,25 @@ func (r *Renderer) updateAutomaticGI(p *gfx.FramePacket) error {
 	g.seed = p.Environment.Irradiance
 	defer func() { g.seed = nil }()
 	a, src := &r.animation, g.src
+	budget := g.lighting.schedule(c, p, len(g.scene.Volume().SH))
+	g.work = GIWork{ProbeBudget: budget}
+	if len(p.GIProxies) != 0 {
+		q, err := indirectPacket(p)
+		if err != nil {
+			return err
+		}
+		// The raster animation and live vertex streams are independent of
+		// these rigid meshes. Never bind their palettes or rebuild their BVH.
+		src.Positions, src.Skin, src.Deform = nil, nil, false
+		g.work.Authored = len(q.Instances)
+		left, err := r.UpdateSceneGI(&q, g.scene, src, budget)
+		if err != nil {
+			return err
+		}
+		p.Environment.Irradiance = q.Environment.Irradiance
+		g.remaining, g.active, g.warned = left, true, false
+		return nil
+	}
 	if a.gpu && !a.giFailed && !g.hostDeformation {
 		skin, err := a.giSkin(r, p, g)
 		if err != nil {
@@ -256,7 +291,10 @@ func (r *Renderer) updateAutomaticGI(p *gfx.FramePacket) error {
 			src.Skin = nil
 			g.hostPositions(p)
 		}
-		left, err := r.UpdateSceneGI(p, g.scene, src, c.ProbeBudget)
+		if c.AutoProxies {
+			src.Meshes = g.proxies.selectMeshes(r, p, &g.work)
+		}
+		left, err := r.UpdateSceneGI(p, g.scene, src, budget)
 		p.Instances = instances
 		p.Joints = original
 		return left, err
@@ -383,4 +421,17 @@ func (g *automaticGI) hostPositions(p *gfx.FramePacket) {
 		g.src.Meshes[id] = &m
 		live.giRevision = live.revision
 	}
+}
+
+func indirectPacket(p *gfx.FramePacket) (gfx.FramePacket, error) {
+	q := *p
+	q.Instances, q.GIProxies = p.GIProxies, nil
+	q.Joints, q.Palettes, q.Morphs = nil, nil, nil
+	for i := range q.Instances {
+		proxy := &q.Instances[i]
+		if proxy.Palette != 0 || proxy.Morphs.Count != 0 {
+			return gfx.FramePacket{}, fmt.Errorf("render: GI proxy %d must be rigid", i)
+		}
+	}
+	return q, nil
 }

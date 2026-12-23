@@ -19,6 +19,10 @@ type shapeLayouts struct {
 // argument. Both reload APIs take the fragment source alone as well.
 // SKINNED and MORPHED are set by the renderer, never by material assets.
 func (r *Renderer) RegisterMorphMaterial(name, fragment string, features ...string) error {
+	return r.registerShapeProgram(name, fragment, r.lay.material, features...)
+}
+
+func (r *Renderer) registerShapeProgram(name, fragment string, material gfx.BindGroupLayoutID, features ...string) error {
 	if r.closed {
 		return gfx.ErrClosed
 	}
@@ -32,6 +36,7 @@ func (r *Renderer) RegisterMorphMaterial(name, fragment string, features ...stri
 		return err
 	}
 	p := r.MaterialProgram(name, fragment, features...)
+	p.BindGroupLayouts[2] = material
 	p.Features = append(slices.Clone(features), "SKINNED", "MORPHED")
 	// Layouts 0–3 by the shape bits, then 4–7 the same with the extra
 	// attributes (the key's vertex layout 1).
@@ -80,7 +85,7 @@ func (r *Renderer) materialShape(m *mesh, k gfx.PipelineKey, b batch) gfx.Pipeli
 		}
 		return k
 	}
-	return m.key(k, b)
+	return r.meshKey(m, k, b)
 }
 
 // The implicit vertex include must not shift diagnostics in authored files.

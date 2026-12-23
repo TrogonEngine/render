@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/binary"
 	"fmt"
+
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 )
@@ -12,7 +13,7 @@ const motionStride = instanceStride + 64
 
 type motionPose struct {
 	bend           gfx.WindBend
-	glass          bool
+	blended        bool
 	model          mgl32.Mat4
 	mesh           gfx.MeshID
 	submesh        uint32
@@ -20,7 +21,7 @@ type motionPose struct {
 	palette, morph uint32
 }
 
-// Only tagged solid, masked and glass parts enter this stream. Keep the main instance stride,
+// Only tagged solid, masked and blended parts enter this stream. Keep the main instance stride,
 // culling, picking and static scenery uploads unchanged.
 type motionStream struct {
 	snapshots       motionSnapshots
@@ -28,7 +29,7 @@ type motionStream struct {
 	slots           []uint32
 	last, next      map[uint64]motionPose
 	batches         []batch
-	glass           []batch
+	blended         []batch
 	data            []byte
 	resident        []byte
 	buf             gfx.BufferID
@@ -41,7 +42,7 @@ type motionStream struct {
 func (s *motionStream) begin() {
 	clear(s.next)
 	s.batches = s.batches[:0]
-	s.glass = s.glass[:0]
+	s.blended = s.blended[:0]
 	s.data = s.data[:0]
 }
 
@@ -68,7 +69,7 @@ func (s *motionStream) release(r *Renderer) {
 
 func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lod uint8, current []byte, palette, shape uint32) error {
 	mat, ok := r.material(in.Material)
-	if !ok || (mat.blend && !mat.glass) {
+	if !ok || (mat.blend && mat.lit.Shader != LitShader && r.decals.surface.graphs[mat.lit.Shader] == "") {
 		return nil
 	}
 	m, ok := r.meshes.Get(meshHandle(in.Mesh))
@@ -87,9 +88,9 @@ func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lo
 	if _, ok := s.next[in.MotionID]; ok {
 		return fmt.Errorf("render: duplicate motion ID %d", in.MotionID)
 	}
-	s.next[in.MotionID] = motionPose{glass: mat.glass, bend: mat.wind, model: in.Transform, mesh: in.Mesh, submesh: in.Submesh, lod: lod, palette: palette, morph: shape}
+	s.next[in.MotionID] = motionPose{blended: mat.blend, bend: mat.wind, model: in.Transform, mesh: in.Mesh, submesh: in.Submesh, lod: lod, palette: palette, morph: shape}
 	prev := s.last[in.MotionID]
-	valid := prev.glass == mat.glass && prev.bend == mat.wind && prev.mesh == in.Mesh && prev.submesh == in.Submesh && prev.lod == lod
+	valid := prev.blended == mat.blend && prev.bend == mat.wind && prev.mesh == in.Mesh && prev.submesh == in.Submesh && prev.lod == lod
 	if d := m.deformation; d != nil && d.GPU() {
 		if err := s.snapshots.track(r, d, m.vbuf); err != nil {
 			return err
@@ -118,12 +119,12 @@ func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lo
 		}
 	}
 	batches := &s.batches
-	if mat.glass {
-		batches = &s.glass
+	if mat.blend {
+		batches = &s.blended
 	}
 	if n := len(*batches); n > 0 {
 		b := &(*batches)[n-1]
-		if b.mesh == in.Mesh && b.material == in.Material && b.submesh == in.Submesh && b.lod == lod && b.morphed == morphed {
+		if b.first+b.count == first && b.mesh == in.Mesh && b.material == in.Material && b.submesh == in.Submesh && b.lod == lod && b.morphed == morphed {
 			b.count++
 			return nil
 		}
@@ -180,12 +181,71 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 		return false, err
 	}
 	h := &t.taa
+	var layers uint32
+	for _, b := range r.motion.blended {
+		layers += b.count
+	}
+	for _, run := range r.motion.particles.runs {
+		layers += run.count
+	}
+	if layers < 2 {
+		return r.drawMotionPass(ctx, t, h.velocity, false)
+	}
+
+	// Keep the visible history tag separate from the coverage-weighted
+	// motion. Both passes test against the same opaque depth.
+	if h.merge == 0 {
+		for _, id := range []*gfx.TextureID{&h.base, &h.sums} {
+			if *id != 0 {
+				continue
+			}
+			tex, err := r.dev.CreateTexture(&gfx.TextureDesc{Label: "motion.layers", Width: t.bw, Height: t.bh, Format: hdrFormat, Usage: gfx.TextureRenderTarget | gfx.TextureSampled, Tag: gfx.MemRenderTarget})
+			if err != nil {
+				return false, err
+			}
+			*id = tex
+		}
+		bindings := r.postBindings(t, r.shared.white)
+		bindings.Hdr, bindings.Bloom = h.base, h.sums
+		group, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "motion.merge", Layout: r.lay.postPass, Entries: bindings.entries()})
+		if err != nil {
+			return false, err
+		}
+		h.merge = group
+	}
+	pipe, ready, failed := r.ready(fullscreenKey(motionResolveShader, 0, hdrFormat))
+	if failed {
+		return false, errBuiltinFailed
+	}
+	if !ready {
+		return false, nil
+	}
+	if ok, err := r.drawMotionPass(ctx, t, h.base, false); !ok {
+		return false, err
+	}
+	if ok, err := r.drawMotionPass(ctx, t, h.sums, true); !ok {
+		return false, err
+	}
 	c := ctx.Cmds
-	c.BeginPass(gfx.RenderPassDesc{Label: "motion.parts", Width: t.w, Height: t.h, Color: gfx.ColorAttachment{Target: h.velocity, Load: gfx.LoadClear}, HasDepth: true, Depth: gfx.DepthAttachment{Target: t.depth, Load: gfx.LoadKeep}})
+	c.BeginPass(gfx.RenderPassDesc{Label: "motion.merge", Width: t.w, Height: t.h, Color: gfx.ColorAttachment{Target: h.velocity}})
+	c.SetPipeline(pipe)
+	c.SetBindGroup(0, ctx.FrameGroup)
+	c.SetBindGroup(1, h.merge)
+	c.Draw(3, 1, 0, 0)
+	c.EndPass()
+	return true, nil
+}
+
+func (r *Renderer) drawMotionPass(ctx *gfx.PassContext, t *viewTargets, target gfx.TextureID, weighted bool) (bool, error) {
+	c := ctx.Cmds
+	c.BeginPass(gfx.RenderPassDesc{Label: "motion.parts", Width: t.w, Height: t.h, Color: gfx.ColorAttachment{Target: target, Load: gfx.LoadClear}, HasDepth: true, Depth: gfx.DepthAttachment{Target: t.depth, Load: gfx.LoadKeep}})
 	var active gfx.PipelineID
-	// Glass is absent from the opaque depth prepass. Apply its motion
+	// Blended geometry is absent from the opaque depth prepass. Apply its motion
 	// after solids and reject fragments behind the visible depth.
-	for _, batches := range [2][]batch{r.motion.batches, r.motion.glass} {
+	for i, batches := range [2][]batch{r.motion.batches, r.motion.blended} {
+		if weighted && i == 0 {
+			continue
+		}
 		for _, b := range batches {
 			mat, m, ok := r.batchObjects(b)
 			if !ok {
@@ -196,11 +256,19 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 			if snapshot != nil && snapshot.ready {
 				key = streamMotionKey()
 			}
-			if mat.glass {
+			if mat.blend {
 				key.Depth = gfx.ReverseZDepth(false)
 				key.Cull = mat.lit.Cull
+				if weighted {
+					key.Blend = gfx.BlendAdditive
+					if key.Shader == streamMotionShader {
+						key.Features |= 2
+					} else {
+						key.Features |= 1
+					}
+				}
 			}
-			pipe, ready, failed := r.ready(m.key(key, b))
+			pipe, ready, failed := r.ready(r.meshKey(m, key, b))
 			if !ready {
 				c.EndPass()
 				if failed {
@@ -231,7 +299,12 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 		}
 	}
 	if runs := r.motion.particles.runs; len(runs) > 0 {
-		pipe, ready, failed := r.ready(particleMotionKey())
+		key := particleMotionKey()
+		if weighted {
+			key.Features |= 2
+			key.Blend = gfx.BlendAdditive
+		}
+		pipe, ready, failed := r.ready(key)
 		if !ready {
 			c.EndPass()
 			if failed {

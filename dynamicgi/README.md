@@ -1,7 +1,7 @@
 # Dynamic diffuse lighting
 
 The room demo derives its lighting geometry from the submitted meshes.
-By default, Vulkan runs three diffuse bounces on the GPU. Other backends
+By default, Vulkan, DX12 and Metal run three diffuse bounces on the GPU. Other backends
 run the same paths on the CPU. From the render module, run
 
 ```sh
@@ -65,16 +65,16 @@ Use the normal `r.Render(packet)` loop. `r.GIProgress()` reports remaining
 probe visits and whether automatic updates ran on the last frame.
 `r.Settled(revision)` includes those visits in `PendingProbes`. Hold a
 scene still while waiting for a converged capture. Automatic GI skips
-meshes and materials destroyed after the packet was extracted. On Vulkan
-with built-in passes, each changed scene schedules four sweeps. Each pair
+meshes and materials destroyed after the packet was extracted. With built-in
+passes on Vulkan, DX12 or Metal, each changed scene schedules four sweeps. Each pair
 rotates the ray set by half a turn to cancel directional bias in uniform
 lighting. The second pair uses a different tilt to sample between the
 first pair's latitudes. A large color or blocker change discards old
 samples. A converged scene stops submitting probe work until an input changes.
 
-For each updated probe, 26 visibility rays point along the six axes,
-twelve edge diagonals and eight corner diagonals. Edge rays help detect
-short partitions missed by the corner rays. The renderer keeps the six
+Each updated probe traces 50 visibility rays. Six follow axes, twelve
+follow edge diagonals and eight follow corner diagonals. The other 24
+use slopes of 2 to 1 between axes to detect short, angled partitions. The renderer keeps the six
 axis distances and up to four nearest angled planes confirmed by at least
 two rays each within one cell diagonal. A probe contributes less light
 across any of its planes. Each blocker uses a 20-bit octahedral normal
@@ -349,3 +349,39 @@ No update reads coefficients back to the host.
 Visibility uses both the receiver and its normal-biased sample. When a grid node almost touches a surface, radiance rays start up to eight percent of a cell or eight centimeters away along a measured clear axis. The shift stops at a quarter of the distance to the opposite blocker. Visibility stays anchored at the grid node. This helps a thin wall block a bright
 probe even when the offset alone would cross the wall. Short obstacles
 that the visibility rays miss remain a limitation.
+
+## Automatic geometry and faster lighting transitions
+
+Two independent options tune the work done by the automatic renderer.
+
+```go
+cfg.DynamicGI = render.GIConfig{
+    Enabled: true, Quality: "low", Rays: 24, Bounces: 2,
+    AutoProxies: true, ProbeBudget: 16, BurstProbeBudget: 32,
+}
+```
+
+An authored `FramePacket.GIProxies` list takes precedence. Otherwise
+`AutoProxies` reuses the coarsest baked LOD for eligible rigid geometry.
+For a single-submesh model with at least 256 triangles and no baked LOD,
+it clusters connected interior edges once in local space. It pins open
+edges, checks winding and keeps the original if total area changes by
+more than 15 percent or savings fall below 20 percent. The result shares
+the source vertices and UVs. Moving rigid instances reuse the same index
+list. Animated meshes, translucent and masked surfaces, wind and live
+vertex streams retain full geometry. Author a custom model for thin
+interiors or highly detailed scenes where an approximate surface could
+leak light. The first use includes CPU generation cost.
+
+`BurstProbeBudget` raises the update limit for one sweep after a sun
+direction change of about ten degrees or a substantial change in sun or
+aggregate lamp color and intensity. The comparison spans up to eight
+updates. A new large change extends the sweep. The filtered solver keeps
+the existing history and full convergence can still take four visits per
+probe. A zero burst budget leaves the usual fixed limit in place.
+`renderer.GIWork()` reports the latest budget, counts of authored and
+simplified instances, and estimated triangle savings.
+
+Use `GOD3_GFX_BACKEND=vulkan go test -run 'TestGIProxy|TestGILightingBurst|TestVulkanGIProxyBurst' .`
+from the render module to check seams, moving instances, shared cutout
+materials, probe scheduling and explicit proxy precedence.

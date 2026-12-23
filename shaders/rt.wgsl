@@ -385,7 +385,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     if (primary.hit) { rough = rt_instances[primary.inst].albedo.w * ray_map(primary,9u,2u).g; }
     if (rough < 0.5) {
         let v = normalize(to_p);
-        var sn = hit_normal(primary);
+        var sn = mapped_hit_normal(primary);
         if (dot(sn, v) > 0.0) {
             sn = -sn;
         }

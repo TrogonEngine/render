@@ -18,6 +18,9 @@ type lensHistory struct {
 func (h *lensHistory) fill(f *gpuFrame, v *gfx.View, frame uint64) bool {
 	l := v.Lens
 	f.Grade = mgl32.Vec4{0, min(1, max(-1, l.Contrast)), min(1, max(-1, l.Vibrance))}
+	if l.SkinDiffusion {
+		f.Grade[3] = 1
+	}
 	if l.FocusDistance > 0 && l.DefocusPixels > 0 {
 		f.Defocus = mgl32.Vec4{l.FocusDistance, min(12, l.DefocusPixels)}
 	}

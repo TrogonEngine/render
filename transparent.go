@@ -33,11 +33,18 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	if r.frame.OpticalBlend != 0 {
 		return r.drawOptical(ctx)
 	}
-	if ok, err := r.cur.mixed.replay(r, ctx); ok || err != nil {
-		return err
-	}
-	if ok, err := r.resident.mixed.encodeWorld(r, ctx); err != nil || ok {
-		return err
+	// In the ordered pass a slab can also refract a thinner surface
+	// or a billboard drawn behind it. Keep those draws in CPU order.
+	// Cables read the snapshot but never need a refresh between draws.
+	multiple := len(r.blended) > 1 || len(ctx.Packet.Billboards) > 0 || len(r.blended) == 1 && r.blended[0].count > 1
+	layered := multiple && r.cur.transparentGroup != r.cur.litGroup && r.hasRefractivePanes(1)
+	if !layered {
+		if ok, err := r.cur.mixed.replay(r, ctx); ok || err != nil {
+			return err
+		}
+		if ok, err := r.resident.mixed.encodeWorld(r, ctx); err != nil || ok {
+			return err
+		}
 	}
 	draws := r.transparent
 	for group, b := range r.blended {
@@ -77,8 +84,10 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	r.transparent = draws
-	if ok, err := r.resident.mixed.encode(r, ctx, draws); err != nil || ok {
-		return err
+	if !layered {
+		if ok, err := r.resident.mixed.encode(r, ctx, draws); err != nil || ok {
+			return err
+		}
 	}
 	slices.SortFunc(draws, func(a, b transparentDraw) int {
 		return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.depth, b.depth), cmp.Compare(a.packet, b.packet))
@@ -88,11 +97,29 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, r.cur.transparentGroup)
 	var bound gfx.PipelineID
+	snapshots := 0
 	for i := 0; i < len(draws); {
 		d := draws[i]
 		count := uint32(1)
 		i++
-		for i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
+		refract := false
+		if layered && d.group >= 0 {
+			m, ok := r.material(r.blended[d.group].material)
+			refract = ok && m.refractive
+		}
+		if refract && i > 1 && snapshots < maxTransmissionLayers-1 {
+			c.EndPass()
+			ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
+			if err := r.prepareTransmission(ctx); err != nil {
+				return err
+			}
+			c.BeginPass(r.viewPass(ctx))
+			c.SetBindGroup(0, ctx.FrameGroup)
+			c.SetBindGroup(1, r.cur.transparentGroup)
+			bound = 0
+			snapshots++
+		}
+		for (!refract || snapshots >= maxTransmissionLayers-1) && i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
 			count++
 			i++
 		}
@@ -148,7 +175,7 @@ func (s *residentInstances) singleBlend(r *Renderer, p *gfx.FramePacket) bool {
 	found := false
 	for _, b := range r.batches {
 		if mat, ok := r.material(b.material); ok && mat.blend && !b.shadowOnly {
-			if found || b.count < gpuCasterMinBatch || b.count > sortTileSize && r.dev.Caps().Backend != gfx.BackendVulkan {
+			if mat.refractive || found || b.count < gpuCasterMinBatch || b.count > sortTileSize && r.dev.Caps().Backend != gfx.BackendVulkan {
 				return false
 			}
 			// WGSL addresses the stream with 32-bit word indices.

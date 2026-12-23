@@ -17,19 +17,42 @@ type timestampBatch struct {
 	set              *gw.QuerySet
 	results, staging *gw.Buffer
 	next             uint32
+	// Nonzero only for a whole-submission interval. Interior passes do
+	// not write timestamps and retain normal render-pass merging.
+	first     bool
+	remaining int
 }
 
 func (q *timestampBatch) pair() (*uint32, *uint32) {
+	if q.remaining > 0 {
+		q.remaining--
+		var begin, end *uint32
+		if q.first {
+			begin = new(uint32)
+			q.first = false
+		}
+		if q.remaining == 0 {
+			last := uint32(1)
+			end = &last
+		}
+		return begin, end
+	}
 	begin, end := q.next, q.next+1
 	q.next += 2
 	return &begin, &end
 }
 func (q *timestampBatch) compute() *gw.ComputePassDescriptor {
 	a, b := q.pair()
+	if a == nil && b == nil {
+		return nil
+	}
 	return &gw.ComputePassDescriptor{TimestampWrites: &gw.ComputePassTimestampWrites{QuerySet: q.set, BeginningOfPassWriteIndex: a, EndOfPassWriteIndex: b}}
 }
 func (q *timestampBatch) beginRender(d *gw.RenderPassDescriptor) {
 	a, b := q.pair()
+	if a == nil && b == nil {
+		return
+	}
 	d.TimestampWrites = &gw.RenderPassTimestampWrites{QuerySet: q.set, BeginningOfPassWriteIndex: a, EndOfPassWriteIndex: b}
 }
 func (*timestampBatch) endRender(d *gw.RenderPassDescriptor) { d.TimestampWrites = nil }
@@ -64,25 +87,13 @@ func (d *Device) SubmitTimed(l *gfx.CommandList, dst []time.Duration) (gfx.Submi
 	if !(period > 0) || math.IsInf(period, 0) {
 		return 0, fmt.Errorf("wgpu: invalid timestamp period %g", period)
 	}
-	var q timestampBatch
-	var err error
-	q.set, err = d.dev.CreateQuerySet(&gw.QuerySetDescriptor{Label: "profile.timestamps", Type: gw.QueryTypeTimestamp, Count: uint32(count * 2)})
+	q, err := d.newTimestampBatch(count)
 	if err != nil {
 		return 0, err
 	}
-	defer q.set.Release()
+	defer q.release()
 	size := uint64(count) * 16
-	q.results, err = d.dev.CreateBuffer(&gw.BufferDescriptor{Label: "profile.resolve", Size: size, Usage: gw.BufferUsageQueryResolve | gw.BufferUsageCopySrc})
-	if err != nil {
-		return 0, err
-	}
-	defer q.results.Release()
-	q.staging, err = d.dev.CreateBuffer(&gw.BufferDescriptor{Label: "profile.readback", Size: size, Usage: gw.BufferUsageMapRead | gw.BufferUsageCopyDst})
-	if err != nil {
-		return 0, err
-	}
-	defer q.staging.Release()
-	idx, err := d.submit(l, &q)
+	idx, err := d.submit(l, q)
 	if err != nil {
 		return 0, err
 	}
@@ -115,4 +126,110 @@ func decodeTimes(raw []byte, period float64, dst []time.Duration) error {
 		dst[i] = time.Duration(math.Round(ns))
 	}
 	return nil
+}
+
+func (d *Device) newTimestampBatch(count int) (*timestampBatch, error) {
+	q := new(timestampBatch)
+	var err error
+	q.set, err = d.dev.CreateQuerySet(&gw.QuerySetDescriptor{Label: "profile.timestamps", Type: gw.QueryTypeTimestamp, Count: uint32(count * 2)})
+	if err != nil {
+		return nil, err
+	}
+	size := uint64(count) * 16
+	q.results, err = d.dev.CreateBuffer(&gw.BufferDescriptor{Label: "profile.resolve", Size: size, Usage: gw.BufferUsageQueryResolve | gw.BufferUsageCopySrc})
+	if err != nil {
+		q.set.Release()
+		return nil, err
+	}
+	q.staging, err = d.dev.CreateBuffer(&gw.BufferDescriptor{Label: "profile.readback", Size: size, Usage: gw.BufferUsageMapRead | gw.BufferUsageCopyDst})
+	if err != nil {
+		q.results.Release()
+		q.set.Release()
+		return nil, err
+	}
+	return q, nil
+}
+
+func (q *timestampBatch) release() {
+	q.staging.Release()
+	q.results.Release()
+	q.set.Release()
+}
+
+// SubmitFrameTime spans the first through last pass of a submission, including
+// any intervening work. Poll without blocking until ready or discard on close.
+// An error with a nonzero index affects timing only. No poll means this frame
+// was submitted without instrumentation.
+func (d *Device) SubmitFrameTime(l *gfx.CommandList) (gfx.SubmissionIndex, func(bool) (time.Duration, bool, error), error) {
+	plain := func(timingErr error) (gfx.SubmissionIndex, func(bool) (time.Duration, bool, error), error) {
+		idx, err := d.Submit(l)
+		if err != nil {
+			return idx, nil, err
+		}
+		return idx, nil, timingErr
+	}
+	if !d.Caps().Features.Has(gfx.FeatureTimestampQuery) || len(l.Cmds) == 0 ||
+		(l.Cmds[0].Op != gfx.OpBeginCompute && l.Cmds[0].Op != gfx.OpBeginPass) ||
+		l.Cmds[len(l.Cmds)-1].Op != gfx.OpEndPass {
+		return plain(nil)
+	}
+	d.mu.Lock()
+	closed := d.closed
+	d.mu.Unlock()
+	if closed {
+		return 0, nil, gfx.ErrClosed
+	}
+	period := float64(d.queue.GetTimestampPeriod())
+	if !(period > 0) || math.IsInf(period, 0) {
+		return plain(fmt.Errorf("wgpu: invalid timestamp period %g", period))
+	}
+	q, err := d.newTimestampBatch(1)
+	if err != nil {
+		return plain(err)
+	}
+	q.next, q.first = 2, true
+	for _, c := range l.Cmds {
+		if c.Op == gfx.OpBeginPass || c.Op == gfx.OpBeginCompute {
+			q.remaining++
+		}
+	}
+	idx, err := d.submit(l, q)
+	if err != nil {
+		q.release()
+		return idx, nil, err
+	}
+	mapping, err := q.staging.MapAsync(gw.MapModeRead, 0, 16)
+	if err != nil {
+		q.release()
+		return idx, nil, err
+	}
+	return idx, func(discard bool) (time.Duration, bool, error) {
+		if q == nil {
+			return 0, true, gfx.ErrClosed
+		}
+		d.dev.Poll(gw.PollPoll)
+		ready, err := mapping.Status()
+		if !ready && !discard && err == nil {
+			return 0, false, nil
+		}
+		defer func() { mapping.Release(); q.release(); q = nil }()
+		if err != nil {
+			return 0, true, err
+		}
+		if discard {
+			return 0, true, q.staging.Unmap()
+		}
+		view, err := q.staging.MappedRange(0, 16)
+		if err != nil {
+			_ = q.staging.Unmap()
+			return 0, true, err
+		}
+		var times [1]time.Duration
+		err = decodeTimes(view.Bytes(), period, times[:])
+		view.Release()
+		if e := q.staging.Unmap(); err == nil {
+			err = e
+		}
+		return times[0], true, err
+	}, nil
 }

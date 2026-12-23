@@ -44,6 +44,15 @@ type compute struct {
 }
 
 func newCompute(dev gfx.Device) (*compute, error) {
+	lim := dev.Caps().Limits
+	// One 64-lane workgroup per probe. Round the six distances and
+	// 50 planes to 16-byte alignment before the partial SH sums.
+	const shared = 32 + 50*16 + 64*48
+	if lim.MaxStorageBuffersPerShaderStage < 7 || lim.MaxComputeWorkgroupStorageSize < shared ||
+		lim.MaxComputeInvocationsPerWorkgroup < 64 || lim.MaxComputeWorkgroupSizeX < 64 ||
+		min(lim.MaxComputeWorkgroupSizeY, lim.MaxComputeWorkgroupSizeZ, lim.MaxComputeWorkgroupsPerDimension) == 0 {
+		return nil, fmt.Errorf("%w: dynamicgi probe compute limits", gfx.ErrUnsupported)
+	}
 	c := &compute{dev: dev, dirty: true}
 	shader, err := dev.CreateShader(&gfx.ShaderDesc{Label: "dynamicgi.paths", WGSL: geometryShader + photometry.WGSL + probeShader})
 	if err != nil {
@@ -65,7 +74,6 @@ func newCompute(dev gfx.Device) (*compute, error) {
 	}
 	// Probe shading uses 64 lanes. Devices without 128-lane workgroups
 	// can still trace the tree built by the CPU.
-	lim := dev.Caps().Limits
 	if lim.MaxComputeInvocationsPerWorkgroup >= 128 && lim.MaxComputeWorkgroupSizeX >= 128 && lim.MaxComputeWorkgroupStorageSize >= 5120 {
 		c.builder = &treeBuilder{}
 		if err := c.builder.init(dev); err != nil {
@@ -401,6 +409,10 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 		return g.pending, 0, err
 	}
 	n := min(g.pending, budget, len(g.base))
+	// The shader uses a row pitch of 256. A shorter row must stand alone.
+	if groups := dev.Caps().Limits.MaxComputeWorkgroupsPerDimension; groups < 256 {
+		n = min(n, int(groups))
+	}
 	if err := c.upload(s, n); err != nil {
 		return g.pending, 0, err
 	}
@@ -421,7 +433,11 @@ func (s *Scene) computeProbes(dev gfx.Device, out gfx.BufferID, p *gfx.FramePack
 	cmd.SetBindGroup(0, c.group)
 	cmd.Dispatch(uint32(min(n, 256)), uint32((n+255)/256), 1)
 	cmd.EndPass()
-	idx, err := dev.Submit(&cmd)
+	submit := src.Submit
+	if submit == nil {
+		submit = dev.Submit
+	}
+	idx, err := submit(&cmd)
 	if err != nil {
 		return g.pending, 0, err
 	}

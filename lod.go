@@ -521,18 +521,27 @@ func (r *Renderer) buildCullPipelines() error {
 	if err := r.checkWorkgroup(cullShader, 64, 1); err != nil {
 		return err
 	}
-	if err := r.checkWorkgroup(hzbShader, 8, 8); err != nil {
+	if err := r.ensurePyramidPipeline(); err != nil {
 		return err
 	}
 	c := &r.cull
 	lay := []gfx.BindGroupLayoutID{r.lay.frame, r.lay.cullCompute, r.lay.occlusionCompute}
-	if err := r.computePipelines("cull.wgsl", cullShader, lay, map[string]*gfx.PipelineID{
+	return r.computePipelines("cull.wgsl", cullShader, lay, map[string]*gfx.PipelineID{
 		"cs_reset": &c.reset, "cs_cull": &c.cull, "cs_late_setup": &c.lateSetup, "cs_cull_late": &c.cullLate,
-	}); err != nil {
+	})
+}
+
+// Page feedback and meshlet culling share the depth pyramid. Streaming
+// alone does not need the indirect draw and meshlet storage bindings.
+func (r *Renderer) ensurePyramidPipeline() error {
+	if r.cull.hzb != 0 {
+		return nil
+	}
+	if err := r.checkWorkgroup(hzbShader, 8, 8); err != nil {
 		return err
 	}
 	return r.computePipelines("hzb.wgsl", hzbShader, []gfx.BindGroupLayoutID{r.lay.frame, r.lay.hzbCompute},
-		map[string]*gfx.PipelineID{"cs_hzb": &c.hzb})
+		map[string]*gfx.PipelineID{"cs_hzb": &r.cull.hzb})
 }
 
 // computePipelines compiles a built-in WGSL file's compute entry points.

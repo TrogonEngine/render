@@ -3,14 +3,13 @@ package render
 import (
 	"math"
 	"math/rand/v2"
-	"sync"
 
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
 // A single periodic tile packs wind-aligned slopes, foam cell edges and
 // turbulence. Build it only when water is used, never in the frame loop.
-var oceanDetail = sync.OnceValue(func() *gfx.TextureData {
+func oceanDetail() *gfx.TextureData {
 	const size = 512
 	t := &gfx.TextureData{Label: "ocean detail", Width: size, Height: size, Format: gfx.FormatRGBA8Unorm}
 	pixels := make([]byte, 4*size*size)
@@ -87,4 +86,4 @@ var oceanDetail = sync.OnceValue(func() *gfx.TextureData {
 		pixels = next
 	}
 	return t
-})
+}

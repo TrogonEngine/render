@@ -63,40 +63,35 @@ type morphed struct {
 
 const morphCountBits = 5 // of a state; the rest is the first weight
 
-// morphPrograms are the programs that can morph, with the number of features
-// each has of its own.
-func morphPrograms() [8]struct {
-	name, morph, skinMorph string
-	features               int
-} {
-	return [8]struct {
-		name, morph, skinMorph string
-		features               int
-	}{
-		{LitShader, LitShader + ".morph", LitShader + ".skin.morph", 3},
-		{depthShader, depthShader + ".morph", depthShader + ".skin.morph", 0},
-		{depthMaskShader, depthMaskShader + ".morph", depthMaskShader + ".skin.morph", 0},
-		{shadowShader, shadowShader + ".morph", shadowShader + ".skin.morph", 0},
-		{shadowMask, shadowMask + ".morph", shadowMask + ".skin.morph", 0},
-		{pickShader, pickShader + ".morph", pickShader + ".skin.morph", 0},
-		{pickMaskShader, pickMaskShader + ".morph", pickMaskShader + ".skin.morph", 0},
-		{motionShader, motionShader + ".morph", motionShader + ".skin.morph", 0},
+// The first deformation bit follows the program's own material features.
+// Cache the variant names and bits once, outside the draw loop.
+type deformationProgram struct {
+	skin, morph, skinMorph string
+	bit                    uint32
+}
+
+func deformationPrograms() map[string]deformationProgram {
+	variants := make(map[string]deformationProgram)
+	for _, b := range builtinPrograms() {
+		if b.mesh && b.name != errorShader {
+			variants[b.name] = deformationProgram{
+				skin: b.name + ".skin", morph: b.name + ".morph",
+				skinMorph: b.name + ".skin.morph", bit: 1 << len(b.features),
+			}
+		}
 	}
+	return variants
 }
 
 // morphKey is the key that draws as k does, with the vertices morphed.
-func morphKey(k gfx.PipelineKey, skinned bool) gfx.PipelineKey {
-	for _, p := range morphPrograms() {
-		if p.name != k.Shader {
-			continue
-		}
+func (r *Renderer) morphKey(k gfx.PipelineKey, skinned bool) gfx.PipelineKey {
+	if p, ok := r.variants[k.Shader]; ok {
 		k.Shader = p.morph
-		k.Features |= 1 << p.features
+		k.Features |= p.bit
 		if skinned {
 			k.Shader = p.skinMorph
-			k.Features |= 1 << (p.features + 1)
+			k.Features |= p.bit << 1
 		}
-		return k
 	}
 	return k
 }
@@ -161,12 +156,12 @@ func (r *Renderer) morphKeys(keys ...gfx.PipelineKey) []gfx.PipelineKey {
 			continue
 		}
 		if r.morphs.rigid {
-			if m := morphKey(k, false); m != k {
+			if m := r.morphKey(k, false); m != k {
 				out = append(out, m)
 			}
 		}
 		if r.morphs.skinned {
-			if m := morphKey(k, true); m != k {
+			if m := r.morphKey(k, true); m != k {
 				out = append(out, m)
 			}
 		}
@@ -312,8 +307,8 @@ func snorm16(x, scale float32) uint32 {
 	return uint32(uint16(int16(math.Round(float64(x) / float64(scale) * 32767))))
 }
 
-// createMorphs uploads a mesh's targets.
-func (r *Renderer) createMorphs(label string, targets []morphTarget, words []uint32, skinned bool) (*meshMorphs, error) {
+// allocateMorphs reserves storage for an immediate or staged upload.
+func (r *Renderer) allocateMorphs(label string, targets []morphTarget, words []uint32, skinned bool) (*meshMorphs, error) {
 	size := uint64(len(words)) * 4
 	if limit := r.cullLimit(); size > limit {
 		return nil, fmt.Errorf("render: mesh %q: its morph targets take %d bytes (limit %d)", label, size, limit)
@@ -323,10 +318,6 @@ func (r *Renderer) createMorphs(label string, targets []morphTarget, words []uin
 	}
 	buf, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".morphs", Size: size, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemMesh})
 	if err != nil {
-		return nil, err
-	}
-	if err := r.dev.WriteBuffer(buf, 0, uint32Bytes(words)); err != nil {
-		_ = r.dev.Release(buf.Resource())
 		return nil, err
 	}
 	r.requestMorphs(skinned)

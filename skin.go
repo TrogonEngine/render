@@ -42,39 +42,21 @@ func skinLayout(program string) []gfx.VertexBufferLayout {
 	return v
 }
 
-func skinKey(k gfx.PipelineKey) gfx.PipelineKey {
-	switch k.Shader {
-	case LitShader:
-		k.Features |= 1 << 3
-		k.Shader = LitShader + ".skin"
-	case shadowShader:
-		k.Features |= 1
-		k.Shader = shadowShader + ".skin"
-	case shadowMask:
-		k.Features |= 1
-		k.Shader = shadowMask + ".skin"
-	case pickShader, pickMaskShader, motionShader:
-		k.Features |= 1
-		k.Shader += ".skin"
-	case depthShader:
-		k.Features |= 1
-		k.Shader = depthShader + ".skin"
-	case depthMaskShader:
-		k.Features |= 1
-		k.Shader = depthMaskShader + ".skin"
-	default:
-		return k
+func (r *Renderer) skinKey(k gfx.PipelineKey) gfx.PipelineKey {
+	if p, ok := r.variants[k.Shader]; ok {
+		k.Features |= p.bit
+		k.Shader = p.skin
 	}
 	return k
 }
 
-// key is the key that draws batch b of mesh m as k draws a rigid one.
-func (m *mesh) key(k gfx.PipelineKey, b batch) gfx.PipelineKey {
+// meshKey is the key that draws batch b of mesh m as k draws a rigid one.
+func (r *Renderer) meshKey(m *mesh, k gfx.PipelineKey, b batch) gfx.PipelineKey {
 	switch {
 	case b.morphed:
-		k = morphKey(k, m.joints != 0)
+		k = r.morphKey(k, m.joints != 0)
 	case m.joints != 0:
-		k = skinKey(k)
+		k = r.skinKey(k)
 	}
 	return m.layout(k)
 }

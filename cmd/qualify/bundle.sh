@@ -13,12 +13,12 @@ out=${2:-$(mktemp -d)}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 tmp=$(mktemp -d)
-trap 'rm -f -- "$tmp/render.test$ext" "$tmp/wgpu.test$ext" "$tmp/qualify$ext" "$tmp/trogon-$GOOS-$GOARCH.zip"; rmdir "$tmp"' EXIT
+trap 'rm -f -- "$tmp/"*.test"$ext" "$tmp/qualify$ext" "$tmp/trogon-$GOOS-$GOARCH.zip"; rmdir "$tmp"' EXIT
 export GOOS="$1" GOARCH="$arch" CGO_ENABLED=0
-go test -trimpath -ldflags="-s -w" -c -o "$tmp/render.test$ext" .
-go test -trimpath -ldflags="-s -w" -c -o "$tmp/wgpu.test$ext" ./wgpu
-go build -trimpath -ldflags="-s -w -X main.bundled=yes" -o "$tmp/qualify$ext" "$here/main.go"
+go test -trimpath -ldflags="-s -w" -c -o "$tmp/" . ./wgpu ./dynamicgi ./scene2d ./scenerender ./geometrypages ./virtualtexture
+revision=${TROGON_REVISION:-$(git describe --long --always --dirty 2>/dev/null || echo unversioned)}
+go build -trimpath -ldflags="-s -w -X main.bundled=yes -X main.revision=$revision" -o "$tmp/qualify$ext" "$here/main.go"
 name="trogon-$GOOS-$GOARCH.zip"
-(cd "$tmp" && zip -q "$name" "qualify$ext" "render.test$ext" "wgpu.test$ext")
+(cd "$tmp" && zip -q "$name" "qualify$ext" *.test"$ext")
 mv "$tmp/$name" "$out/$name"
 echo "$out/$name"

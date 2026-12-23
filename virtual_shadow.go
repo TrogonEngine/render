@@ -10,7 +10,7 @@ import (
 // Four half-width pages cost the same depth storage as one fixed map.
 // Each logical cube can have six faces even if only one is visible.
 const (
-	maxShadowPages  = 4 * MaxShadowSlots
+	maxShadowPages  = 4 * MaxVirtualShadowLayers
 	maxVirtualFaces = len(gpuShadowTable{}.Faces)
 )
 

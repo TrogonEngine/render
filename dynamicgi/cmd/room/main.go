@@ -48,7 +48,7 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 	defer func() { err = errors.Join(err, dev.Close()) }()
 	if gi == "auto" {
 		gi = "cpu"
-		if dev.Caps().Backend == gfx.BackendVulkan {
+		if dev.Caps().Backend.DesktopCompute() {
 			gi = "gpu"
 		}
 	}
@@ -58,8 +58,8 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 	}
 	cfg := render.Config{HardwareRayQueries: rays == "hardware", AntiAliasing: render.AAFXAA, ShadowSize: 1024, ProbeSize: 16}
 	if gi == "automatic" {
-		if dev.Caps().Backend != gfx.BackendVulkan {
-			return fmt.Errorf("-gi automatic requires Vulkan")
+		if !dev.Caps().Backend.DesktopCompute() {
+			return fmt.Errorf("-gi automatic requires Vulkan, DX12 or Metal")
 		}
 		// Spread this room's high-density grid over multiple frames per still.
 		cfg.DynamicGI = render.GIConfig{Enabled: true, Quality: "high", Rays: 128, Bounces: bounces, ProbeBudget: 320}
@@ -275,7 +275,7 @@ func main() {
 	direct := flag.Bool("direct", true, "include direct lighting and cast shadows, use -direct=false to isolate bounce")
 	interactive := flag.Bool("report", false, "render a nine-position sweep with an offline HTML lighting and pass profile viewer")
 	rays := flag.String("rays", "off", "ray traversal: off, compute or hardware")
-	gi := flag.String("gi", "auto", "diffuse lighting: auto (GPU on Vulkan, CPU elsewhere), cpu, gpu, proxy, automatic (renderer-managed, combined Vulkan stills only)")
+	gi := flag.String("gi", "auto", "diffuse lighting: auto (GPU on Vulkan, DX12 or Metal), cpu, gpu, proxy, automatic (renderer-managed combined stills)")
 	bounces := flag.Int("bounces", 3, "diffuse surface hits for mesh GI (1 to 8)")
 	flag.Parse()
 	var report *lightingReport

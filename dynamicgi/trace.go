@@ -116,16 +116,7 @@ func prepare(surfaces []Surface, lights []gfx.Light) ([]face, []emitter, error) 
 			if l.Direction.Len() > 0 {
 				m.dir = l.Direction.Normalize()
 			}
-			outer, inner := l.Outer, l.Inner
-			if outer <= 0 {
-				outer = math.Pi / 4
-			}
-			outer = min(outer, mgl32.DegToRad(85))
-			if inner <= 0 || inner >= outer {
-				inner = .8 * outer
-			}
-			m.outerCos = float32(math.Cos(float64(outer)))
-			m.invSpan = 1 / max(float32(math.Cos(float64(inner)))-m.outerCos, 1e-4)
+			m.outerCos, m.invSpan = photometry.SpotFalloff(&l)
 		}
 		lamps[i] = m
 	}

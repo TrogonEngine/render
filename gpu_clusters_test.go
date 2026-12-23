@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -57,11 +58,8 @@ func TestClusterComputeFallback(t *testing.T) {
 	}
 }
 
-func TestVulkanClusterLists(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
-	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan, NoFallback: true})
+func checkClusterLists(t *testing.T, backend gfx.Backend) {
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend, NoFallback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,12 +70,12 @@ func TestVulkanClusterLists(t *testing.T) {
 	}()
 	for _, budget := range []int{DefaultLocalLights, 333, 512, MaxLights} {
 		t.Run(strconv.Itoa(budget), func(t *testing.T) {
-			testVulkanClusterBudget(t, dev, budget)
+			testClusterBudget(t, dev, budget)
 		})
 	}
 }
 
-func testVulkanClusterBudget(t *testing.T, dev *wgpu.Device, budget int) {
+func testClusterBudget(t *testing.T, dev *wgpu.Device, budget int) {
 	d := &readableClusterDevice{Device: dev}
 	r, err := New(d, Config{LocalLights: budget, GPUClusters: true, ShadowSize: 64, ProbeSize: 16, NoBackgroundPrewarm: true})
 	if err != nil {
@@ -225,6 +223,27 @@ func testVulkanClusterBudget(t *testing.T, dev *wgpu.Device, budget int) {
 	p.Lights = p.Lights[:gpuClusterThreshold-1]
 	if !bytes.Equal(cpu, pixels(GPUClusterStats{})) {
 		t.Fatal("returning to CPU changed lighting")
+	}
+
+	// A glTF spotlight can start falling off at the axis and illuminate
+	// a whole hemisphere. Exercise both binners with the same pixel readback.
+	if budget == DefaultLocalLights {
+		for i := range p.Lights {
+			spot := &p.Lights[i]
+			spot.Type, spot.Outer = gfx.LightSpot, math.Pi/2
+			spot.Direction = mgl32.Vec3{0, 0, -1}
+		}
+		soft := pixels(GPUClusterStats{})
+		p.Lights = append(p.Lights, l) // off camera
+		if bytes.Equal(soft, unlit) || !bytes.Equal(soft, pixels(fresh)) {
+			t.Fatal("hemisphere spotlight is dark or CPU and GPU lists disagree")
+		}
+		for i := range p.Lights[:len(p.Lights)-1] {
+			p.Lights[i].Inner = 1.2
+		}
+		if bytes.Equal(soft, pixels(cached)) {
+			t.Fatal("changing only the spot inner angle did not change the pixels")
+		}
 	}
 
 	// View 1 took the CPU fallback during allocation. Fill all cells in

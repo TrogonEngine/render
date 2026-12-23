@@ -3,6 +3,7 @@ package render
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
@@ -10,31 +11,33 @@ import (
 
 const (
 	// MaxSurfaceDecals is the number of boxes that can share the pre-lighting pass.
-	MaxSurfaceDecals         = len(gpuSurfaceDecals{}.Boxes)
-	surfaceShader            = LitShader + ".surface"
-	surfaceEnabled           = 1 << 3 // immediately after litFeatures
-	surfaceExcludeRestricted = 1 << 4
+	MaxSurfaceDecals = len(gpuSurfaceDecals{}.Boxes)
+
+	surfaceEnabled           = LitThinGlass << 1 // immediately after litFeatures
+	surfaceExcludeRestricted = surfaceEnabled << 1
 )
 
 type surfaceState struct {
 	selectBox         func(gfx.Decal) bool
 	layout            gfx.BindGroupLayoutID
 	buffer            gfx.BufferID
-	group             gfx.BindGroupID
+	groups            map[gfx.BufferID]gfx.BindGroupID
+	graphs            map[string]string
+	atlas             surfaceDecalsBindings
 	material          gfx.MaterialID
 	count, restricted int
 	data              [gpuSurfaceDecalsSize]byte
 	resident          []byte
 }
 
-// SetSurfaceDecals routes selected packet decals to the rigid PBR shader.
+// SetSurfaceDecals routes selected packet decals to the PBR shader.
 // Each selected channel blends into the receiving material before lighting.
-// Projectors share one material and are applied in stable decal order, before
+// Projectors share texture atlases, have independent PBR factors, and apply in stable decal order, before
 // all conventional decals. Select up to MaxSurfaceDecals per packet. A nil
 // selector restores the conventional pass. Call between frames.
 //
-// Both SetDecalChannels and SetDecalFilter apply. Skinned, actively morphed,
-// unlit and custom shaders do not receive these projections.
+// Both SetDecalChannels and SetDecalFilter apply. Animated PBR and surface
+// graphs receive projections. Unlit and third-party shaders are excluded.
 func (r *Renderer) SetSurfaceDecals(selectBox func(gfx.Decal) bool) error {
 	if r.closed {
 		return gfx.ErrClosed
@@ -50,18 +53,23 @@ func (r *Renderer) SetSurfaceDecals(selectBox func(gfx.Decal) bool) error {
 			return fmt.Errorf("render: %w: surface decals require the opaque pass", gfx.ErrUnsupported)
 		}
 		desc := layoutSurfaceDecals()
+		desc.Entries = append(layoutMaterial().Entries, desc.Entries...)
 		layout, err := r.dev.CreateBindGroupLayout(&desc)
 		if err != nil {
 			return err
 		}
+		s.layout = layout
+	}
+	if selectBox != nil {
 		src, _ := builtinFile("lit.wgsl")
-		prog := r.MaterialProgram(surfaceShader, src, append(litFeatures(), "SURFACE_DECALS", "EXCLUDE_RESTRICTED")...)
-		prog.BindGroupLayouts = append(prog.BindGroupLayouts, layout)
-		if err := r.cache.registerBuiltin(prog); err != nil {
-			r.Defer(layout.Resource())
+		if err := s.register(r, LitShader, strings.Replace(src, "#include \"lit_vertex.wgsl\"", "", 1)); err != nil {
 			return err
 		}
-		s.layout = layout
+		for name, fragment := range s.graphs {
+			if err := s.register(r, name, fragment); err != nil {
+				return err
+			}
+		}
 	}
 	r.invalidateResident()
 	s.selectBox = selectBox
@@ -69,13 +77,12 @@ func (r *Renderer) SetSurfaceDecals(selectBox func(gfx.Decal) bool) error {
 }
 
 func (s *surfaceState) release(r *Renderer) {
-	if s.group != 0 {
-		r.Defer(s.group.Resource())
-	}
+	s.clearGroups(r)
 	if s.buffer != 0 {
 		r.Defer(s.buffer.Resource())
 	}
-	s.group, s.buffer, s.count, s.restricted = 0, 0, 0, 0
+	s.atlas = surfaceDecalsBindings{}
+	s.material, s.buffer, s.count, s.restricted = 0, 0, 0, 0
 }
 
 // Partition the sorted indices in place. Every selected box sees the
@@ -99,8 +106,24 @@ func (s *surfaceState) prepare(r *Renderer, p *gfx.FramePacket) error {
 		if int(u.Count) >= MaxSurfaceDecals {
 			return fmt.Errorf("at most %d surface decals per packet", MaxSurfaceDecals)
 		}
+		m, ok := r.material(g.Material)
+		if !ok {
+			return gfx.ErrInvalidHandle
+		}
 		if u.Count > 0 && id != g.Material {
-			return errors.New("surface decals must share one material")
+			prior, _ := r.material(id)
+			a, b := prior.maps, m.maps
+			a.Material, b.Material = 0, 0
+			if a != b {
+				return errors.New("surface decal materials must use the same texture atlases")
+			}
+		}
+		region := g.Region
+		if region == (mgl32.Vec4{}) {
+			region = mgl32.Vec4{0, 0, 1, 1}
+		}
+		if !(region[0] >= 0 && region[1] >= 0 && region[2] > 0 && region[3] > 0 && region[0]+region[2] <= 1 && region[1]+region[3] <= 1) {
+			return errors.New("invalid decal atlas region")
 		}
 		id = g.Material
 		inv := g.Transform.Inv()
@@ -108,7 +131,7 @@ func (s *surfaceState) prepare(r *Renderer, p *gfx.FramePacket) error {
 			return errors.New("surface decal has no finite inverse")
 		}
 		least, scale := decalFade(g.MaxAngle)
-		box := gpuSurfaceBox{Inv0: inv.Row(0), Inv1: inv.Row(1), Inv2: inv.Row(2), Tint: g.Color, Params: mgl32.Vec4{least, scale, 0, float32(bits)}}
+		box := gpuSurfaceBox{Region: region, Factors: m.coatingFactors, Glow: m.coatingGlow, Inv0: inv.Row(0), Inv1: inv.Row(1), Inv2: inv.Row(2), Tint: mgl32.Vec4{g.Color[0] * m.base[0], g.Color[1] * m.base[1], g.Color[2] * m.base[2], g.Color[3] * m.base[3]}, Params: mgl32.Vec4{least, scale, 0, float32(bits)}}
 		if d.filter.Receiver != nil && (d.filter.Projector == nil || d.filter.Projector(g)) {
 			box.Params[2] = 1
 			s.restricted++
@@ -128,21 +151,15 @@ func (s *surfaceState) prepare(r *Renderer, p *gfx.FramePacket) error {
 		s.buffer = buf
 		s.resident = s.resident[:0]
 	}
-	if s.group == 0 || id != s.material {
+	if s.atlas.Projections == 0 || id != s.material {
 		m, _ := r.material(id)
 		b := surfaceDecalsBindings{
 			Projections: s.buffer, Coating: m.uniform,
 			CoatingBase: m.maps.BaseColorTex, CoatingMr: m.maps.MetalRoughTex,
 			CoatingNormal: m.maps.NormalTex, CoatingAo: m.maps.OcclusionTex, CoatingGlow: m.maps.EmissiveTex,
 		}
-		group, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "decals.surface", Layout: s.layout, Entries: b.entries()})
-		if err != nil {
-			return err
-		}
-		if s.group != 0 {
-			r.Defer(s.group.Resource())
-		}
-		s.group, s.material = group, id
+		s.clearGroups(r)
+		s.atlas, s.material = b, id
 	}
 	u.Encode(s.data[:])
 	s.count = int(u.Count)
@@ -171,15 +188,16 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 				run.count++
 			}
 		}
-		k := r.sceneKey(msh.layout(m.lit), true)
+		k := m.lit
 		project := selected || s.restricted < s.count
 		if project {
-			k.Shader = surfaceShader
+			k.Shader += ".surface"
 			k.Features |= surfaceEnabled
 			if !selected {
 				k.Features |= surfaceExcludeRestricted
 			}
 		}
+		k = r.sceneKey(r.materialShape(msh, k, b), true)
 		if b.mirrored {
 			k = mirrorKey(k)
 		}
@@ -189,10 +207,15 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 		}
 		if ok {
 			ctx.Cmds.SetPipeline(pipe)
-			ctx.Cmds.SetBindGroup(2, m.group)
+			group := m.group
 			if project {
-				ctx.Cmds.SetBindGroup(groupSurfaceDecals, s.group)
+				var err error
+				group, err = s.receiver(r, m)
+				if err != nil {
+					return err
+				}
 			}
+			ctx.Cmds.SetBindGroup(2, group)
 			r.drawBatch(run, msh, drawCulled)
 		} else {
 			r.stats.SkippedDraws++
@@ -207,4 +230,41 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 		}
 	}
 	return nil
+}
+
+func (s *surfaceState) register(r *Renderer, name, fragment string) error {
+	name += ".surface"
+	if r.cache.has(name) {
+		return nil
+	}
+	return r.registerShapeProgram(name, fragment, s.layout, append(litFeatures(), "SURFACE_DECALS", "EXCLUDE_RESTRICTED")...)
+}
+
+func (s *surfaceState) drop(r *Renderer, id gfx.BufferID) {
+	if group := s.groups[id]; group != 0 {
+		r.Defer(group.Resource())
+		delete(s.groups, id)
+	}
+}
+func (s *surfaceState) clearGroups(r *Renderer) {
+	for id := range s.groups {
+		s.drop(r, id)
+	}
+}
+
+// Keep the bind group count at four even for combined skin and morph poses.
+func (s *surfaceState) receiver(r *Renderer, m *material) (gfx.BindGroupID, error) {
+	if id := s.groups[m.uniform]; id != 0 {
+		return id, nil
+	}
+	entries := append(m.maps.entries(), s.atlas.entries()...)
+	id, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "decals.receiver", Layout: s.layout, Entries: entries})
+	if err != nil {
+		return 0, err
+	}
+	if s.groups == nil {
+		s.groups = make(map[gfx.BufferID]gfx.BindGroupID)
+	}
+	s.groups[m.uniform] = id
+	return id, nil
 }

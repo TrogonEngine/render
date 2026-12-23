@@ -167,6 +167,17 @@ func TestMorphedMeshLooksMoved(t *testing.T) {
 				mirror := material(gfx.MaterialDesc{Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, Metallic: 1, Roughness: .05}})
 				white := mgl32.Vec4{1, 1, 1, 1}
 				base, ref, still := s.mesh(shape()), s.mesh(moved(shape(), weights...)), s.mesh(moved(shape()))
+				// Creating the first morph mesh queues all its shader variants.
+				// Finish their compilation before timing a settled draw.
+				if err := s.r.PrewarmBuiltins(); err != nil {
+					t.Fatal(err)
+				}
+				for _, m := range s.r.materials.All() {
+					keys := append(m.keys(), s.r.sceneKey(m.lit, true))
+					if err := s.r.cache.Prewarm(s.r.morphKeys(keys...)...); err != nil {
+						t.Fatal(err)
+					}
+				}
 				s.p.Instances = []gfx.Instance{
 					{Color: white, Transform: mgl32.Translate3D(0, 1, 0).Mul4(mgl32.HomogRotate3DY(.3))},
 					{Mesh: s.mesh(solid()), Color: white, Transform: mgl32.Translate3D(-4, -1, -4).Mul4(mgl32.Scale3D(8, 1, 8))},

@@ -15,6 +15,9 @@ import (
 // CreateMaterial. An instance with material zero uses the white default.
 // Supply all visible handles, including off-camera shadow casters.
 type Sources struct {
+	// Submit optionally instruments the probe dispatch on the same queue.
+	// Nil uses the device directly. It must submit exactly once.
+	Submit func(*gfx.CommandList) (gfx.SubmissionIndex, error)
 	// Deform enables GPU morphing and skinning from packet weights and
 	// palettes on GPU tree builders. Other builders use host deformation.
 	Deform bool

@@ -23,11 +23,8 @@ func (d rankedReadback) CreateBuffer(desc *gfx.BufferDesc) (gfx.BufferID, error)
 	return d.Device.CreateBuffer(&b)
 }
 
-func TestVulkanRankedLights(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
-	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan, NoFallback: true})
+func checkRankedLights(t *testing.T, backend gfx.Backend) {
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend, NoFallback: true})
 	if err != nil {
 		t.Fatal(err)
 	}

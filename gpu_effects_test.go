@@ -3,19 +3,16 @@ package render
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
+	"testing"
+	"time"
+
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/testscene"
-	"math"
-	"os"
-	"testing"
-	"time"
 )
 
-func TestVulkanGPUEmitters(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
-	}
+func checkGPUEmitters(t *testing.T) {
 	for _, optical := range []bool{false, true} {
 		s := newStage(t, 128, 128, Config{NoBackgroundPrewarm: true, DisableRayTracing: true, AntiAliasing: AAOff, OrderIndependentTransparency: optical})
 		p := s.p
@@ -117,6 +114,10 @@ func TestVulkanGPUEmitters(t *testing.T) {
 		if px := s.draw().NRGBAAt(64, 64); px.R < 120 {
 			t.Fatal("mesh", px, stats())
 		}
+		if !s.r.Caps().Features.Has(gfx.FeatureTimestampQuery) {
+			t.Log("GPU timestamps unavailable, coverage", rows)
+			continue
+		}
 		var total time.Duration
 		for tick := range 10 {
 			p.Tick = uint64(tick + 70)
@@ -141,10 +142,7 @@ func TestVulkanGPUEmitters(t *testing.T) {
 	}
 }
 
-func TestVulkanParticleLighting(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("Vulkan")
-	}
+func checkParticleLighting(t *testing.T) {
 	s := newStage(t, 128, 128, Config{NoBackgroundPrewarm: true, AntiAliasing: AAOff, DisableRayTracing: true})
 	p := s.p
 	p.Looks = []gfx.ParticleLook{{Light: 1, Scatter: .5, Round: .25, Soft: .2}}

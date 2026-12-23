@@ -26,6 +26,8 @@ type temporalTargets struct {
 	generated      gfx.TextureID
 	generatedFrame uint64
 	velocity       gfx.TextureID
+	base, sums     gfx.TextureID
+	merge          gfx.BindGroupID
 	blur           [2]motionLens
 	frames         [2]temporalFrame
 	last, next     temporalCamera
@@ -48,6 +50,9 @@ func (h *temporalTargets) release(r *Renderer) {
 	for _, s := range h.frames {
 		r.Defer(s.color.Resource())
 	}
+	r.Defer(h.merge.Resource())
+	r.Defer(h.base.Resource())
+	r.Defer(h.sums.Resource())
 	r.Defer(h.velocity.Resource())
 	r.Defer(h.generated.Resource())
 	*h = temporalTargets{}
@@ -65,8 +70,10 @@ func (h *temporalTargets) finish(frame uint64, complete bool) {
 
 // Eight centred, zero-mean subpixel offsets in output pixels. Stratifying
 // both axes keeps the cycle balanced even on horizontal or vertical edges.
-var temporalOffsets = [8]mgl32.Vec2{
-	{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7},
+func temporalOffsets() [8]mgl32.Vec2 {
+	return [8]mgl32.Vec2{
+		{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7},
+	}
 }
 
 func (h *temporalTargets) fill(f *gpuFrame, v *gfx.View, frame uint64, multisampled bool) {
@@ -92,7 +99,8 @@ func (h *temporalTargets) fill(f *gpuFrame, v *gfx.View, frame uint64, multisamp
 	f.PriorWind, f.PriorWindPhase = c.wind, c.phase
 	f.PriorWindPaths, f.PriorWindFlows = c.paths, c.flows
 	f.TemporalWeight = min(.9, float32(c.age+1)/float32(c.age+2))
-	offset := temporalOffsets[c.age%uint64(len(temporalOffsets))]
+	offsets := temporalOffsets()
+	offset := offsets[c.age%uint64(len(offsets))]
 	// Cover one complete input pixel even at half resolution.
 	grid := f.OutputSize
 	if f.TemporalUpscale != 0 {

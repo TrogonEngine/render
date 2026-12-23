@@ -1,7 +1,6 @@
 package render
 
 import (
-	"os"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -9,10 +8,7 @@ import (
 	"github.com/trogonengine/render/testscene"
 )
 
-func TestVulkanReference(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("Vulkan")
-	}
+func checkReference(t *testing.T) {
 	s := newStage(t, 80, 80, Config{NoBackgroundPrewarm: true, AntiAliasing: AAOff, HardwareRayQueries: true})
 	p := s.p
 	white := mgl32.Vec4{1, 1, 1, 1}

@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/go-gl/mathgl/mgl32"
-
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/dynamicgi/photometry"
 )
@@ -144,6 +143,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	}
 	if r.ambientOcclusion(p) {
 		f.Soft[2] = 1
+		if p.Environment.AO.Horizon {
+			f.Soft[2] = 2
+		}
 	}
 	if !r.builtins {
 		f.Encode(r.frameData[:])
@@ -175,7 +177,11 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	if r.sunShadows(p) && !t.rtOn {
 		r.fitCascades(p, v, t)
 		if shafts := fogRGB(p.Environment.Fog.SunShafts); f.AirColor[3] > 0 && shafts != (mgl32.Vec3{}) {
-			f.SunShafts = shafts.Vec4(f.CascadeSplits[t.cascades-1])
+			end := f.CascadeSplits[t.cascades-1]
+			if limit := p.Environment.Fog.SunShaftDistance; limit > 0 {
+				end = min(end, limit)
+			}
+			f.SunShafts = shafts.Vec4(end)
 		}
 	}
 	if t.volume.pipe != 0 {
@@ -237,6 +243,13 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 					r.stats.Lights.ShadowOverflow++
 				}
 			}
+			if slot >= 0 && !r.cfg.VirtualShadows && l.Volumetric > 0 && !isArea(l) {
+				for j := uint32(0); j < f.FogLampCount; j++ {
+					if f.FogSources[j] == uint32(i)+1 {
+						f.FogSlots[j] = uint32(slot) + 1
+					}
+				}
+			}
 			lb.add(l, slot, span)
 		}
 	}
@@ -290,7 +303,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 				f.RayHistory = 1
 			}
 		}
-		if len(r.motion.batches)+len(r.motion.glass)+len(r.motion.particles.runs) > 0 && f.TemporalWeight > 0 {
+		if len(r.motion.batches)+len(r.motion.blended)+len(r.motion.particles.runs) > 0 && f.TemporalWeight > 0 {
 			f.MotionActive = 1
 			f.PriorView = t.taa.last.view
 			f.MotionPrevious = t.taa.last.proj.Mul4(t.taa.last.view)
@@ -395,37 +408,19 @@ func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 		g.Cone = right.Vec4(up.Len())
 		return
 	}
-	dir := l.Direction
-	if dir.Len() > 0 {
-		dir = dir.Normalize()
-	} else {
-		dir = mgl32.Vec3{0, -1, 0}
-	}
+	dir := lightAxis(l)
 	typ := float32(0)
 	if l.Type == gfx.LightSpot {
 		typ = 1
 	}
 	g.DirectionType = dir.Vec4(typ)
 	g.ColorShadow = l.Color.Mul(l.Intensity).Vec4(slot)
-	inner, outer := spotCone(l)
-	co, ci := float32(math.Cos(float64(outer))), float32(math.Cos(float64(inner)))
+	co, invSpan := photometry.SpotFalloff(l)
 	packed := photometry.Pack(l)
-	g.Cone = mgl32.Vec4{co, 1 / max(ci-co, 1e-4), float32(packed & 65535), float32(packed >> 16)}
-}
-
-// spotCone returns a spot light's cone, defaults applied: an outer
-// half-angle of 45° and an inner one of 80% of it.
-func spotCone(l *gfx.Light) (inner, outer float32) {
-	outer = l.Outer
-	if outer <= 0 {
-		outer = math.Pi / 4
+	g.Cone = mgl32.Vec4{co, invSpan, float32(packed & 65535), float32(packed >> 16)}
+	if l.Projector > 0 {
+		g.Cone[3] = -float32(l.Projector)
 	}
-	outer = min(outer, mgl32.DegToRad(85))
-	inner = l.Inner
-	if inner <= 0 || inner >= outer {
-		inner = outer * 0.8
-	}
-	return inner, outer
 }
 
 // perspectiveShadow returns a reverse-Z perspective shadow projection
@@ -433,7 +428,11 @@ func spotCone(l *gfx.Light) (inner, outer float32) {
 // plane at the light's range: the matrix, the depth terms a and b
 // (distance = b / (depth + a)) and the focal length.
 func perspectiveShadow(l *gfx.Light, dir mgl32.Vec3, fov float32) (vp mgl32.Mat4, a, b, fl float32) {
-	view := mgl32.LookAtV(l.Position, l.Position.Add(dir), upFor(dir))
+	return alignedShadow(l, dir, upFor(dir), fov)
+}
+
+func alignedShadow(l *gfx.Light, dir, up mgl32.Vec3, fov float32) (vp mgl32.Mat4, a, b, fl float32) {
+	view := mgl32.LookAtV(l.Position, l.Position.Add(dir), up)
 	fl = float32(1 / math.Tan(float64(fov)/2))
 	n, fa := float32(spotNear), max(lightReach(l), spotNear*2)
 	a, b = n/(fa-n), n*fa/(fa-n)
@@ -446,10 +445,27 @@ func perspectiveShadow(l *gfx.Light, dir mgl32.Vec3, fov float32) (vp mgl32.Mat4
 	return proj.Mul4(view), a, b, fl
 }
 
+func lightAxis(l *gfx.Light) mgl32.Vec3 {
+	if l.Direction.Len() > 0 {
+		return l.Direction.Normalize()
+	}
+	return mgl32.Vec3{0, -1, 0}
+}
+
+// Use the same uploaded cosine as the surface, particle and fog shaders.
+// Below .125 (about 83 degrees) the single projection loses its filter guard.
+func cubeSpot(l *gfx.Light) bool {
+	cutoff, _ := photometry.SpotFalloff(l)
+	return cutoff < .125
+}
+
 // slotsOf returns how many shadow slots a light's shadows take.
 func slotsOf(l *gfx.Light) int {
 	switch {
 	case l.Type == gfx.LightSpot:
+		if cubeSpot(l) {
+			return 5
+		}
 		return 1
 	case isArea(l):
 		return areaFaces(l)
@@ -482,13 +498,13 @@ func areaRadius(l *gfx.Light) float32 {
 }
 
 // cubeDirs returns the faces of a point light's shadow, in the order the
-// shader's cube_face picks them.
+// shader's local_shadow_face picks them.
 func cubeDirs() [6]mgl32.Vec3 {
 	return [6]mgl32.Vec3{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}
 }
 
 // lightSlots fills the next shadow slots of the view with a light's
-// shadow projections: one for a spot, six cube faces for a point light,
+// shadow projections: one for a spot, five for a wide spot, six for a point,
 // one or two for an area light (areaFaces).
 func (r *Renderer) lightSlots(l *gfx.Light, t *viewTargets) {
 	eachLightFace(l, func(vp mgl32.Mat4, params mgl32.Vec4) {
@@ -505,39 +521,50 @@ func eachLightFace(l *gfx.Light, emit func(mgl32.Mat4, mgl32.Vec4)) {
 	if radius == 0 {
 		radius = gfx.DefaultLightRadius
 	}
-	add := func(dir mgl32.Vec3, fov float32) {
-		vp, a, b, fl := perspectiveShadow(l, dir, fov)
+	add := func(vp mgl32.Mat4, a, b, fl float32) {
 		emit(vp, mgl32.Vec4{a, b, fl / 2, max(radius, 0)})
 	}
 	if isArea(l) {
 		// A perspective from the centre, softened by the light's size.
 		front, _, _ := areaFrame(l)
 		radius = areaRadius(l)
-		add(front, areaShadowFOV)
+		add(perspectiveShadow(l, front, areaShadowFOV))
 		if l.TwoSided {
-			add(front.Mul(-1), areaShadowFOV)
+			add(perspectiveShadow(l, front.Mul(-1), areaShadowFOV))
 		}
 		return
 	}
+	const faceFOV = 96 * math.Pi / 180
 	if l.Type == gfx.LightSpot {
-		_, outer := spotCone(l)
-		dir := l.Direction
-		if dir.Len() == 0 {
-			dir = mgl32.Vec3{0, -1, 0}
+		dir := lightAxis(l)
+		if !cubeSpot(l) {
+			_, outer := photometry.SpotCone(l)
+			add(perspectiveShadow(l, dir, min(2*outer+mgl32.DegToRad(4), mgl32.DegToRad(170))))
+			return
 		}
-		add(dir.Normalize(), min(2*outer+mgl32.DegToRad(4), mgl32.DegToRad(170)))
+		// Align +Z with the beam. The cone ends at 90 degrees, so
+		// local_shadow_face never needs a -Z map, even at the rim.
+		right := dir.Cross(upFor(dir)).Normalize()
+		up := right.Cross(dir)
+		// Keep the edges parallel to the other two local axes. Choosing
+		// world up per face would cut off corners of a tilted cone.
+		add(alignedShadow(l, right, up, faceFOV))
+		add(alignedShadow(l, right.Mul(-1), up, faceFOV))
+		add(alignedShadow(l, up, dir, faceFOV))
+		add(alignedShadow(l, up.Mul(-1), dir, faceFOV))
+		add(alignedShadow(l, dir, up, faceFOV))
 		return
 	}
 	// A little over 90 degrees, so the filter near a face's edge still
 	// reads that face.
 	for _, d := range cubeDirs() {
-		add(d, mgl32.DegToRad(96))
+		add(perspectiveShadow(l, d, faceFOV))
 	}
 }
 
 // upFor returns an up vector not parallel to dir.
 func upFor(dir mgl32.Vec3) mgl32.Vec3 {
-	if math.Abs(float64(dir[1])) > 0.99 {
+	if dir[1] > .99 || dir[1] < -.99 {
 		return mgl32.Vec3{0, 0, 1}
 	}
 	return mgl32.Vec3{0, 1, 0}

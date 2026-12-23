@@ -239,7 +239,7 @@ func TestExtraMaskedCaster(t *testing.T) {
 	m, _ := s.r.meshes.Get(meshHandle(caster))
 	mm, _ := s.r.material(mat)
 	for _, k := range []gfx.PipelineKey{mm.depthKey(false), shadowKey(mm.mask)} {
-		k = m.key(k, batch{})
+		k = s.r.meshKey(m, k, batch{})
 		if _, st := s.r.cache.state(k); st != pipeReady || k.VertexLayout != 1 || k.Shader != depthMaskShader && k.Shader != shadowMask {
 			t.Errorf("%s: vertex layout %d, state %d", k.Shader, k.VertexLayout, st)
 		}
@@ -274,7 +274,7 @@ func TestExtraVariantsBuild(t *testing.T) {
 	bit := r.morphs.custom["test.custom"]
 	for _, k := range keys {
 		k.VertexLayout = 1
-		for _, v := range []gfx.PipelineKey{k, skinKey(k), morphKey(k, false), morphKey(k, true)} {
+		for _, v := range []gfx.PipelineKey{k, r.skinKey(k), r.morphKey(k, false), r.morphKey(k, true)} {
 			if _, err := r.cache.Get(v); err != nil {
 				t.Errorf("%s %b: %v", v.Shader, v.Features, err)
 			}

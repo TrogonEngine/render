@@ -94,6 +94,8 @@ func (r *Renderer) remakeLitGroups() error {
 		}
 		r.Defer(t.litGroup.Resource())
 		r.Defer(t.refractGroup.Resource())
+		r.Defer(t.waterGroup.Resource())
+		t.waterGroup = 0
 		t.refractGroup, t.transparentGroup = 0, 0
 		var err error
 		if t.litGroup, err = r.litGroup("view", t.ao, &t.lb, t.rtRefl); err != nil {

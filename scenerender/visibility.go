@@ -8,6 +8,7 @@ import (
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/assets"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render"
 )
 
 // Build bounds only for meshes that actually draw a paged material.
@@ -112,12 +113,36 @@ func (b *uvBounds) triangle(m *assets.Mesh, index, offset int, planes []mgl32.Ve
 	}
 }
 
-func visibleUV(m *assets.Mesh, blocks []uvBlock, clip mgl32.Mat4, extent int) image.Rectangle {
+func clipPlanes(clip mgl32.Mat4) [6]mgl32.Vec4 {
 	x, y, z, w := clip.Row(0), clip.Row(1), clip.Row(2), clip.Row(3)
-	planes := [...]mgl32.Vec4{w.Add(x), w.Sub(x), w.Add(y), w.Sub(y), z, w.Sub(z)}
-	bounds := uvBounds{lo: mgl32.Vec2{math.MaxFloat32, math.MaxFloat32}, hi: mgl32.Vec2{-math.MaxFloat32, -math.MaxFloat32}}
+	return [6]mgl32.Vec4{w.Add(x), w.Sub(x), w.Add(y), w.Sub(y), z, w.Sub(z)}
+}
+
+// Expand the world frustum by the same displacement used by the GPU.
+// Adjust the constant term before clipping rest-pose triangles. This
+// remains conservative even with a nonuniform or singular transform.
+func visibilityPlanes(camera mgl32.Mat4, model render.PageModel) [6]mgl32.Vec4 {
+	planes := clipPlanes(camera.Mul4(model.Transform))
+	if model.MotionRadius > 0 {
+		for i, p := range clipPlanes(camera) {
+			planes[i][3] += model.MotionRadius * p.Vec3().Len()
+		}
+	}
+	return planes
+}
+
+// Keep disconnected blocks and views separate until the cache deduplicates
+// tiles. A bounding box around their union can waste most of the atlas.
+func (s *streamedColor) visible(m *assets.Mesh, blocks []uvBlock, planes [6]mgl32.Vec4, pixels []float32) {
+	full := image.Rect(0, 0, s.extent, s.extent)
+	if len(s.regions) == 1 && s.regions[0] == full {
+		return
+	}
 blocks:
-	for _, b := range blocks {
+	for index, b := range blocks {
+		if pixels != nil && pixels[index] <= 0 {
+			continue
+		}
 		var partial [6]mgl32.Vec4
 		n := 0
 		for _, plane := range planes {
@@ -135,41 +160,78 @@ blocks:
 				n++
 			}
 		}
-		if n == 0 {
-			bounds.add(b.uv.lo)
-			bounds.add(b.uv.hi)
-		} else {
+		bounds := b.uv
+		if n != 0 {
+			bounds = uvBounds{lo: mgl32.Vec2{math.MaxFloat32, math.MaxFloat32}, hi: mgl32.Vec2{-math.MaxFloat32, -math.MaxFloat32}}
 			for j := b.first; j < b.end; j += 3 {
 				bounds.triangle(m, j, b.offset, partial[:n])
 			}
+			if bounds.lo[0] > bounds.hi[0] {
+				continue
+			}
+		}
+		xs, ys := bounds.spans(0, s.extent), bounds.spans(1, s.extent)
+		for _, x := range xs {
+			if x[0] == x[1] {
+				break
+			}
+			for _, y := range ys {
+				if y[0] == y[1] {
+					break
+				}
+				r := image.Rect(x[0], y[0], x[1], y[1])
+				if r == full {
+					s.regions = append(s.regions[:0], full)
+					return
+				}
+				s.addRegion(r)
+			}
 		}
 	}
-	if bounds.lo[0] > bounds.hi[0] {
-		return image.Rectangle{}
-	}
-	// A repeated interval crossing a seam needs both ends of the
-	// texture. Request that entire axis, keeping the other axis tight.
-	span := func(axis int) (int, int) {
-		lo, hi := bounds.lo[axis], bounds.hi[axis]
-		offset := float32(math.Floor(float64(lo)))
-		lo, hi = lo-offset, hi-offset
-		if hi > 1 {
-			return 0, extent
-		}
-		return min(extent-1, int(lo*float32(extent))), min(extent, int(hi*float32(extent))+1)
-	}
-	x0, x1 := span(0)
-	y0, y1 := span(1)
-	return image.Rect(x0, y0, x1, y1)
 }
 
-func (p *Plugin) queueColor(e *meshEntry, in gfx.Instance, pages *streamedColor) {
+// Adjacent blocks of a regular grid often form a single strip. Coalesce
+// those as we go without filling gaps between distant UV islands.
+func (s *streamedColor) addRegion(r image.Rectangle) {
+	if n := len(s.regions); n > 0 {
+		last := s.regions[n-1]
+		if r.In(last) {
+			return
+		}
+		u := r.Union(last)
+		if r.Dx() == u.Dx() && last.Dx() == u.Dx() && r.Dy()+last.Dy() >= u.Dy() ||
+			r.Dy() == u.Dy() && last.Dy() == u.Dy() && r.Dx()+last.Dx() >= u.Dx() {
+			s.regions[n-1] = u
+			return
+		}
+	}
+	s.regions = append(s.regions, r)
+}
+
+// Split repeated UVs at the seam so a narrow strip does not request an
+// entire row. Intervals are half-open in texels. Include the upper sample.
+func (b uvBounds) spans(axis, extent int) [2][2]int {
+	lo, hi := b.lo[axis], b.hi[axis]
+	if hi-lo >= 1 {
+		return [2][2]int{{0, extent}}
+	}
+	base := float32(math.Floor(float64(lo)))
+	lo, hi = lo-base, hi-base
+	start := min(extent-1, int(lo*float32(extent)))
+	if hi > 1 {
+		return [2][2]int{{start, extent}, {0, min(extent, int((hi-1)*float32(extent))+1)}}
+	}
+	return [2][2]int{{start, min(extent, int(hi*float32(extent))+1)}}
+}
+
+func (p *Plugin) queueColor(e *meshEntry, in gfx.Instance, pages *streamedColor, motion displacement) {
 	m, ok := p.reg.Mesh(e.h)
-	full := image.Rect(0, 0, pages.extent, pages.extent)
-	if !ok || p.reg.Status(e.h).Revision != e.rev || len(p.packet.Views) == 0 || len(m.Morphs) != 0 || !pagedLayout(m.Layout) {
-		pages.region = full
+	if motion.unknown || !ok || p.reg.Status(e.h).Revision != e.rev || len(p.packet.Views) == 0 || !pagedLayout(m.Layout) {
+		pages.regions = append(pages.regions[:0], image.Rect(0, 0, pages.extent, pages.extent))
 		return
 	}
+	r := p.r.(*render.Renderer)
+	model := r.PageModel(in, motion.radius)
 	// Two materials on the same submesh may use different UV sets.
 	// Missing UV1 follows the vertex shader and reads UV0.
 	set, offset := 0, 24
@@ -185,11 +247,88 @@ func (p *Plugin) queueColor(e *meshEntry, in gfx.Instance, pages *streamedColor)
 	if *blocks == nil {
 		*blocks = blocksForUV(m, int(in.Submesh), offset)
 	}
-	for _, v := range p.packet.Views {
-		clip := v.Proj.Mul4(v.View).Mul4(in.Transform)
-		pages.region = pages.region.Union(visibleUV(m, *blocks, clip, pages.extent))
-		if pages.region == full {
-			break
+	if r.Caps().Backend.DesktopCompute() && len(*blocks) > 0 && p.capture == nil {
+		if pages.queries == nil {
+			pages.queries = make(map[*uvBlock]*uvQuery)
 		}
+		key := &(*blocks)[0]
+		q := pages.queries[key]
+		if q == nil {
+			q = newUVQuery(r, *blocks)
+			pages.queries[key] = q
+		}
+		q.used = true
+		if q.feedback != nil {
+			q.mesh = m
+			q.models = append(q.models, model)
+			return
+		}
+	}
+	for _, v := range p.packet.Views {
+		pages.visible(m, *blocks, visibilityPlanes(v.Proj.Mul4(v.View), model), nil)
+	}
+}
+
+// Feed the same depth pyramid used by geometry streaming with spatial
+// bounds of UV blocks. One async query covers all placements and views.
+// Keep CPU clipping at the frustum edges to avoid requesting whole islands.
+type uvQuery struct {
+	mesh        *assets.Mesh
+	blocks      []uvBlock
+	models      []render.PageModel
+	feedback    *render.PageFeedback
+	pixels      []float32
+	ready, used bool
+}
+
+func newUVQuery(r *render.Renderer, blocks []uvBlock) *uvQuery {
+	bounds := make([]render.PageBound, len(blocks))
+	for i, b := range blocks {
+		bounds[i] = render.PageBound{Center: b.min.Add(b.max).Mul(.5), Radius: b.max.Sub(b.min).Len() * .5, Error: 1}
+	}
+	f, err := r.NewPageFeedback(bounds)
+	if err != nil {
+		return &uvQuery{}
+	}
+	return &uvQuery{blocks: blocks, feedback: f, pixels: make([]float32, len(blocks))}
+}
+func (q *uvQuery) close() {
+	if q.feedback != nil {
+		_ = q.feedback.Close()
+		q.feedback = nil
+	}
+}
+func (p *Plugin) resolveUV(s *streamedColor) {
+	for key, q := range s.queries {
+		if !q.used {
+			q.close()
+			delete(s.queries, key)
+			continue
+		}
+		q.used = false
+		if q.feedback == nil {
+			continue
+		}
+		fresh, err := q.feedback.Poll(q.pixels, q.models)
+		var pixels []float32
+		if err != nil {
+			q.close()
+		} else {
+			q.ready = q.ready || fresh
+			if q.feedback.Pending() || !q.ready {
+				p.pending++
+				p.streaming = true
+			}
+			if q.ready {
+				pixels = q.pixels
+			}
+		}
+		for _, model := range q.models {
+			for _, v := range p.packet.Views {
+				s.visible(q.mesh, q.blocks, visibilityPlanes(v.Proj.Mul4(v.View), model), pixels)
+			}
+		}
+		q.models = q.models[:0]
+		q.mesh = nil
 	}
 }

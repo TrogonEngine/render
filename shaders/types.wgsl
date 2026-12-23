@@ -56,8 +56,8 @@ struct Frame {
     gi_max: vec4<f32>,          // xyz box max
     gi_res: vec4<u32>,          // probes along x, y, z
     cascades: array<mat4x4<f32>, 4>,
-    // Shadow slots of point and spot lights: a spot takes one, a point
-    // light six (cube faces +X, -X, +Y, -Y, +Z, -Z).
+    // Spots use one slot or five local faces (+X, -X, +Y, -Y, +Z)
+    // for wide cones. Point lights use six world faces, ending with -Z.
     slots: array<mat4x4<f32>, 12>,
     slot_params: array<vec4<f32>, 12>, // x a, y b (distance = b / (depth + a)), z uv per unit of x/d, w light radius
     probes: array<Probe, 8>,
@@ -110,7 +110,9 @@ struct Frame {
     display: vec4<f32>, // white / peak, peak / 80, UI / 80
     optics: vec4<f32>, // distortion, glare, metering, curves enabled
     tone_curve: array<vec4<f32>,17>,
-    water_light: vec4<f32>, // caustic gain
+    fog_sources: vec4<u32>,
+    fog_slots: vec4<u32>,
+    water_light: vec4<f32>, // caustic gain, rain intensity, puddle reflection gain
 };
 
 // A material's parameters: bind group 2.
@@ -124,7 +126,10 @@ struct Material {
     transmission: vec4<f32>, // RGB absorption per metre, w slab thickness
     surface: vec4<f32>,      // wetness, anisotropy, sheen, coating
     subsurface: vec4<f32>,   // RGB diffusion distances, w maximum
-    uv_sets: vec4<u32>,        // x: the textures that sample UV set 1 (gfx.TextureSet bits), y: virtual root tile width, or zero
+    uv_sets: vec4<u32>,        // x: UV1 bits, y: virtual root width, z: two-sided, w: packed coat (1) and glass (2)
+    dielectric: vec4<f32>,     // RGB normal-incidence reflectance, transmission fraction
+    fibre: vec4<f32>,          // normalized sheen tint and roughness
+    coating: vec4<f32>,        // tangent rotation cos/sin, coat roughness, custom dielectric flag
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children
@@ -220,6 +225,9 @@ struct BlitPass {
 #ifdef SURFACE_DECALS
 // World-to-box rows, linear tint, angle ramp, receiver flag and channel bits.
 struct SurfaceBox {
+    region: vec4<f32>,
+    factors: vec4<f32>,
+    glow: vec4<f32>,
     inv0: vec4<f32>,
     inv1: vec4<f32>,
     inv2: vec4<f32>,

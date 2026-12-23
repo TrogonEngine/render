@@ -12,7 +12,7 @@ func TestCoverageStorageLimit(t *testing.T) {
 	a, b := coverageKey{part: part, texture: 1, threshold: .5}, coverageKey{part: part, texture: 1, threshold: -1}
 	c := rayCoverage{keys: []coverageKey{{}, a, b, a}, active: map[coverageKey]uint32{a: 0, b: 0}}
 	textures := map[gfx.TextureID]rayAlpha{1: {2, 2, []byte{42, 0, 127, 255}}}
-	const size = 4 + 24 + 4 + 2*40
+	const size = 4 + 24 + 4 + 2*48
 	if c.pack(textures, size-1) || cap(c.data) != 0 {
 		t.Fatal("allocated oversized coverage")
 	}
@@ -28,8 +28,8 @@ func TestCoverageStorageLimit(t *testing.T) {
 }
 
 func TestRayTileBudget(t *testing.T) {
-	a := coverageKey{maps: [3]gfx.TextureID{1, 1, 2}}
-	b := coverageKey{maps: [3]gfx.TextureID{1, 2, 3}, root: 9}
+	a := coverageKey{maps: [5]gfx.TextureID{1, 1, 2}}
+	b := coverageKey{maps: [5]gfx.TextureID{1, 2, 3}, root: 9}
 	c := rayCoverage{keys: []coverageKey{a, a, b}, active: map[coverageKey]uint32{a: 0, b: 0}}
 	const end = 256 + 3*rayTileBytes
 	if !c.pack(nil, end) {

@@ -514,6 +514,15 @@ func (d *Device) ReadBuffer(id gfx.BufferID, offset uint64, dst []byte) error {
 	if offset%4 != 0 || n%4 != 0 || offset+n > size {
 		return fmt.Errorf("wgpu: read %d bytes at %d of %q, which has %d", n, offset, label, size)
 	}
+	// Finish the producer before recording a synchronous Vulkan readback.
+	// Mapping the copy alone can return mixed probe generations on Intel
+	// after a burst of compute submissions. Async feedback stays in its
+	// producer's command buffer and does not use this path.
+	if d.caps.Backend == gfx.BackendVulkan && len(d.cbs) > 0 {
+		if err := d.Wait(d.cbs[len(d.cbs)-1].idx); err != nil {
+			return fmt.Errorf("wgpu: wait before reading %q: %w", label, err)
+		}
+	}
 	staging, err := d.dev.CreateBuffer(&gw.BufferDescriptor{Label: "readback", Size: n,
 		Usage: gw.BufferUsageCopyDst | gw.BufferUsageMapRead})
 	if err != nil {

@@ -136,8 +136,8 @@ func TestAutomaticGIGrid(t *testing.T) {
 }
 
 func TestAutomaticGISettleAndUnload(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	if !gfx.Backend(os.Getenv("GOD3_GFX_BACKEND")).DesktopCompute() {
+		t.Skip("select Vulkan, DX12 or Metal")
 	}
 	r := cloudRenderer(t)
 	if err := r.SetDynamicGI(GIConfig{Enabled: true, Rays: 8, ProbeBudget: 1}); err != nil {
@@ -228,5 +228,31 @@ func TestAutomaticGIOceanPositions(t *testing.T) {
 	}
 	if g.src.Positions[id].Buffer != 0 || g.live[id] != nil {
 		t.Fatal("retained a destroyed ocean")
+	}
+}
+
+func TestIndirectPacketIsolation(t *testing.T) {
+	var p gfx.FramePacket
+	p.GIProxies = []gfx.Instance{{Mesh: 1}}
+	p.Instances = []gfx.Instance{{Mesh: 2}}
+	p.Lights = []gfx.Light{{Intensity: 2}}
+	p.AddPalette(2)
+	q, err := indirectPacket(&p)
+	if err != nil || q.Instances[0].Mesh != 1 || len(q.Joints)+len(q.Palettes) != 0 || q.Lights[0].Intensity != 2 || len(p.Joints) != 2 || p.Instances[0].Mesh != 2 {
+		t.Fatalf("proxy selection: %v", err)
+	}
+	var s Scene
+	s.Replace(&p)
+	p.GIProxies[0].Palette = 1
+	if _, err := indirectPacket(&p); err == nil {
+		t.Fatal("accepted animated proxy")
+	}
+	p.Reset()
+	if len(p.GIProxies) != 0 || s.packet.GIProxies[0].Palette != 0 {
+		t.Fatal("proxy storage shared or stale")
+	}
+	s.Replace(&p)
+	if len(s.packet.GIProxies) != 0 {
+		t.Fatal("disabled proxies still resident")
 	}
 }

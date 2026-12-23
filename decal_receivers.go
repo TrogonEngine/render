@@ -118,7 +118,7 @@ func (r *Renderer) drawReceivers(ctx *gfx.PassContext) error {
 			}
 			if i > start {
 				if !bound {
-					pipe, ok, failed := r.readyFor(msh.key(m.depthKey(b.fading), b), b.mirrored)
+					pipe, ok, failed := r.readyFor(r.meshKey(msh, m.depthKey(b.fading), b), b.mirrored)
 					if failed {
 						c.EndPass()
 						return errBuiltinFailed
