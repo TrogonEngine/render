@@ -76,6 +76,18 @@ type Pass struct {
 	partBuf   buffer
 	runs      []run
 	shaders   map[gfx.ParticleShader]shader
+
+	// Tile maps: the draws of the shown maps' layers, each map's tiles,
+	// the tilesets' groups with the nearest sampler, and the instances
+	// written in this frame.
+	draws        []tileDraw
+	tileCaches   map[tileKey]*tileCache
+	tileGroups   map[gfx.TextureID]lookTexture
+	nearest      gfx.SamplerID
+	tileBuf      buffer
+	tileAt       int
+	edgeX, edgeY []float32
+	tileBuilds   int // tile caches built, for tests
 }
 
 // buffer is a vertex buffer that grows.
@@ -91,7 +103,8 @@ type buffer struct {
 func Register(r gfx.Renderer) (*Pass, error) {
 	dev := r.Device()
 	p := &Pass{r: r, buf: buffer{label: "scene2d.quads", stride: quadStride},
-		partBuf: buffer{label: "scene2d.particles", stride: particleStride}, shaders: make(map[gfx.ParticleShader]shader)}
+		partBuf: buffer{label: "scene2d.particles", stride: particleStride}, shaders: make(map[gfx.ParticleShader]shader),
+		tileBuf: buffer{label: "scene2d.tiles", stride: tileStride}}
 	var err error
 	if p.layout, err = dev.CreateBindGroupLayout(&gfx.BindGroupLayoutDesc{Label: "scene2d", Entries: []gfx.BindingLayout{
 		{Binding: 0, Visibility: gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer}}}); err != nil {
@@ -124,6 +137,9 @@ func Register(r gfx.Renderer) (*Pass, error) {
 		}}}},
 	})
 	if err == nil {
+		err = p.registerTiles()
+	}
+	if err == nil {
 		err = p.register("", disc)
 	}
 	if err == nil {
@@ -154,7 +170,7 @@ func (p *Pass) Prewarm(outputs ...gfx.TextureFormat) error {
 		if !slices.Contains(p.outputs, f) {
 			p.outputs = append(p.outputs, f)
 		}
-		keys = append(keys, Key(f))
+		keys = append(keys, Key(f), tileKeyOf(f))
 		for _, s := range p.shaders {
 			keys = append(keys, s.keys(f)...)
 		}
@@ -163,9 +179,11 @@ func (p *Pass) Prewarm(outputs ...gfx.TextureFormat) error {
 }
 
 // Set replaces the quads drawn from the next frame on. The pass keeps its
-// own copy. It clears the light and the particles of [Pass.Show].
+// own copy. It clears the light, the particles and the tile maps of
+// [Pass.Show].
 func (p *Pass) Set(quads []Quad) {
-	p.quads, p.particles = append(p.quads[:0], quads...), p.particles[:0]
+	p.quads, p.particles, p.draws = append(p.quads[:0], quads...), p.particles[:0], p.draws[:0]
+	clear(p.tileCaches)
 	p.light = [lightSize]byte{}
 	p.records = p.records[:0]
 	p.order(nil)
@@ -174,13 +192,15 @@ func (p *Pass) Set(quads []Quad) {
 
 // Close releases the pass's resources after the frames that use them.
 func (p *Pass) Close() {
-	for _, b := range []*buffer{&p.buf, &p.partBuf} {
+	for _, b := range []*buffer{&p.buf, &p.partBuf, &p.tileBuf} {
 		if b.id != 0 {
 			p.r.Defer(b.id.Resource())
 			b.id, b.cap = 0, 0
 		}
 	}
 	p.freeLooks()
+	clear(p.tileCaches)
+	p.draws = p.draws[:0]
 	if p.group != 0 {
 		p.r.Defer(p.group.Resource())
 	}
@@ -202,7 +222,7 @@ func (*Pass) OwnTargets() bool { return true }
 // Encode implements [gfx.Pass]. Each view gets its own part of the buffer,
 // so the views of one frame do not overwrite each other's quads.
 func (p *Pass) Encode(ctx *gfx.PassContext) error {
-	if len(p.quads)+len(p.particles) == 0 || ctx.Width == 0 || ctx.Height == 0 {
+	if len(p.quads)+len(p.particles)+len(p.draws) == 0 || ctx.Width == 0 || ctx.Height == 0 {
 		return nil
 	}
 	if p.group == 0 {
@@ -219,6 +239,7 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 		if err := p.uploadLights(); err != nil {
 			return err
 		}
+		p.tileAt = 0
 	}
 	if (ctx.ViewIndex+1)*len(p.quads) > p.buf.cap || (ctx.ViewIndex+1)*len(p.particles) > p.partBuf.cap {
 		return errors.New("scene2d: the scene changed inside a frame")
@@ -255,6 +276,10 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 	if err != nil {
 		return err
 	}
+	tiles, err := p.writeTiles(w, h)
+	if err != nil {
+		return err
+	}
 	c := ctx.Cmds
 	c.BeginPass(gfx.RenderPassDesc{Label: "scene2d", Color: gfx.ColorAttachment{Target: ctx.Color, Load: ctx.ColorLoad, Clear: ctx.ClearColor},
 		Width: ctx.Width, Height: ctx.Height})
@@ -262,6 +287,21 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 	ctx.ColorLoad = gfx.LoadKeep
 	c.SetBindGroup(0, p.group)
 	for _, run := range p.runs {
+		if run.tiles {
+			d := &p.draws[run.first]
+			if d.count == 0 || !p.live(d.texture) {
+				continue
+			}
+			pipe, err := ctx.Pipelines.Get(tileKeyOf(ctx.ColorFormat))
+			if err != nil {
+				return err
+			}
+			c.SetPipeline(pipe)
+			c.SetBindGroup(1, d.group)
+			c.SetVertexBuffer(0, p.tileBuf.id, tiles+uint64(d.first)*tileStride)
+			c.Draw(6, uint32(d.count), 0, 0)
+			continue
+		}
 		key, buf, at := Key(ctx.ColorFormat), p.buf.id, quads+uint64(run.first)*quadStride
 		if run.particles {
 			key, buf, at = particleKey(run.look, ctx.ColorFormat), p.partBuf.id, particles+uint64(run.first)*particleStride
@@ -294,6 +334,27 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 	return nil
 }
 
+// writeTiles uploads the tiles a w by h view shows after those of the
+// frame's earlier views, and returns their offset. The views of a frame
+// cull differently, so the buffer fills as they come; when it is full, a
+// larger one takes over and the old one stays until its frames are done.
+func (p *Pass) writeTiles(w, h float32) (uint64, error) {
+	p.tileInstances(w, h)
+	n := len(p.data) / tileStride
+	if n == 0 {
+		return 0, nil
+	}
+	if p.tileAt+n > p.tileBuf.cap {
+		if err := p.replace(&p.tileBuf, max(p.tileAt+n, 2*p.tileBuf.cap, 64)); err != nil {
+			return 0, err
+		}
+		p.tileAt = 0
+	}
+	at, err := p.write(&p.tileBuf, p.tileAt)
+	p.tileAt += n
+	return at, err
+}
+
 // write uploads p.data at instance first of b and returns its offset.
 func (p *Pass) write(b *buffer, first int) (uint64, error) {
 	at := uint64(first * b.stride)
@@ -308,7 +369,11 @@ func (p *Pass) grow(b *buffer, n int) error {
 	if n <= b.cap {
 		return nil
 	}
-	size := max(n, 2*b.cap, 64)
+	return p.replace(b, max(n, 2*b.cap, 64))
+}
+
+// replace gives b a new buffer of size instances.
+func (p *Pass) replace(b *buffer, size int) error {
 	id, err := p.r.Device().CreateBuffer(&gfx.BufferDesc{Label: b.label, Size: uint64(size * b.stride),
 		Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemInstance})
 	if err != nil {
