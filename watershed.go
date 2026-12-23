@@ -22,8 +22,10 @@ type Wake struct {
 	Radius, Amplitude, Age float32
 }
 
+const maxWakes = 32
+
 func (f OceanFrame) validate() error {
-	if len(f.Channel) == 1 || len(f.Channel) > 256 || len(f.Wakes) > 32 || !(math.Abs(f.Seconds) < 1e15) || !finite(f.Center[:]...) {
+	if !(f.Calm >= 0 && f.Calm <= 1) || len(f.Channel) == 1 || len(f.Channel) > 256 || len(f.Wakes) > maxWakes || !(math.Abs(f.Seconds) < 1e15) || !finite(f.Center[:]...) {
 		return fmt.Errorf("render: invalid ocean frame")
 	}
 	for i, n := range f.Channel {
@@ -45,9 +47,16 @@ func (f OceanFrame) validate() error {
 // Surface returns the continuous channel level including local interactions,
 // excluding wind swell. Use it for object buoyancy and water entry.
 func (f OceanFrame) Surface(x, z float32) float32 {
+	height, _ := f.surface(x, z)
+	return height
+}
+
+// Preserve the wave envelope as a measure of local turbulence. Opposite
+// displacements can cancel in height while leaving churn behind the hull.
+func (f OceanFrame) surface(x, z float32) (float32, float32) {
 	pos := mgl32.Vec2{x, z}
 	y := f.Center[1]
-	var sum, weight, inside float32
+	var sum, weight, inside, churn float32
 	for i := 1; i < len(f.Channel); i++ {
 		a, b := f.Channel[i-1], f.Channel[i]
 		axis := b.Center.Sub(a.Center)
@@ -66,11 +75,18 @@ func (f OceanFrame) Surface(x, z float32) float32 {
 	if weight > 0 {
 		y += (sum/weight - y) * inside
 	}
+	if f.Water != nil {
+		if top, depth, _, ok := f.Water.Sample(x, z); ok {
+			y = top
+			if depth == 0 {
+				y -= .02
+			}
+		}
+	}
 	for _, w := range f.Wakes {
 		v := pos.Sub(w.Position)
 		speed := w.Velocity.Len()
-		distance := v.Len()
-		offset := distance - 1.4*w.Age
+		var offset float32
 		fade := w.Age * .9
 		if speed > .1 {
 			behind := -v.Dot(w.Velocity) / speed
@@ -79,13 +95,18 @@ func (f OceanFrame) Surface(x, z float32) float32 {
 			}
 			offset = float32(math.Sqrt(float64(max(0, v.LenSqr()-behind*behind)))) - .35*behind
 			fade = behind / (4*w.Radius + speed)
+		} else {
+			offset = v.Len() - 1.4*w.Age
 		}
 		q := offset / w.Radius
 		if mgl32.Abs(q) < 4 {
-			y += w.Amplitude * float32(math.Cos(float64(4*q))*math.Exp(float64(-q*q-fade)))
+			envelope := math.Exp(float64(-q*q - fade))
+			y += w.Amplitude * float32(math.Cos(float64(4*q))*envelope)
+			steepness := w.Amplitude * float32(envelope) / w.Radius
+			churn += steepness * steepness
 		}
 	}
-	return y
+	return y, churn
 }
 
 // Immerse blends through the local waterline over 20 cm. Call after
@@ -93,7 +114,13 @@ func (f OceanFrame) Surface(x, z float32) float32 {
 func (f OceanFrame) Immerse(p *gfx.FramePacket, eye mgl32.Vec3) {
 	level := f.Surface(eye[0], eye[2])
 	a := max(0, min(1, .5+(level-eye[1])*5))
-	if f.Bed != nil && f.Bed(eye[0], eye[2]) >= level {
+	dry := f.Bed != nil && f.Bed(eye[0], eye[2]) >= level
+	if f.Water != nil {
+		if _, depth, _, ok := f.Water.Sample(eye[0], eye[2]); ok {
+			dry = depth == 0
+		}
+	}
+	if dry {
 		a = 0
 	}
 	c := &p.Environment.Climate

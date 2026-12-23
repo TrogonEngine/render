@@ -26,12 +26,13 @@ var particleWGSL string
 
 // quadStride is one instance: a clip-space rectangle, an sRGB colour, the
 // rectangle in pixels and its relief.
-const quadStride = 64
+const quadStride = 96
 
 // Quad is a filled rectangle in a view's pixels, origin at the top left.
 // Its colour is sRGB, as an image stores it. Light, Height, Bevel and Shine
 // are the [Sprite]'s, with lengths in pixels.
 type Quad struct {
+	Art                         Art
 	Rect                        image.Rectangle
 	Color                       color.NRGBA
 	Layer                       int32
@@ -50,10 +51,13 @@ type Pass struct {
 	data    []byte
 	outputs []gfx.TextureFormat // prewarmed
 
-	layout  gfx.BindGroupLayoutID
-	group   gfx.BindGroupID
-	uniform gfx.BufferID
-	light   [lightSize]byte
+	layout        gfx.BindGroupLayoutID
+	group         gfx.BindGroupID
+	uniform       gfx.BufferID
+	light         [lightSize]byte
+	records       []byte
+	lightItems    []lightItem
+	lightCapacity int
 
 	// The particles' textures (group 1 of particle2d.wgsl): the white
 	// texel for looks without one, and a group per texture drawn, kept
@@ -90,11 +94,11 @@ func Register(r gfx.Renderer) (*Pass, error) {
 		partBuf: buffer{label: "scene2d.particles", stride: particleStride}, shaders: make(map[gfx.ParticleShader]shader)}
 	var err error
 	if p.layout, err = dev.CreateBindGroupLayout(&gfx.BindGroupLayoutDesc{Label: "scene2d", Entries: []gfx.BindingLayout{
-		{Binding: 0, Visibility: gfx.StageFragment, Type: gfx.BindingUniformBuffer}}}); err != nil {
+		{Binding: 0, Visibility: gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer}}}); err != nil {
 		return nil, err
 	}
-	if p.uniform, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "scene2d.light", Size: lightSize,
-		Usage: gfx.BufferUniform | gfx.BufferCopyDst}); err != nil {
+	if p.uniform, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "scene2d.light", Size: lightSize + 32,
+		Usage: gfx.BufferStorage | gfx.BufferCopyDst}); err != nil {
 		p.Close()
 		return nil, err
 	}
@@ -109,12 +113,14 @@ func Register(r gfx.Renderer) (*Pass, error) {
 	}
 	err = r.RegisterShader(&gfx.ShaderProgram{
 		Name: ShaderName, WGSL: lightWGSL + quadWGSL, Features: []string{"LINEAR_OUT"},
-		VertexEntry: "vs_main", FragmentEntry: "fs_main", BindGroupLayouts: []gfx.BindGroupLayoutID{p.layout},
+		VertexEntry: "vs_main", FragmentEntry: "fs_main", BindGroupLayouts: []gfx.BindGroupLayoutID{p.layout, p.looks, p.looks},
 		VertexLayouts: [][]gfx.VertexBufferLayout{{{Stride: quadStride, Instance: true, Attributes: []gfx.VertexAttribute{
 			{Format: gfx.VertexFloat32x4, Location: 0},
 			{Format: gfx.VertexFloat32x4, Offset: 16, Location: 1},
 			{Format: gfx.VertexFloat32x4, Offset: 32, Location: 2},
 			{Format: gfx.VertexFloat32x4, Offset: 48, Location: 3},
+			{Format: gfx.VertexFloat32x4, Offset: 64, Location: 4},
+			{Format: gfx.VertexFloat32x4, Offset: 80, Location: 5},
 		}}}},
 	})
 	if err == nil {
@@ -161,8 +167,9 @@ func (p *Pass) Prewarm(outputs ...gfx.TextureFormat) error {
 func (p *Pass) Set(quads []Quad) {
 	p.quads, p.particles = append(p.quads[:0], quads...), p.particles[:0]
 	p.light = [lightSize]byte{}
-	p.releaseTextures()
+	p.records = p.records[:0]
 	p.order(nil)
+	p.dropTextures()
 }
 
 // Close releases the pass's resources after the frames that use them.
@@ -209,7 +216,7 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 		if err := p.grow(&p.partBuf, len(p.particles)*views); err != nil {
 			return err
 		}
-		if err := p.r.Device().WriteBuffer(p.uniform, 0, p.light[:]); err != nil {
+		if err := p.uploadLights(); err != nil {
 			return err
 		}
 	}
@@ -221,11 +228,20 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 	for _, q := range p.quads {
 		r := q.Rect
 		c := q.Color
+		u, v, du, dv := q.Art.region()
+		sn, cs := math.Sincos(float64(q.Art.Angle))
+		normal := float32(0)
+		if q.Art.Normal != 0 && p.live(q.Art.Normal) {
+			normal = 1
+		}
+		if c == (color.NRGBA{}) && q.Art.Texture != 0 {
+			c = color.NRGBA{255, 255, 255, 255}
+		}
 		p.data = appendFloats(p.data,
 			2*float32(r.Min.X)/w-1, 1-2*float32(r.Min.Y)/h, 2*float32(r.Max.X)/w-1, 1-2*float32(r.Max.Y)/h,
 			float32(c.R)/255, float32(c.G)/255, float32(c.B)/255, float32(c.A)/255,
 			float32(r.Min.X), float32(r.Min.Y), float32(r.Max.X), float32(r.Max.Y),
-			q.Light, q.Bevel, q.Height, q.Shine)
+			q.Light, q.Bevel, q.Height, q.Shine, u, v, du, dv, float32(cs), float32(sn), w/h, normal)
 	}
 	quads, err := p.write(&p.buf, ctx.ViewIndex*len(p.quads))
 	if err != nil {
@@ -262,6 +278,15 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 				group = x.group
 			}
 			c.SetBindGroup(1, group)
+		} else {
+			a := p.quads[run.first].Art
+			for i, id := range [...]gfx.TextureID{a.Texture, a.Normal} {
+				group := p.plain
+				if entry := p.textures[id]; entry.group != 0 && p.live(id) {
+					group = entry.group
+				}
+				c.SetBindGroup(uint32(i+1), group)
+			}
 		}
 		c.SetVertexBuffer(0, buf, at)
 		c.Draw(6, uint32(run.count), 0, 0)
@@ -301,4 +326,40 @@ func appendFloats(b []byte, f ...float32) []byte {
 		b = binary.LittleEndian.AppendUint32(b, math.Float32bits(v))
 	}
 	return b
+}
+
+// Grow on demand. Leave the last complete group alive if the device refuses
+// the requested storage size. One dummy record satisfies runtime-array minima.
+func (p *Pass) uploadLights() error {
+	dev := p.r.Device()
+	n := len(p.records)
+	if n > max(32, p.lightCapacity) {
+		limit := dev.Caps().Limits.MaxStorageBufferBindingSize
+		if limit != 0 && uint64(n+lightSize) > limit {
+			return errors.New("scene2d: lighting exceeds device storage limit")
+		}
+		capacity := max(n, p.lightCapacity*2)
+		if uint64(capacity+lightSize) > limit {
+			capacity = n
+		}
+		id, err := dev.CreateBuffer(&gfx.BufferDesc{Label: "scene2d.light", Size: uint64(capacity + lightSize), Usage: gfx.BufferStorage | gfx.BufferCopyDst})
+		if err != nil {
+			return err
+		}
+		group, err := dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "scene2d", Layout: p.layout, Entries: []gfx.BindGroupEntry{{Binding: 0, Buffer: id}}})
+		if err != nil {
+			p.r.Defer(id.Resource())
+			return err
+		}
+		p.r.Defer(p.group.Resource())
+		p.r.Defer(p.uniform.Resource())
+		p.group, p.uniform, p.lightCapacity = group, id, capacity
+	}
+	if err := dev.WriteBuffer(p.uniform, 0, p.light[:]); err != nil {
+		return err
+	}
+	if n > 0 {
+		return dev.WriteBuffer(p.uniform, lightSize, p.records)
+	}
+	return nil
 }

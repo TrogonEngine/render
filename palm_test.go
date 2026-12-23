@@ -53,3 +53,38 @@ func TestPalmCrown(t *testing.T) {
 		t.Fatal("unbounded geometry")
 	}
 }
+
+func TestPalmLeafletLighting(t *testing.T) {
+	const fronds, pairs = 21, 47
+	m, err := PalmCrown(437, fronds, pairs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stride := m.Format.Floats()
+	at := func(index uint32) []float32 {
+		i := int(index) * stride
+		return m.Vertices[i : i+stride]
+	}
+	tips := 0
+	for i := 0; i < len(m.Indices); i += 3 {
+		k := m.Indices[i:]
+		c := at(k[2])
+		if c[6] != 0 && c[6] != 1 {
+			continue
+		}
+		tips++
+		a, b := at(k[0]), at(k[1])
+		p, q, r := mgl32.Vec3(a[:3]), mgl32.Vec3(b[:3]), mgl32.Vec3(c[:3])
+		face := q.Sub(p).Cross(r.Sub(p)).Normalize()
+		end := mgl32.Vec3(c[3:6])
+		if !(face.Dot(end) > 0 && end.Sub(mgl32.Vec3(a[3:6])).Len() > .001) {
+			t.Fatal("leaflet tip normal must follow its curl on both sides", i/3)
+		}
+		if a[7] != b[7] || c[7] < a[7] {
+			t.Fatal("blade twists or loses wind weight at its tip", i/3)
+		}
+	}
+	if tips != fronds*pairs*2 {
+		t.Fatal("missing palm leaflets", tips)
+	}
+}

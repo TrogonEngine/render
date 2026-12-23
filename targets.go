@@ -11,7 +11,7 @@ import (
 // shadowLayers is the number of layers of the shadow atlas: the sun's
 // cascades, then the shadowed spot lights.
 func (r *Renderer) shadowLayers() uint32 {
-	return uint32(r.cfg.Cascades) + MaxShadowSlots
+	return uint32(r.cfg.Cascades + r.cfg.LocalShadowLayers)
 }
 
 // Render targets are sized in buckets (§15.11, edge case 129: a resize
@@ -140,6 +140,8 @@ type viewTargets struct {
 	refraction       gfx.TextureID
 	refractGroup     gfx.BindGroupID
 	transparentGroup gfx.BindGroupID // borrowed from litGroup or refractGroup
+	waterLights      *lightBuffers
+	waterGroup       gfx.BindGroupID
 	litGroup         gfx.BindGroupID // shadow map, environment, BRDF, AO
 	aoGroup          gfx.BindGroupID // scene depth
 	hudGroup         gfx.BindGroupID
@@ -268,6 +270,11 @@ func (r *Renderer) surfaceTargets(i int, st gfx.SurfaceTexture, v *gfx.View) (*v
 		if err := r.ensureTargets(t, label(), bw, bh); err != nil {
 			r.freeTargets(t, false)
 			return nil, err
+		}
+	}
+	if st.Format == gfx.FormatRGB10A2Unorm {
+		if hdr, ok := r.dev.(interface{ SetHDR10Peak(float32) }); ok {
+			hdr.SetHDR10Peak(r.cfg.Display.Peak)
 		}
 	}
 	t.out, t.outFormat, t.swap = st.Texture, st.Format, 0 // borrowed for this frame
@@ -523,7 +530,7 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	if len(t.shadowU) == 0 {
 		n := r.shadowLayers()
 		if r.cfg.VirtualShadows {
-			n = uint32(r.cfg.Cascades) + maxShadowPages
+			n = uint32(r.cfg.Cascades + 4*r.cfg.LocalShadowLayers)
 		}
 		if r.cfg.VirtualSunShadows {
 			n = uint32(sunPageStart + 4*r.cfg.Cascades)
@@ -582,6 +589,12 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	}
 	t.effects.free(r)
 	t.receivers.release(r)
+	r.Defer(t.waterGroup.Resource())
+	t.waterGroup = 0
+	if t.waterLights != nil {
+		t.waterLights.free(r)
+		t.waterLights = nil
+	}
 	t.taa.release(r)
 	t.edges.release(r)
 	t.volume.release(r)
@@ -714,6 +727,10 @@ func internalSizeAtScale(w, h uint32, scale float32) (uint32, uint32) {
 }
 
 func (r *Renderer) postBindings(t *viewTargets, prompt gfx.TextureID) postPassBindings {
-	return postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
+	smoke := r.shared.smoke.buffer[0]
+	if smoke == 0 {
+		smoke = r.shared.ltc
+	}
+	return postPassBindings{SmokeVolume: smoke, Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
 		AutoExposure: r.shared.white, AirBuffer: r.shared.white, FogDepth: t.depth, FogShadows: r.shared.shadowMap, FogCompare: r.shared.shadowSampler}
 }

@@ -86,3 +86,34 @@ func BenchmarkPenumbra(b *testing.B) {
 		draw()
 	}
 }
+
+// Looking straight down, light the plane close to grazing incidence.
+// With no blocker its own depth must never produce mottled dark patches.
+func TestObliqueReceiver(t *testing.T) {
+	const w, h = 168, 96
+	p, draw := penumbraScene(t, w, h)
+	p.Instances = p.Instances[:1]
+	p.Sun.Direction = mgl32.Vec3{.78, -.26, .62}.Normalize()
+	p.Sun.Color = mgl32.Vec3{4, 4, 4}
+	p.Sun.Angle = .09
+	p.Sun.Shadows = false
+	plain := append([]byte(nil), draw()...)
+	p.Sun.Shadows = true
+	shaded := draw()
+	var sq float64
+	var worst, n int
+	for y := 16; y < h-16; y++ {
+		for x := 16; x < w-16; x++ {
+			k := 4 * (y*w + x)
+			d := int(plain[k]) - int(shaded[k])
+			worst = max(worst, d)
+			sq += float64(d * d)
+			n++
+		}
+	}
+	rms := math.Sqrt(sq / float64(n))
+	t.Logf("unoccluded receiver: RMS %.2f, worst %d", rms, worst)
+	if plain[4*(w*h/2+w/2)] < 80 || rms > 1 || worst > 5 {
+		t.Fatal("spurious self shadow")
+	}
+}

@@ -33,7 +33,7 @@ type Config struct {
 	// MotionRadius bounds local displacement across all poses of the mesh.
 	// Instance material wind is added separately in world units.
 	MotionRadius float32
-	// GPURequests uses the previous rendered views and opaque depth on Vulkan.
+	// GPURequests uses the previous rendered views and opaque depth on desktop GPUs.
 	// The first frame draws pinned roots. Requires prewarmed builtins.
 	GPURequests bool
 	// DecodeAhead enables a background detail reader. Load must be safe to
@@ -45,7 +45,7 @@ type Config struct {
 	// Mesh storage may still be referenced by the renderer after publication.
 	Load func(index int) (*gfx.MeshData, error)
 	// Slots bounds the number of live and uploading meshes including all roots.
-	// PageBytes bounds each mesh's widened vertex and index buffer payload.
+	// PageBytes bounds each mesh's vertex, index and packed morph buffer payload.
 	Slots, PageBytes int
 	PixelError       float32
 }
@@ -178,8 +178,8 @@ func (s *Stream) load(i int) (*gfx.MeshData, int, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("geometrypages: page %d: %w", i, err)
 	}
-	if m == nil || m.Format > gfx.MeshPosNormalUVTangentUV1Color || len(m.Morphs)+len(m.LODs)+len(m.Submeshes) > 0 {
-		return nil, 0, fmt.Errorf("geometrypages: page %d needs one mesh without morph targets", i)
+	if m == nil || m.Format > gfx.MeshPosNormalUVTangentUV1Color || len(m.LODs)+len(m.Submeshes) > 0 {
+		return nil, 0, fmt.Errorf("geometrypages: page %d needs one mesh without LODs or submeshes", i)
 	}
 	n := len(m.Vertices) / m.Format.Floats()
 	if len(m.Skin) > 0 && len(m.Skin) != n {
@@ -328,7 +328,7 @@ func (s *Stream) transfer(budget int, st *Stats) error {
 					continue
 				}
 			}
-			m, size, err := s.load(i)
+			m, _, err := s.load(i)
 			if err != nil {
 				return err
 			}
@@ -339,7 +339,7 @@ func (s *Stream) transfer(budget int, st *Stats) error {
 			if err != nil {
 				return err
 			}
-			s.loading, s.remaining = i, size
+			s.loading, s.remaining = i, s.upload.Size()
 		}
 		n := min(budget, s.remaining)
 		if !deadline.IsZero() {
@@ -411,6 +411,13 @@ func (s *Stream) Append(p *gfx.FramePacket, budget int) (Stats, error) {
 // templates retain picking, palette, color, fade and material overrides.
 // Pass nil for a single identity transform with per-page materials.
 func (s *Stream) AppendInstances(p *gfx.FramePacket, instances []gfx.Instance, budget int) (Stats, error) {
+	return s.AppendBoundedInstances(p, instances, nil, budget)
+}
+
+// AppendBoundedInstances is like AppendInstances with local animation
+// displacement in metres per placement. A non-nil slice replaces the
+// configured MotionRadius for this call. Material wind is added separately.
+func (s *Stream) AppendBoundedInstances(p *gfx.FramePacket, instances []gfx.Instance, radii []float32, budget int) (Stats, error) {
 	var st Stats
 	if s.r == nil {
 		return st, gfx.ErrClosed
@@ -425,7 +432,15 @@ func (s *Stream) AppendInstances(p *gfx.FramePacket, instances []gfx.Instance, b
 			return st, errors.New("geometrypages: expected a reverse-Z perspective view")
 		}
 	}
-	return s.appendPages(p, p.Views, instances, budget)
+	if radii != nil && (len(radii) == 0 || len(radii) != len(instances)) {
+		return st, errors.New("geometrypages: expected a motion radius per placement")
+	}
+	for _, radius := range radii {
+		if !finite(radius) || radius < 0 {
+			return st, errors.New("geometrypages: expected a finite nonnegative motion radius")
+		}
+	}
+	return s.appendPages(p, p.Views, instances, radii, budget)
 }
 
 // AppendFullDetail requests all refinements when a capture supplies its
@@ -442,18 +457,22 @@ func (s *Stream) AppendFullInstances(p *gfx.FramePacket, instances []gfx.Instanc
 	if p == nil || budget < 0 {
 		return Stats{}, errors.New("geometrypages: expected packet and nonnegative budget")
 	}
-	return s.appendPages(p, nil, instances, budget)
+	return s.appendPages(p, nil, instances, nil, budget)
 }
 
-func (s *Stream) appendPages(p *gfx.FramePacket, views []gfx.View, instances []gfx.Instance, budget int) (Stats, error) {
+func (s *Stream) appendPages(p *gfx.FramePacket, views []gfx.View, instances []gfx.Instance, radii []float32, budget int) (Stats, error) {
 	var st Stats
 	s.instances = append(s.instances[:0], instances...)
 	if len(s.instances) == 0 {
 		s.instances = append(s.instances, gfx.Instance{Transform: mgl32.Ident4(), Color: mgl32.Vec4{1, 1, 1, 1}})
 	}
 	s.models = s.models[:0]
-	for _, in := range s.instances {
-		m := s.r.PageModel(in, s.cfg.MotionRadius)
+	for i, in := range s.instances {
+		radius := s.cfg.MotionRadius
+		if radii != nil {
+			radius = radii[i]
+		}
+		m := s.r.PageModel(in, radius)
 		if in.Material == 0 {
 			m.MotionRadius += s.wind
 		}
@@ -463,8 +482,15 @@ func (s *Stream) appendPages(p *gfx.FramePacket, views []gfx.View, instances []g
 	if len(views) > 0 && s.feedback != nil {
 		var fresh bool
 		fresh, feedbackErr = s.feedback.Poll(s.pixels, s.models)
-		s.feedbackReady = s.feedbackReady || fresh
-		st.FeedbackPending = !s.feedbackReady || s.feedback.Pending()
+		if errors.Is(feedbackErr, gfx.ErrUnsupported) {
+			// A resize or a larger placement list can exceed device limits
+			// after creation. Refine by CPU projection from this frame on.
+			feedbackErr = s.feedback.Close()
+			s.feedback, s.pixels = nil, nil
+		} else {
+			s.feedbackReady = s.feedbackReady || fresh
+			st.FeedbackPending = !s.feedbackReady || s.feedback.Pending()
+		}
 	}
 	s.plan(views, &st)
 	if s.decode != nil {
@@ -483,6 +509,36 @@ func (s *Stream) appendPages(p *gfx.FramePacket, views []gfx.View, instances []g
 	}
 	st.Drawn = len(p.Instances) - start
 	return st, errors.Join(feedbackErr, err)
+}
+
+// TrimUnused releases detail meshes not requested for idle consecutive
+// Append calls. The last packet's complete selection, all fallback parents
+// and pinned roots stay valid. Older packets must no longer be borrowed.
+// Use idle=1 under pressure. Zero disables trimming.
+func (s *Stream) TrimUnused(idle uint64) (int, error) {
+	if s.r == nil {
+		return 0, gfx.ErrClosed
+	}
+	if idle == 0 || s.frame < idle || len(s.live) == len(s.roots) {
+		return 0, nil
+	}
+	var err error
+	kept := s.live[:0]
+	for _, i := range s.live {
+		n := &s.nodes[i]
+		if n.page.Parent >= 0 && s.frame-n.used >= idle {
+			if e := s.r.DestroyMesh(n.mesh); e == nil {
+				n.mesh = 0
+				continue
+			} else {
+				err = errors.Join(err, e)
+			}
+		}
+		kept = append(kept, i)
+	}
+	evicted := len(s.live) - len(kept)
+	s.live = kept
+	return evicted, err
 }
 
 // Close cancels an outstanding transfer and retires every mesh. Call before

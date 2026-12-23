@@ -38,8 +38,8 @@ func (h *Hierarchy) Config(slots int, pixelError float32) Config {
 // triangles and each parent conservatively simplifies a pair of children.
 // Patches that cannot be merged within pageBytes remain separate roots.
 func Partition(src *gfx.MeshData, pageBytes int, materials []gfx.MaterialID) (*Hierarchy, error) {
-	if src == nil || src.Format > gfx.MeshPosNormalUVTangentUV1Color || len(src.Morphs) != 0 {
-		return nil, errors.New("geometrypages: expected a mesh without morph targets")
+	if src == nil || src.Format > gfx.MeshPosNormalUVTangentUV1Color {
+		return nil, errors.New("geometrypages: expected a supported mesh")
 	}
 	stride := src.Format.Floats()
 	nv := len(src.Vertices) / stride
@@ -53,6 +53,26 @@ func Partition(src *gfx.MeshData, pageBytes int, materials []gfx.MaterialID) (*H
 		for _, inf := range src.Skin {
 			if !validInfluence(inf) {
 				return nil, errors.New("geometrypages: invalid skin influence")
+			}
+		}
+	}
+	for _, t := range src.Morphs {
+		n := len(t.Vertices)
+		for j, index := range t.Vertices {
+			if uint64(index) >= uint64(nv) || j > 0 && index <= t.Vertices[j-1] {
+				return nil, errors.New("geometrypages: invalid morph index")
+			}
+		}
+		for _, channel := range [][][3]float32{t.Position, t.Normal, t.Tangent} {
+			if len(channel) != 0 && len(channel) != n {
+				return nil, errors.New("geometrypages: invalid morph channel")
+			}
+			for _, d := range channel {
+				for _, x := range d {
+					if !finite(x) {
+						return nil, errors.New("geometrypages: non-finite morph")
+					}
+				}
 			}
 		}
 	}
@@ -151,6 +171,33 @@ func (h *Hierarchy) appendTree(b *builder, n *tree, parent int, id gfx.MaterialI
 			mesh.Indices = append(mesh.Indices, k)
 		}
 	}
+	// Keep target ordinals even on pages without any affected vertices.
+	if len(b.src.Morphs) > 0 {
+		original := make([]uint32, len(remap))
+		for src, dst := range remap {
+			original[dst] = src
+		}
+		mesh.Morphs = make([]gfx.MorphTarget, len(b.src.Morphs))
+		for j, t := range b.src.Morphs {
+			out := &mesh.Morphs[j]
+			for dst, src := range original {
+				k, ok := slices.BinarySearch(t.Vertices, src)
+				if !ok {
+					continue
+				}
+				out.Vertices = append(out.Vertices, uint32(dst))
+				if len(t.Position) > 0 {
+					out.Position = append(out.Position, t.Position[k])
+				}
+				if len(t.Normal) > 0 {
+					out.Normal = append(out.Normal, t.Normal[k])
+				}
+				if len(t.Tangent) > 0 {
+					out.Tangent = append(out.Tangent, t.Tangent[k])
+				}
+			}
+		}
+	}
 	h.meshes = append(h.meshes, mesh)
 	if n.left != nil {
 		h.appendTree(b, n.left, i, id)
@@ -230,6 +277,18 @@ func uploadStride(m *gfx.MeshData) int {
 	stride := max(m.Format.Floats(), gfx.MeshFullVertexFloats)
 	if len(m.Skin) > 0 {
 		stride += 8
+	}
+	// Worst case per vertex includes sparse masks and word alignment.
+	// Transfers are charged at the actual packed size by the streamer.
+	for _, t := range m.Morphs {
+		switch {
+		case len(t.Tangent) > 0:
+			stride += 10
+		case len(t.Normal) > 0:
+			stride += 8
+		default:
+			stride += 7
+		}
 	}
 	return stride
 }

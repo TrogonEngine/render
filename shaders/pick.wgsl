@@ -58,7 +58,7 @@ fn fs_mask(in: PickOut) -> @location(0) vec4<f32> {
 #else
     let uv = in.uv;
 #endif
-    let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, uv).a;
+    let a = material.base_color.a * in.color.a * material_alpha(uv);
     if (a < select(material.alpha.x, 0.00001, material.alpha.z < 0.0)) {
         discard;
     }

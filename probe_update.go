@@ -34,6 +34,9 @@ func (r *Renderer) UpdateSceneGI(p *gfx.FramePacket, scene *dynamicgi.Scene, src
 	compute := scene.Compute
 	if scene == r.autoGI.scene {
 		compute = scene.ComputeFiltered
+		if a := r.adaptive; a != nil && a.measure {
+			src.Submit = func(cmd *gfx.CommandList) (gfx.SubmissionIndex, error) { return a.submitProbes(r, cmd) }
+		}
 	}
 	left, idx, err := compute(r.dev, r.gi.buf, p, src, budget, reset)
 	if err != nil {

@@ -122,10 +122,15 @@ func TestVulkanProbeTreeBackendSwitch(t *testing.T) {
 
 func probeTreeTarget(t testing.TB, gpu *Scene) (*wgpu.Device, gfx.BufferID) {
 	t.Helper()
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+	return probeTreeTargetOn(t, gpu, gfx.BackendVulkan)
+}
+
+func probeTreeTargetOn(t testing.TB, gpu *Scene, backend gfx.Backend) (*wgpu.Device, gfx.BufferID) {
+	t.Helper()
+	if os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("set GOD3_GFX_BACKEND=%s", backend)
 	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan})
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend, NoFallback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +139,11 @@ func probeTreeTarget(t testing.TB, gpu *Scene) (*wgpu.Device, gfx.BufferID) {
 			t.Error(err)
 		}
 	})
+	caps := dev.Caps()
+	t.Log(caps.String())
+	if caps.Backend != backend {
+		t.Fatalf("requested %s, got %s", backend, caps.Backend)
+	}
 	size := 48 * len(gpu.Volume().SH)
 	out, err := dev.CreateBuffer(&gfx.BufferDesc{Size: uint64(size), Usage: gfx.BufferStorage | gfx.BufferCopySrc | gfx.BufferCopyDst})
 	if err != nil {

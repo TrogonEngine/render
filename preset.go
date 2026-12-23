@@ -108,7 +108,7 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 		return err
 	}
 	if r.fidelity != nil && aa != AATemporal {
-		return fmt.Errorf("render: detach FSR 3 before changing temporal AA: %w", gfx.ErrUnsupported)
+		return fmt.Errorf("render: detach %s before changing temporal AA: %w", r.adapter.Name, gfx.ErrUnsupported)
 	}
 	r.cfg.AntiAliasing = mode
 	if aa == r.aa && name == r.stats.Preset {
@@ -191,9 +191,9 @@ func (r *Renderer) cascades() int {
 }
 func (r *Renderer) shadowSlots() int {
 	if r.low() {
-		return 4
+		return min(4, r.cfg.LocalShadowLayers)
 	}
-	return MaxShadowSlots
+	return r.cfg.LocalShadowLayers
 }
 func (r *Renderer) bloomLevels(w, h uint32, dst *[maxBloomLevels][2]uint32) int {
 	if r.low() {
@@ -248,14 +248,14 @@ func (r *Renderer) sceneKey(k gfx.PipelineKey, write bool) gfx.PipelineKey {
 }
 func (r *Renderer) msKeys() []gfx.PipelineKey {
 	return []gfx.PipelineKey{
-		multisampled(r.defMat.lit, true), multisampled(skinKey(r.defMat.lit), true),
+		multisampled(r.defMat.lit, true), multisampled(r.skinKey(r.defMat.lit), true),
 		multisampled(errorKey(false), true), multisampled(skyKey(), false), multisampled(quadKey(), false),
 	}
 }
 func (r *Renderer) requestSamples(k gfx.PipelineKey) {
 	r.cache.Request(multisampled(k, true))
 	if k.Shader == LitShader {
-		r.cache.Request(multisampled(skinKey(k), true))
+		r.cache.Request(multisampled(r.skinKey(k), true))
 		r.cache.Request(r.morphKeys(multisampled(k, true))...)
 	}
 	r.cache.Request(r.extraKeys(multisampled(k, true))...)

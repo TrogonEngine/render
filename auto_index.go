@@ -1,10 +1,12 @@
 package render
 
 import (
+	"context"
 	"math"
 	"sync/atomic"
 
 	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
@@ -31,6 +33,7 @@ type propBuild struct {
 }
 
 type autoIndex struct {
+	tasks    *core.TaskGroup
 	current  *propTree
 	pending  chan *propTree
 	stop     atomic.Bool
@@ -38,12 +41,14 @@ type autoIndex struct {
 	sparse   bool
 }
 
-func (a *autoIndex) close() {
+func (a *autoIndex) close() error {
 	a.stop.Store(true)
-	if a.pending != nil {
-		<-a.pending
+	var err error
+	if a.tasks != nil {
+		err = a.tasks.Shutdown(0)
 	}
 	a.current, a.pending = nil, nil
+	return err
 }
 
 // Keep the original packet order, picking IDs and per-slot LOD queries.
@@ -144,8 +149,13 @@ func (a *autoIndex) finish(t *propTree, b *propBuild, count, rejected, hits int)
 		return
 	}
 	result := make(chan *propTree, 1)
-	a.pending = result
-	go func() {
+	if a.tasks == nil {
+		a.tasks = core.NewTaskGroup(context.Background(), "render.instances", nil)
+	}
+	// A failed build closes the channel with no tree. Keep rendering
+	// with ordinary culling and report the task error at shutdown.
+	if err := a.tasks.Go("index", func(context.Context) error {
+		defer close(result)
 		b.boxes.build(16)
 		tree := b.tree
 		tree.nodes = b.boxes.nodes
@@ -155,5 +165,8 @@ func (a *autoIndex) finish(t *propTree, b *propBuild, count, rejected, hits int)
 			tree.slots[i] = b.tree.slots[j]
 		}
 		result <- &tree
-	}()
+		return nil
+	}); err == nil {
+		a.pending = result
+	}
 }

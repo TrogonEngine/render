@@ -106,3 +106,16 @@ func TestVulkanCoast(t *testing.T) {
 	}
 	t.Log("25 frames, 05:00 to 19:00, peak storm, immersion and exit", cycle)
 }
+
+func TestRainAndRetainedWater(t *testing.T) {
+	w := WeatherCycle{Wetness: .9, Puddles: .78}
+	var packet gfx.FramePacket
+	for _, rain := range []float32{.62, 0} {
+		w.Apply(&packet, Forecast{Hour: 16, Rain: rain, Seconds: 2}, [2]float64{}, 0)
+		var f gpuFrame
+		fillClimate(&f, packet.Environment.Climate)
+		if f.WaterLight[1] != rain || f.Climate[2] != w.Puddles || f.Climate[3] != 2 {
+			t.Fatalf("rain, standing water or clock lost: %v %v", f.WaterLight, f.Climate)
+		}
+	}
+}

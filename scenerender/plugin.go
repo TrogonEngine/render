@@ -89,6 +89,18 @@ const SystemExtract = "scenerender.extract"
 
 // Config configures the [Plugin].
 type Config struct {
+	// Skin returns immutable vertex influences when a mesh asset is loaded.
+	// Pose supplies current mesh-local joint transforms per entity. Both are
+	// optional. A positive MotionRadius supplies a fixed bound on local
+	// displacement in metres. Zero estimates it from each pose and morph.
+	Skin         func(mesh uuid.UUID) []gfx.Influence
+	Pose         func(entity uuid.UUID) []mgl32.Mat4
+	MotionRadius float32
+	// Partition filters viewport mesh demand before any new asset request.
+	Partition Partition
+	// GeometryUploadBytes limits detail transfers across all paged meshes
+	// in one extraction. Zero uses 1 MiB. Coarse roots load immediately.
+	GeometryUploadBytes int
 	// OnDemand exposes ExtractWorld without extracting a viewport every
 	// frame. The caller supplies its own camera and decides when to draw.
 	OnDemand bool
@@ -108,6 +120,9 @@ type Config struct {
 	// false without modifying it. Register a Packets change source for
 	// preview changes between ticks. Captures still extract the world.
 	OverrideViewport func(gfx.Renderer, *gfx.FramePacket, image.Rectangle) bool
+	// ViewportLighting applies a preview look after scene extraction, even
+	// when reusing a snapshot. It never changes the world or alternate panels.
+	ViewportLighting func(*gfx.DirectionalLight, *gfx.Environment)
 	// Panel optionally restricts the surface view to a physical pixel
 	// rectangle within the framebuffer. Called on the app thread.
 	Panel         func(width, height int) image.Rectangle
@@ -128,6 +143,10 @@ type Config struct {
 // Plugin draws a world through the renderer. It requires the world store,
 // the renderer and the asset registry.
 type Plugin struct {
+	partition                    partitionState
+	geometryTurn                 int
+	geometryStats                GeometryStats
+	geometryHeadroom             uint64
 	geometry, virtual, streaming bool
 	streams                      []*streamedMesh
 	core.BasePlugin
@@ -256,6 +275,18 @@ func RegisterComponents(app *core.App) error {
 
 // Build registers the components and the extraction system.
 func (p *Plugin) Build(app *core.App) error {
+	if err := p.cfg.Partition.validate(); err != nil {
+		return err
+	}
+	if (p.cfg.Skin == nil) != (p.cfg.Pose == nil) {
+		return core.Codef(core.CodeInvalid, "scenerender: supply both Skin and Pose for animated meshes")
+	}
+	if !finite(p.cfg.MotionRadius) || p.cfg.MotionRadius < 0 {
+		return core.Codef(core.CodeInvalid, "scenerender: invalid animation motion radius")
+	}
+	if p.cfg.GeometryUploadBytes != 0 && p.cfg.GeometryUploadBytes < 4 {
+		return core.Codef(core.CodeInvalid, "scenerender: geometry upload budget must allow at least four bytes")
+	}
 	p.log = p.cfg.Log
 	if p.log == nil {
 		p.log = slog.Default()
@@ -336,6 +367,9 @@ func (p *Plugin) Extractions() uint64 { return p.extracted }
 // first: a load that finished or a hot reload is a change.
 func (p *Plugin) changed(t core.FrameTime) bool {
 	l := &p.last
+	if p.cfg.Pose != nil && t.Ticks > 0 {
+		return true
+	}
 	if l.w == nil || !l.w.Alive() || l.w.Epoch() != l.epoch || l.pending > 0 {
 		return true
 	}
@@ -416,6 +450,10 @@ func (p *Plugin) publishViewport(ctx *core.SystemCtx, r gfx.Renderer, s world.St
 		before, first := p.snapshot.reused, len(pk.Back().Instances)
 		rebased := p.snapshot.morphBase != uint32(len(pk.Back().Morphs))
 		p.viewport(ctx, r, s, pk.Back(), w, changes)
+		if apply := p.cfg.ViewportLighting; apply != nil {
+			dst := pk.Back()
+			apply(&dst.Sun, &dst.Environment)
+		}
 		p.finishTracking(pk, tracker, first, p.snapshot.reused != before, rebased)
 	}
 }
@@ -515,9 +553,10 @@ func (p *Plugin) prepare(r gfx.Renderer) {
 }
 
 func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, meshes bool) {
-	p.snapshot.sun, p.snapshot.fog, p.snapshot.transient = false, false, false
+	p.snapshot.sun, p.snapshot.fog, p.snapshot.volume, p.snapshot.transient = false, false, false, false
 	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
 	p.streaming = false
+	p.partition.active = false
 	p.inst = world.Read[gfx.MeshInstance](ctx, s)
 	p.morphs = world.Read[gfx.MorphWeights](ctx, s)
 	p.lights = world.Read[gfx.SceneLight](ctx, s)
@@ -538,6 +577,9 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	s.Each(p.withFog, p.visitFog)
 	if meshes {
 		s.Each(p.withMesh, p.visitMesh)
+		if p.partition.active {
+			p.drawPartition()
+		}
 		p.flushMeshes()
 	}
 	s.Each(p.withLight, p.visitLight)
@@ -556,6 +598,12 @@ func (p *Plugin) drawCamera(e world.Entity) bool {
 	g := p.pose(e)
 	if g == nil || !finite3(g.Position) || !finite4(g.Rotation.V.Vec4(g.Rotation.W)) || g.Rotation.Len() == 0 {
 		return true // try the next camera
+	}
+	if p.cfg.Partition.Size > 0 && p.capture == nil {
+		p.partition.begin(g.Position, p.cfg.Partition.Size)
+		// Camera or mesh edits may cross a cell boundary. A transform-only
+		// patch would leave stale assets in the cached draw list.
+		p.snapshot.transient = true
 	}
 	target := gfx.TargetOffscreen
 	if p.cfg.Surface {
@@ -669,6 +717,16 @@ func (p *Plugin) drawFog(e world.Entity) bool {
 	}
 	f := p.fogs.Get(e)
 	p.snapshot.fog = true
+	if f.Volumetric {
+		p.snapshot.volume = true
+		p.packet.Fog = gfx.Fog{}
+		p.packet.Environment.Fog = gfx.VolumetricFog{
+			Color: f.Color, Density: f.Density, Falloff: f.Falloff, BaseHeight: g.Position[1],
+			Start: f.Start, Distance: f.Distance, Sun: f.Sun, Anisotropy: f.Anisotropy, Steps: int(f.Steps),
+			SunShafts: f.SunShafts, SunShaftDistance: f.SunShaftDistance,
+		}
+		return false
+	}
 	p.packet.Fog = gfx.Fog{Color: f.Color, Density: f.Density, Falloff: f.Falloff, Height: g.Position[1],
 		Start: f.Start, MaxOpacity: f.MaxOpacity, Sun: f.Sun}
 	return false
@@ -701,6 +759,13 @@ func (p *Plugin) drawDecal(e world.Entity) bool {
 }
 
 func (p *Plugin) drawMesh(e world.Entity) bool {
+	if p.partition.active {
+		return p.queuePartition(e)
+	}
+	return p.drawPlaced(e, nil)
+}
+
+func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 	mi := p.inst.Get(e)
 	me := p.meshFor(mi.Mesh)
 	if me == nil || me.id == 0 && me.stream == nil {
@@ -709,7 +774,9 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 		}
 		return true
 	}
-	g := p.pose(e)
+	if g == nil {
+		g = p.pose(e)
+	}
 	if g == nil {
 		return true // not placed yet
 	}
@@ -721,6 +788,22 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 	waiting := false
 	morphs := p.weights(e, &me.morphs)
 	entity := p.store.ID(e)
+	var palette uint32
+	if me.skinned {
+		p.snapshot.transient = true
+		pose := p.cfg.Pose(entity)
+		if len(pose) < me.joints {
+			p.pending++
+			return true
+		}
+		var dst []mgl32.Mat4
+		palette, dst = p.packet.AddPalette(len(pose))
+		copy(dst, pose)
+	}
+	var motion displacement
+	if me.stream != nil || p.virtual {
+		motion = p.motionFor(&me.motion, palette, morphs)
+	}
 	for i, own := range me.mats {
 		g := cmp.Or(mi.Material, own)
 		mat := p.materialFor(g)
@@ -733,15 +816,16 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 			Transform: m,
 			Color:     mi.Color,
 			Morphs:    morphs,
+			Palette:   palette,
 		}
 		// A rest frame still supplies the previous pose for the next blend.
-		if len(me.morphs.defaults) != 0 {
+		if me.skinned || len(me.morphs.defaults) != 0 {
 			in.TrackEntityMotion()
 		}
 		if entry := p.materials[g]; entry != nil {
 			if entry.pages != nil {
 				p.snapshot.transient = true
-				p.queueColor(me, in, entry.pages)
+				p.queueColor(me, in, entry.pages, motion)
 			}
 			if p.virtual {
 				for _, guid := range entry.wanted {
@@ -754,7 +838,7 @@ func (p *Plugin) drawMesh(e world.Entity) bool {
 		}
 		if me.stream != nil {
 			p.snapshot.transient = true
-			p.queueMesh(me.stream, in)
+			p.queueMesh(me, in, motion)
 		} else {
 			p.appendInstance(in)
 		}

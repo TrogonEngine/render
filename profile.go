@@ -103,6 +103,9 @@ func (r *Renderer) ProfileFrame(p *gfx.FramePacket) ([]PassSample, error) {
 
 func (r *Renderer) submitFrame() (gfx.SubmissionIndex, error) {
 	f := r.captureProfile
+	if a := r.adaptive; a != nil && a.measure && f == nil && !r.incomplete && r.stats.SkippedViews == a.skipped {
+		return a.submit(r)
+	}
 	if f == nil || !r.dev.Caps().Features.Has(gfx.FeatureTimestampQuery) {
 		return r.dev.Submit(&r.cmds)
 	}

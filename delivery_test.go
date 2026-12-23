@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/internal/gpupolicy"
 	"github.com/trogonengine/render/testscene"
 )
 
@@ -24,7 +25,7 @@ func TestPlatformDelivery(t *testing.T) {
 	r, p := s.r, s.p
 	caps := r.Caps()
 	t.Logf("%s vendor %#x device %#x features %#x", caps.String(), caps.VendorID, caps.DeviceID, caps.Features)
-	if caps.Backend != backend || caps.DeviceType != gfx.DeviceIntegratedGPU && caps.DeviceType != gfx.DeviceDiscreteGPU {
+	if caps.Backend != backend || !physicalAdapter(caps) {
 		t.Fatal("expected physical target")
 	}
 	t.Logf("timestamp queries %t, indirect first instance %t, multi-draw %t, BC %t, ETC2 %t, ASTC %t",
@@ -150,5 +151,21 @@ func TestTemporalAdapterOutput(t *testing.T) {
 		if err == nil || cmd.Len() != 2 || len(cmd.Passes) != 0 {
 			t.Fatalf("invalid dispatch changed command list %#v", p)
 		}
+	}
+}
+
+func physicalAdapter(c gfx.Caps) bool {
+	return gpupolicy.PhysicalAdapter(c.DeviceType.String(), c.Adapter)
+}
+
+func TestPhysicalAdapter(t *testing.T) {
+	for _, name := range []string{"", "Apple Paravirtual device", "Microsoft Basic Render Driver", "WARP", "llvmpipe", "VMware SVGA"} {
+		if physicalAdapter(gfx.Caps{Adapter: name, DeviceType: gfx.DeviceIntegratedGPU}) {
+			t.Errorf("accepted %q as a physical GPU", name)
+		}
+	}
+	if !physicalAdapter(gfx.Caps{Adapter: "Apple M3", DeviceType: gfx.DeviceIntegratedGPU}) ||
+		physicalAdapter(gfx.Caps{Adapter: "unknown", DeviceType: gfx.DeviceVirtualGPU}) {
+		t.Fatal("unexpected adapter classification")
 	}
 }

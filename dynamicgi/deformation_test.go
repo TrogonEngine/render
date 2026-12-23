@@ -101,11 +101,15 @@ func TestDeformInvalidStream(t *testing.T) {
 	}
 }
 
+func TestVulkanDeformStreams(t *testing.T) { checkDeformStreams(t, gfx.BackendVulkan) }
+func TestDX12DeformStreams(t *testing.T)   { checkDeformStreams(t, gfx.BackendDX12) }
+func TestMetalDeformStreams(t *testing.T)  { checkDeformStreams(t, gfx.BackendMetal) }
+
 // Mix live positions, a shared morph target and a packet pose. Check each
 // triangle against the CPU evaluator after independent edits to each source.
-func TestVulkanDeformStreams(t *testing.T) {
+func checkDeformStreams(t *testing.T, backend gfx.Backend) {
 	cpu, gpu := sceneForTest(t, 1), sceneForTest(t, 1)
-	dev, out := probeTreeTarget(t, gpu)
+	dev, out := probeTreeTargetOn(t, gpu, backend)
 	d := &readableTreeDevice{dev}
 	p, src := skinRoom()
 	src.Skin = nil

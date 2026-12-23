@@ -63,6 +63,8 @@ fn blur_radius(dist: f32) -> f32 {
     return min(frame.focus.y * abs(1.0 - frame.focus.x / dist), frame.focus.z);
 }
 
+#include "pupil.wgsl"
+
 const BLUR_TAPS: i32 = 48;
 
 // fs_gather (god3.dof_gather) blurs the image at half its size: every tap on a
@@ -79,7 +81,9 @@ fn fs_gather(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     for (var i = 1; i <= BLUR_TAPS; i = i + 1) {
         let r = sqrt(f32(i) / f32(BLUR_TAPS)) * frame.focus.z;
         let a = f32(i) * 2.3999632;
-        let q = p + vec2<f32>(cos(a), sin(a)) * r;
+        var axis = vec2<f32>(cos(a),sin(a));
+        if frame.iris.w>0.0 {axis=pupil(p,axis,a);}
+        let q = p + axis * r;
         let d = distance_at(q);
         var reach = blur_radius(d);
         let behind = d > dist * 1.02;

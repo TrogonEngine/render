@@ -4,10 +4,12 @@ import (
 	"encoding/binary"
 	"math"
 	"math/bits"
+	"slices"
 
 	"github.com/go-gl/mathgl/mgl32"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/photometry"
 )
 
 // Clustered lighting (decision 0006, option A). The view's frustum is cut
@@ -70,8 +72,18 @@ type lightBuffers struct {
 type lightBin struct {
 	span           clusterSpan
 	reach          volume
-	hits           []uint16
+	hits           [(clusterCount + 63) / 64]uint64
+	occupied       uint64 // one bit per nonempty word
 	valid, bounded bool
+}
+
+// Hits use 54 words for the 16 × 9 × 24 grid. Remember the nonempty
+// words so that tiny lights visit only the regions they affect. The
+// storage stays put as lights cross tiles and their spans grow or shrink.
+func (bin *lightBin) hit(c int32) {
+	word := c >> 6
+	bin.hits[word] |= 1 << uint(c&63)
+	bin.occupied |= 1 << uint(word)
 }
 
 // clusterBounds is a cluster's box in view space. The last slice has no
@@ -94,7 +106,12 @@ func (s clusterSpan) empty() bool { return s.x1 < s.x0 || s.y1 < s.y0 || s.z1 < 
 
 func (lb *lightBuffers) create(dev gfx.Device, label string, budget int) error {
 	lb.words = clusterWords(budget)
-	lb.residentLights = lb.residentLights[:0]
+	// Reserve the first block of records and visibility masks together.
+	// A changing number of visible lamps then only changes the used length.
+	slots := min(budget, 128)
+	lb.bins = slices.Grow(lb.bins, max(0, slots-len(lb.bins)))
+	lb.lightData = slices.Grow(lb.lightData, max(0, slots*gpuLightSize-len(lb.lightData)))
+	lb.residentLights = slices.Grow(lb.residentLights[:0], slots*gpuLightSize)
 	lb.residentClusters = lb.residentClusters[:0]
 	lb.residentIndices = lb.residentIndices[:0]
 	lb.pending = true
@@ -218,7 +235,7 @@ func lightVolume(l *gfx.Light, view mgl32.Mat4) volume {
 		if dir.Len() == 0 {
 			dir = mgl32.Vec3{0, -1, 0}
 		}
-		_, outer := spotCone(l)
+		_, outer := photometry.SpotCone(l)
 		sin, cos := math.Sincos(float64(outer) + 1e-3)
 		v.dir = view.Mul4x1(dir.Vec4(0)).Vec3().Normalize()
 		v.sin, v.cos, v.spot = float32(sin), float32(cos), true
@@ -243,13 +260,8 @@ func (v *volume) coneTouches(b *clusterBounds) bool {
 
 func (bin *lightBin) intersect(bounds []clusterBounds) {
 	s, v := bin.span, &bin.reach
-	hits := bin.hits[:0]
-	if hits == nil {
-		// Avoid growing a fresh slice once per power of two. Wide spans
-		// often touch only a fraction of their candidate clusters.
-		tiles := (s.x1 - s.x0 + 1) * (s.y1 - s.y0 + 1) * (s.z1 - s.z0 + 1)
-		hits = make([]uint16, 0, min(tiles, 128))
-	}
+	clear(bin.hits[:])
+	bin.occupied = 0
 	r2 := v.reach * v.reach
 	for z := s.z0; z <= s.z1; z++ {
 		start := z * clusterTilesY * clusterTilesX
@@ -270,7 +282,7 @@ func (bin *lightBin) intersect(bounds []clusterBounds) {
 			row := start + y*clusterTilesX
 			if !bin.bounded {
 				for x := s.x0; x <= s.x1; x++ {
-					hits = append(hits, uint16(row+x))
+					bin.hit(row + x)
 				}
 				continue
 			}
@@ -287,11 +299,11 @@ func (bin *lightBin) intersect(bounds []clusterBounds) {
 				if v.spot && !bounds[c].unbounded && !v.coneTouches(&bounds[c]) {
 					continue
 				}
-				hits = append(hits, uint16(c))
+				bin.hit(c)
 			}
 		}
 	}
-	bin.hits = hits
+
 }
 
 // add appends a light and the clusters of span it may touch.
@@ -310,7 +322,7 @@ func (lb *lightBuffers) add(l *gfx.Light, slot float32, s clusterSpan) {
 		if !lb.onGPU && !s.empty() {
 			bin.intersect(lb.bounds)
 		} else {
-			bin.hits = bin.hits[:0]
+			bin.occupied = 0
 		}
 		lb.dirty = true
 	}
@@ -365,9 +377,14 @@ func (lb *lightBuffers) fill() {
 	for k := range lb.bins[:n] {
 		// The buffers are little-endian. Set the bit in its byte directly.
 		light, word := byte(1<<(k%8)), byte(1<<((k/32)%8))
-		for _, c := range lb.bins[k].hits {
-			lb.indexData[int(c)*lb.words*4+k/8] |= light
-			lb.clusterData[int(c)*8+4+k/256] |= word
+		bin := &lb.bins[k]
+		for words := bin.occupied; words != 0; words &= words - 1 {
+			index := bits.TrailingZeros64(words)
+			for hits := bin.hits[index]; hits != 0; hits &= hits - 1 {
+				c := index*64 + bits.TrailingZeros64(hits)
+				lb.indexData[c*lb.words*4+k/8] |= light
+				lb.clusterData[c*8+4+k/256] |= word
+			}
 		}
 	}
 	// The shader never reads words absent from the header mask. A probe

@@ -1,6 +1,8 @@
 package render
 
 import (
+	"math"
+
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 )
@@ -25,8 +27,20 @@ func (c *deformationCompute) free(r *Renderer) {
 
 func (c *deformationCompute) init(r *Renderer, output gfx.BufferID, rest []byte, effect Deformation) error {
 	const label = "mesh.deformation"
+	l := &r.limits
+	// Both storage bindings cover every vertex. The shader indexes 32-bit
+	// words and one invocation owns all twelve words of its vertex.
+	if uint64(len(rest)) > r.cullLimit() || uint64(len(rest)/4) > math.MaxUint32 {
+		return gfx.ErrUnsupported
+	}
 	groups := (uint64(len(rest)/meshVertexStride) + 63) / 64
-	if uint64(len(rest)) > r.cullLimit() || r.limits.MaxStorageBuffersPerShaderStage < 2 || groups > r.limits.MaxComputeWorkgroupsPerDimension || r.checkWorkgroup(label, 64, 1) != nil {
+	if groups > l.MaxComputeWorkgroupsPerDimension || r.checkWorkgroup(label, 64, 1) != nil {
+		return gfx.ErrUnsupported
+	}
+	// Metal may report zero for the optional non-sampler limit.
+	if min(l.MaxBindGroups, l.MaxBindGroupsPlusVertexBuffers, l.MaxUniformBuffersPerShaderStage) == 0 ||
+		l.MaxBindingsPerBindGroup < 3 || l.MaxStorageBuffersPerShaderStage < 2 || l.MaxUniformBufferBindingSize < 32 ||
+		l.MaxNonSamplerBindings != 0 && l.MaxNonSamplerBindings < 3 {
 		return gfx.ErrUnsupported
 	}
 	sh, err := r.dev.CreateShader(&gfx.ShaderDesc{Label: label, WGSL: deformationShader + effect.WGSL})

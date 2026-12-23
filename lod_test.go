@@ -153,6 +153,7 @@ func testClusterCulling(t *testing.T, occ bool, f gfx.Features) {
 	p.Sun.Shadows = true
 	p.Views[0].View = mgl32.Translate3D(-2.5, 0, -8) // every instance in view
 	for frame := range 2 {
+		before := r.Stats().Instances
 		if err := r.Render(p); err != nil {
 			t.Fatal(err)
 		}
@@ -160,8 +161,11 @@ func testClusterCulling(t *testing.T, occ bool, f gfx.Features) {
 			t.Fatalf("cull active %v with %d jobs, want 3", r.cull.active, r.cull.nJobs)
 		}
 		var dispatches, indirect, direct, records int
+		var instances uint64
 		for _, c := range dev.LastSubmit().Cmds {
 			switch c.Op {
+			case gfx.OpDraw:
+				instances += uint64(c.Instances)
 			case gfx.OpDispatch:
 				dispatches++
 			case gfx.OpDrawIndexedIndirect:
@@ -169,7 +173,13 @@ func testClusterCulling(t *testing.T, occ bool, f gfx.Features) {
 				records += int(max(c.Count, 1))
 			case gfx.OpDrawIndexed:
 				direct++
+				instances += uint64(c.Instances)
 			}
+		}
+		// Each meshlet job draws one instance, including the late prepass.
+		// The GPU only changes the index count.
+		if got, want := r.Stats().Instances-before, instances+uint64(records); got != want {
+			t.Errorf("frame %d counted %d instances, want %d direct and %d indirect", frame, got, instances, records)
 		}
 		// With multi-draw a pass draws a batch's instances in one command;
 		// count its records.

@@ -96,9 +96,12 @@ func (r *Renderer) fillLens(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 			f.ToneCurve[i] = rgb.Vec4(1)
 		}
 	}
-	if t.outFormat == hdrFormat {
+	if t.outFormat == hdrFormat || t.outFormat == gfx.FormatRGB10A2Unorm {
 		d := r.cfg.Display
 		f.Display = mgl32.Vec4{d.PaperWhite / d.Peak, d.Peak / 80, d.UI / 80}
+		if t.outFormat == gfx.FormatRGB10A2Unorm {
+			f.Display[3] = 1
+		}
 	}
 	f.Lens = mgl32.Vec4{unit(l.Vignette), unit(l.Grain), float32(p.Frame & 0xffff)}
 	if l.AutoExposure {
@@ -132,6 +135,14 @@ func (r *Renderer) fillLens(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 		disk := focal * focal / (l.FStop * (focus - focal))
 		h := float32(t.h)
 		f.Focus = mgl32.Vec4{focus, disk / 2 / sensor * h, max(maxBlur*h, 1)}
+		if iris := v.Optics.Iris; iris != (gfx.Iris{}) && validIris(iris) {
+			squeeze := iris.Squeeze
+			if squeeze == 0 {
+				squeeze = 1
+			}
+			f.Iris = mgl32.Vec4{float32(iris.Blades), iris.Rotation, iris.Roundness, squeeze}
+			f.Focus[3] = iris.CatEye
+		}
 	}
 }
 

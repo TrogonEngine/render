@@ -96,25 +96,41 @@ func TestPacketGather(t *testing.T) {
 	check(false, 0) // incompatible layout
 }
 
-func TestVulkanPacketGather(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
-	}
-	s := newStage(t, 256, 128, Config{AntiAliasing: AAOff, NoBackgroundPrewarm: true})
+func TestVulkanPacketGather(t *testing.T) { checkPacketGather(t, gfx.BackendVulkan) }
+func TestDX12PacketGather(t *testing.T)   { checkPacketGather(t, gfx.BackendDX12) }
+func TestMetalPacketGather(t *testing.T)  { checkPacketGather(t, gfx.BackendMetal) }
+
+func checkPacketGather(t *testing.T, backend gfx.Backend) {
+	s, d := newPoseStage(t, backend, 256, 128, Config{AntiAliasing: AAOff, NoBackgroundPrewarm: true})
 	packetCrowd(t, s.r, s.p)
-	cyclePalettes(s.p, 0, 16)
-	a := s.draw().Pix
-	cyclePalettes(s.p, 8, 16)
-	b := s.draw().Pix
-	if stats := s.r.GPUAnimationStats(); stats.Gathered != 512 || stats.ClipBytes != 0 || stats.ControlBytes != 16*513 {
-		t.Fatal(stats)
+	got := make([]byte, len(s.p.Joints)*jointStride)
+	draw := func(shift int, clipBytes uint64) []byte {
+		t.Helper()
+		cyclePalettes(s.p, shift, 16)
+		img := s.draw().Pix
+		d.checkDispatches(t, s.r, false)
+		if stats := s.r.GPUAnimationStats(); stats.Dispatches != 1 || stats.Gathered != 512 || stats.ClipBytes != clipBytes || stats.ControlBytes != 16*513 {
+			t.Fatal(stats)
+		}
+		if err := d.ReadBuffer(s.r.shared.joints, 0, got); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, uploadBytes(s.p.Joints)) {
+			t.Fatal("gather did not reproduce every joint", shift)
+		}
+		return img
 	}
+	a, b := draw(0, 16*64*jointStride), draw(8, 0)
 
 	s.r.animation.failed = true
 	for i, image := range [][]byte{a, b} {
 		cyclePalettes(s.p, 8*i, 16)
+		before := d.dispatches[s.r.animation.pipe]
 		if !bytes.Equal(image, s.draw().Pix) {
 			t.Fatal("CPU packet and GPU gather differ", i)
+		}
+		if s.r.GPUAnimationStats().GPU || d.dispatches[s.r.animation.pipe] != before {
+			t.Fatal("expected a direct CPU upload")
 		}
 	}
 	if bytes.Equal(a, b) {

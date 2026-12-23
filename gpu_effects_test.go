@@ -3,21 +3,18 @@ package render
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
+	"testing"
+	"time"
+
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/testscene"
-	"math"
-	"os"
-	"testing"
-	"time"
 )
 
-func TestVulkanGPUEmitters(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
-	}
+func checkGPUEmitters(t *testing.T) {
 	for _, optical := range []bool{false, true} {
-		s := newStage(t, 128, 128, Config{NoBackgroundPrewarm: true, DisableRayTracing: true, AntiAliasing: AAOff, OrderIndependentTransparency: optical})
+		s, d := newParityStage(t, 128, 128, Config{NoBackgroundPrewarm: true, DisableRayTracing: true, AntiAliasing: AAOff, OrderIndependentTransparency: optical})
 		p := s.p
 		stats := func() []EffectStats {
 			rows, err := s.r.ReadEffectStats(0)
@@ -37,6 +34,9 @@ func TestVulkanGPUEmitters(t *testing.T) {
 		p.GPUEmitters[0].DepthCollision = true
 		p.GPUEmitters[0].Restitution = .5
 		hit := s.draw()
+		if (s.r.frame.OpticalBlend != 0) != optical || d.dispatches[s.r.effects.pipe] == 0 {
+			t.Fatalf("requested optical %t, got %d, particle dispatches %d", optical, s.r.frame.OpticalBlend, d.dispatches[s.r.effects.pipe])
+		}
 		if px := hit.NRGBAAt(64, 64); px.R < 120 || stats()[0].Contacts != 1 {
 			t.Fatal("collision", optical, px, stats())
 		}
@@ -77,8 +77,8 @@ func TestVulkanGPUEmitters(t *testing.T) {
 			get := func(word int) float32 {
 				return math.Float32frombits(binary.LittleEndian.Uint32(raw[i*instanceStride+word*4:]))
 			}
-			if x, z := get(0), get(2); math.Abs(float64(x-.3)) > .0001 || z < prev || z > -1.299 || z < -2.701 {
-				t.Fatal("field or sort", i, x, z, prev)
+			if x, y, z := get(0), get(1), get(2); !finite(x, y, z) || math.Abs(float64(x-.3)) > .0001 || y != 0 || z < prev || z > -1.299 || z < -2.701 {
+				t.Fatal("field or sort", i, x, y, z, prev)
 			}
 			prev = get(2)
 		}
@@ -117,6 +117,10 @@ func TestVulkanGPUEmitters(t *testing.T) {
 		if px := s.draw().NRGBAAt(64, 64); px.R < 120 {
 			t.Fatal("mesh", px, stats())
 		}
+		if !s.r.Caps().Features.Has(gfx.FeatureTimestampQuery) {
+			t.Log("GPU timestamps unavailable, coverage", rows)
+			continue
+		}
 		var total time.Duration
 		for tick := range 10 {
 			p.Tick = uint64(tick + 70)
@@ -141,11 +145,8 @@ func TestVulkanGPUEmitters(t *testing.T) {
 	}
 }
 
-func TestVulkanParticleLighting(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("Vulkan")
-	}
-	s := newStage(t, 128, 128, Config{NoBackgroundPrewarm: true, AntiAliasing: AAOff, DisableRayTracing: true})
+func checkParticleLighting(t *testing.T) {
+	s, d := newParityStage(t, 128, 128, Config{NoBackgroundPrewarm: true, AntiAliasing: AAOff, DisableRayTracing: true})
 	p := s.p
 	p.Looks = []gfx.ParticleLook{{Light: 1, Scatter: .5, Round: .25, Soft: .2}}
 	white := mgl32.Vec4{1, 1, 1, 1}
@@ -155,6 +156,9 @@ func TestVulkanParticleLighting(t *testing.T) {
 	q := s.mesh(testscene.QuadMesh())
 	p.Instances = []gfx.Instance{{Mesh: q, Transform: mgl32.Translate3D(0, 0, -5).Mul4(mgl32.HomogRotate3DX(math.Pi / 2)).Mul4(mgl32.Scale3D(10, 1, 10)), Material: black, Color: white}}
 	sharp := s.draw()
+	if d.dispatches[s.r.effects.pipe] == 0 {
+		t.Fatal("lit particles rendered without a simulation dispatch")
+	}
 	lit := sharp.NRGBAAt(64, 64).R
 	p.Instances = append(p.Instances, gfx.Instance{Mesh: s.mesh(testscene.CubeMesh()), Transform: mgl32.Translate3D(1.5, 0, -1.5).Mul4(mgl32.Scale3D(.85, .85, .85)), Material: black, Color: white})
 	dark := s.draw().NRGBAAt(64, 64).R

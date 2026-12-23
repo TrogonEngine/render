@@ -82,11 +82,17 @@ type Config struct {
 	OnCloseRequest func() bool
 	// NoVSync turns vertical sync off.
 	NoVSync bool
+	// SwapchainPacing avoids a second compositor wait for continuous GPU
+	// rendering. With VSync off an explicit cap is enforced after encoding,
+	// close to presentation, so variations in scene cost do not shift it.
+	SwapchainPacing bool
 	// PreferCanvasFormat permits RGBA8 or BGRA8 on WebGPU. Leave disabled
 	// for DrawFrame overlays, which require BGRA8.
 	PreferCanvasFormat bool
 	// ScRGB requires a Vulkan surface with linear extended sRGB support.
 	ScRGB bool
+	// HDR10 requires Vulkan RGB10A2 with BT.2020 primaries and the PQ transfer function.
+	HDR10 bool
 	// LowPower asks gogpu for the power-saving adapter (an integrated
 	// GPU). The default is the high-performance one, so a hybrid laptop
 	// draws on its discrete GPU (§15.12). The GOGPU_POWER_PREFERENCE
@@ -146,6 +152,9 @@ type Stats struct {
 	// the update loop's own work.
 	Presents                 uint64
 	LastPresent, LastAcquire time.Time
+	// LastDraw marks the end of that draw callback, including any FPS cap.
+	// LastPresent - LastDraw also includes the event loop before the next update.
+	LastDraw time.Time
 }
 
 // Plugin provides [platform.CapWindow] and [gfx.CapSurface], and drives the
@@ -247,10 +256,11 @@ func New(cfg Config) *Plugin {
 		WithVSync(!cfg.NoVSync).
 		WithOptionalFeatures(gpupolicy.OptionalFeatures | optionalRayQueries).
 		WithContinuousRender(!cfg.onDemand())
+	gc.SwapchainPacing = cfg.SwapchainPacing
 	gc.PreferCanvasFormat = cfg.PreferCanvasFormat
-	if cfg.ScRGB {
+	if cfg.ScRGB || cfg.HDR10 {
 		gc = gc.WithGraphicsAPI(gpuapi.GraphicsAPIVulkan)
-		gc.ScRGB = true
+		gc.ScRGB, gc.HDR10 = cfg.ScRGB, cfg.HDR10
 		cfg.NoFallback = true
 	}
 	gc = gc.WithPowerPreference(powerPreference(cfg.LowPower, gc.PowerPreference))
@@ -481,6 +491,14 @@ func (p *Plugin) idle(rendering bool) bool {
 	return !p.drew.Swap(false) || !rendering
 }
 
+// On a continuous surface, start the limiter at the first draw. Starting
+// it before the first update charges loading and idle time to the next
+// presentation and can send the first few frames to the GPU in a burst.
+// A later missing draw means the compositor may be withholding images.
+func (p *Plugin) limitAtDraw(first bool) bool {
+	return p.cfg.SwapchainPacing && !p.VSync() && !p.cfg.onDemand() && (first || p.drew.Load())
+}
+
 // Drive opens the window, runs gogpu's loop and drives app's frames until
 // the window closes, app asks to quit, ctx is done, or a frame half fails.
 //
@@ -601,6 +619,7 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 	period := func() time.Duration { return time.Second / time.Duration(app.FrameConfig().TickRate) }
 	var limit *core.FrameLimiter
 	var limited int32
+	var limitBeforePresent bool
 	var browser browserPacer
 	var skipDraw bool
 	useRAF := runtime.GOOS == "js" && !p.cfg.onDemand()
@@ -648,16 +667,20 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 			p.gp.Quit()
 			return
 		}
-		now := time.Now()
 		if !started.Load() {
-			last = now
 			return
 		}
+		now := time.Now()
+		first := last.IsZero()
 		// gogpu presents after OnDraw returns. The blocking render loop
 		// has completed by this callback, before our own frame limiter.
 		if p.drew.Load() {
 			acquired := time.Unix(0, p.acquired.Load())
-			p.count(func(s *Stats) { s.Presents++; s.LastPresent, s.LastAcquire = now, acquired })
+			drawnAt := time.Unix(0, p.lastDraw.Load())
+			p.count(func(s *Stats) {
+				s.Presents++
+				s.LastPresent, s.LastAcquire, s.LastDraw = now, acquired, drawnAt
+			})
 		}
 		if !drawn.At.IsZero() {
 			if timing != nil {
@@ -671,7 +694,8 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 				limit = core.NewFrameLimiter(time.Second / time.Duration(fps))
 			}
 		}
-		if limit != nil {
+		limitBeforePresent = limit != nil && p.limitAtDraw(first)
+		if limit != nil && !limitBeforePresent {
 			limit.Wait()
 			now = time.Now()
 		}
@@ -697,7 +721,12 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 			_ = app.SetAppState(st) // a known state never fails
 			p.count(func(s *Stats) { s.States[st]++ })
 		}
-		dt := now.Sub(last)
+		// App.Start can spend seconds loading assets. Leave that time
+		// out of both the simulation and the display period estimate.
+		var dt time.Duration
+		if !first {
+			dt = now.Sub(last)
+		}
 		last = now
 		if err := app.FrameUpdate(p.pace(dt)); err != nil {
 			fail(fmt.Errorf("window: FrameUpdate: %w", err))
@@ -707,10 +736,9 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 			p.gp.RequestRedraw()
 		}
 		p.count(func(s *Stats) { s.Updates++; s.State = st; s.Scale = p.gp.ScaleFactor() })
-		// Nothing was presented since the last update, so no vsync will
-		// pace this loop: sleep for the rest of one tick instead of
-		// spinning.
-		if p.idle(app.Rendering()) && runtime.GOOS != "js" {
+		// A first paced draw has no previous presentation to consume.
+		// Otherwise idle updates must sleep to avoid spinning.
+		if p.idle(app.Rendering()) && runtime.GOOS != "js" && !(first && limitBeforePresent) {
 			if rest := period() - time.Since(now); rest > 0 {
 				time.Sleep(rest)
 				p.count(func(s *Stats) { s.Sleeps++ })
@@ -769,6 +797,9 @@ func (p *Plugin) run(ctx context.Context, app *core.App) (fallBack, err error) {
 			drawn = app.Input().TakeStamp(tick)
 		}
 		p.dc = nil
+		if err == nil && limitBeforePresent {
+			limit.Wait()
+		}
 		w, h := dc.SurfaceSize()
 		p.count(func(s *Stats) {
 			s.Draws++

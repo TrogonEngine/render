@@ -11,7 +11,7 @@ fn canopy_cascade(world: vec3<f32>, n: vec3<f32>, i: u32) -> f32 {
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || pos.z <= 0.0 || pos.z > 1.0) {
         return 1.0;
     }
-    let z = pos.z + frame.shadow.y;
+    let z = pos.z + min(frame.shadow.y, frame.cascade_texel[i] / frame.cascade_depth[i]);
     let r = frame.shadow.x * 0.68;
     let x = vec2<f32>(r,0.0);
     let y = vec2<f32>(0.0,r);

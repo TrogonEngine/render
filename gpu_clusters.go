@@ -59,7 +59,7 @@ func (s *clusterPipeline) free(r *Renderer) {
 }
 
 func (lb *lightBuffers) clusterSupported(r *Renderer) bool {
-	return r.cfg.GPUClusters && !r.clusterCompute.failed && r.dev.Caps().Backend == gfx.BackendVulkan &&
+	return r.cfg.GPUClusters && !r.clusterCompute.failed && r.dev.Caps().Backend.DesktopCompute() &&
 		r.limits.MaxStorageBuffersPerShaderStage >= 4 && r.cullLimit() >= clusterCount*gpuClusterBoxSize &&
 		r.limits.MaxComputeWorkgroupsPerDimension >= uint64(lb.clusterGroups()) && r.limits.MaxComputeWorkgroupStorageSize >= 256 &&
 		r.checkWorkgroup("light clusters", 64, 1) == nil

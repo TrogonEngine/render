@@ -11,7 +11,9 @@ import (
 
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/internal/builtinshader"
+	"github.com/trogonengine/render/internal/shadertest"
 	"github.com/trogonengine/render/null"
+	"github.com/trogonengine/render/virtualtexture"
 	"github.com/trogonengine/shader/backend"
 	"github.com/trogonengine/shader/hlsl"
 	"github.com/trogonengine/shader/ir"
@@ -34,10 +36,19 @@ func builtinTargetSources(t *testing.T) map[string]string {
 	if err := r.SetSurfaceDecals(func(gfx.Decal) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
+	if err := r.RegisterVirtualTextures(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.registerNeuralMaterial(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CreateCableMaterial(gfx.MaterialParams{Roughness: .6}); err != nil {
+		t.Fatal(err)
+	}
 	src := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(r.cache.programs)) {
 		p := r.cache.programs[name]
-		if !p.where.builtin {
+		if !p.where.builtin && name != virtualtexture.Shader && name != cableShader && name != neuralShader {
 			continue
 		}
 		for mask := uint32(0); mask < 1<<len(p.src.Features); mask++ {
@@ -53,7 +64,13 @@ func builtinTargetSources(t *testing.T) map[string]string {
 			}
 		}
 	}
-	for _, file := range []string{"cull.wgsl", "hzb.wgsl", "rt.wgsl"} {
+	src[deformationShader+streamEffect(new(int)).WGSL] = "mesh.deformation"
+	for _, file := range []string{
+		"cull.wgsl", "hzb.wgsl", "page_request.wgsl", "rt.wgsl", "effect_compute.wgsl",
+		"cluster_compute.wgsl", "light_rank_compute.wgsl", "reference.wgsl", "smoke_compute.wgsl", "neural_decode.wgsl",
+		"camera_lod.wgsl", "camera_sort_compute.wgsl", "caster_compute.wgsl",
+		"pose_compute.wgsl", "motion_snapshot_compute.wgsl",
+	} {
 		text, _ := builtinFile(file)
 		s, err := expand(file, text, nil)
 		if err != nil {
@@ -134,13 +151,11 @@ func TestBuiltinShaderTargets(t *testing.T) {
 					t.Fatal("stage or workgroup changed", ep.Name)
 				}
 				selector := &backend.EntryPointSelector{Name: ep.Name, Stage: ep.Stage}
-				h, hi, err := hlsl.Compile(m, hlsl.Options{EntryPoint: selector})
-				if err != nil || hi.EntryPointNames[ep.Name] == "" || !strings.Contains(h, hi.EntryPointNames[ep.Name]) {
-					t.Fatalf("HLSL %s: %v", ep.Name, err)
-				}
-				s, si, err := msl.Compile(m, msl.Options{EntryPoint: selector})
-				if err != nil || si.EntryPointNames[ep.Name] == "" || !strings.Contains(s, si.EntryPointNames[ep.Name]) {
-					t.Fatalf("MSL %s: %v", ep.Name, err)
+				checkNativeTargets(t, m, selector)
+				// Desktop compute defaults to WGSL. Exercise that IR directly
+				// as well as the optional SPIR-V round trip.
+				if ep.Stage == ir.StageCompute {
+					checkNativeTargets(t, original, selector)
 				}
 				stages++
 			}
@@ -150,4 +165,38 @@ func TestBuiltinShaderTargets(t *testing.T) {
 		t.Fatal("missing static or skinned morph coverage")
 	}
 	t.Logf("%d distinct SPIR-V modules including %d morph variants, %d entry points compiled to each target", len(sources), morphs, stages)
+}
+
+// DX12 supplies dispatch dimensions and draw offsets as root constants.
+// Our tests use the compiler's default binding map, so reserve the next
+// free CBV after all uniform registers in space zero.
+func specialConstantsRegister(m *ir.Module) uint32 {
+	var next uint32
+	for _, v := range m.GlobalVariables {
+		if v.Space == ir.SpaceUniform && v.Binding != nil && v.Binding.Group == 0 {
+			next = max(next, v.Binding.Binding+1)
+		}
+	}
+	return next
+}
+
+func checkNativeTargets(t *testing.T, m *ir.Module, selector *backend.EntryPointSelector) {
+	t.Helper()
+	bounds := backend.BoundsCheckPolicies{BindingArray: backend.BoundsCheckUnchecked}
+	h, hi, err := hlsl.Compile(m, hlsl.Options{
+		SpecialConstantsBinding: &hlsl.BindTarget{Register: specialConstantsRegister(m)},
+		EntryPoint:              selector, ShaderModel: backend.ShaderModel{Major: 5, Minor: 1},
+		BoundsCheckPolicies: bounds,
+	})
+	if err != nil || hi.EntryPointNames[selector.Name] == "" || !strings.Contains(h, hi.EntryPointNames[selector.Name]) {
+		t.Fatalf("HLSL %s: %v", selector.Name, err)
+	}
+	shadertest.HLSL(t, selector.Stage, hi.EntryPointNames[selector.Name], h)
+	s, si, err := msl.Compile(m, msl.Options{
+		EntryPoint: selector, LangVersion: msl.Version{Major: 3, Minor: 2},
+		BoundsCheckPolicies: bounds,
+	})
+	if err != nil || si.EntryPointNames[selector.Name] == "" || !strings.Contains(s, si.EntryPointNames[selector.Name]) {
+		t.Fatalf("MSL %s: %v", selector.Name, err)
+	}
 }

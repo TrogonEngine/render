@@ -147,3 +147,33 @@ func TestBatchEndsAfterGrouping(t *testing.T) {
 		t.Fatalf("stale range %+v", r.batches)
 	}
 }
+
+func TestStagedMorphPayload(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{DisableRayTracing: true})
+	defer closeAll(t, r, dev)
+	rec := &meshRecorder{Device: dev, data: make(map[gfx.BufferID][]byte)}
+	r.dev = rec
+	src := motionTriangle(true)
+	ref, err := r.CreateMesh(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := r.BeginMeshUpload(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := u.Size()
+	rec.written = 0
+	if id, err := u.Step(size - 4); err != nil || id != 0 || rec.written != size-4 {
+		t.Fatal("premature publication", id, err, rec.written)
+	}
+	id, err := u.Step(4)
+	if err != nil || id == 0 || rec.written != size {
+		t.Fatal("wrong transfer size", id, err, rec.written, size)
+	}
+	a, _ := r.meshes.Get(meshHandle(ref))
+	b, _ := r.meshes.Get(meshHandle(id))
+	if !bytes.Equal(rec.data[a.morphs.deltas], rec.data[b.morphs.deltas]) {
+		t.Fatal("morph upload differs")
+	}
+}

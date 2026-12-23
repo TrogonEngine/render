@@ -55,9 +55,13 @@ func TestWindDeformationResidency(t *testing.T) {
 	}
 }
 
-func TestVulkanWindDeformation(t *testing.T) {
+func TestVulkanWindDeformation(t *testing.T) { checkWindDeformation(t, gfx.BackendVulkan) }
+func TestDX12WindDeformation(t *testing.T)   { checkWindDeformation(t, gfx.BackendDX12) }
+func TestMetalWindDeformation(t *testing.T)  { checkWindDeformation(t, gfx.BackendMetal) }
+
+func checkWindDeformation(t *testing.T, backend gfx.Backend) {
 	cpu, gpu := sceneForTest(t, 1), sceneForTest(t, 1)
-	dev, out := probeTreeTarget(t, gpu)
+	dev, out := probeTreeTargetOn(t, gpu, backend)
 	d := &readableTreeDevice{dev}
 	p, src := windSheet()
 	data := make([]byte, triangleStride)

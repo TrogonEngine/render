@@ -10,6 +10,7 @@ import (
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/null"
+	"github.com/trogonengine/render/testscene"
 )
 
 func streamEffect(calls *int) Deformation {
@@ -133,6 +134,116 @@ func TestDeformationStreamRetry(t *testing.T) {
 	}
 }
 
+func TestDeformationStreamLimits(t *testing.T) {
+	// Even the last, unreferenced vertex must be evaluated. It puts the
+	// stream one vertex over a single workgroup.
+	const count = 65
+	src := cube()
+	src.Vertices = append(src.Vertices, make([]float32, (count-3)*src.Format.Floats())...)
+	for _, tc := range []struct {
+		name   string
+		reduce func(*gfx.Limits)
+	}{
+		{"storage-range", func(l *gfx.Limits) { l.MaxStorageBufferBindingSize = count*meshVertexStride - 4 }},
+		{"storage-count", func(l *gfx.Limits) { l.MaxStorageBuffersPerShaderStage = 1 }},
+		{"uniform-range", func(l *gfx.Limits) { l.MaxUniformBufferBindingSize = 31 }},
+		{"uniform-count", func(l *gfx.Limits) { l.MaxUniformBuffersPerShaderStage = 0 }},
+		{"bindings", func(l *gfx.Limits) { l.MaxBindingsPerBindGroup = 2 }},
+		{"optional-binding-limit", func(l *gfx.Limits) { l.MaxNonSamplerBindings = 2 }},
+		{"groups", func(l *gfx.Limits) { l.MaxBindGroups = 0 }},
+		{"combined-groups", func(l *gfx.Limits) { l.MaxBindGroupsPlusVertexBuffers = 0 }},
+		{"dispatch", func(l *gfx.Limits) { l.MaxComputeWorkgroupsPerDimension = 1 }},
+		{"invocations", func(l *gfx.Limits) { l.MaxComputeInvocationsPerWorkgroup = 63 }},
+		{"workgroup-x", func(l *gfx.Limits) { l.MaxComputeWorkgroupSizeX = 63 }},
+		{"workgroup-y", func(l *gfx.Limits) { l.MaxComputeWorkgroupSizeY = 0 }},
+		{"workgroup-z", func(l *gfx.Limits) { l.MaxComputeWorkgroupSizeZ = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, dev := newRenderer(t, null.Config{}, Config{RetainGISources: true})
+			defer closeAll(t, r, dev)
+			rec := &computeRecorder{Device: dev, backend: gfx.BackendDX12, dispatches: make(map[string]int)}
+			r.dev = rec
+			// Isolate the writer from the renderer's own startup limits.
+			tc.reduce(&r.limits)
+			var calls int
+			d, err := r.NewDeformationStream(src, streamEffect(&calls))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.GPU() {
+				t.Fatal("expected CPU deformation")
+			}
+			for range 2 {
+				if err := d.Update(1, mgl32.Vec4{.25}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if calls != count || readStreamFloat(d.live.data[(count-1)*meshVertexStride+8:]) != .25 ||
+				d.live.revision != 1 || rec.dispatches["mesh.deformation"] != 0 {
+				t.Fatalf("incorrect CPU publication: calls=%d revision=%d dispatches=%v", calls, d.live.revision, rec.dispatches)
+			}
+		})
+	}
+}
+
+func TestDesktopDeformationStream(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		backend               gfx.Backend
+		bindings, invocations uint64
+		host                  bool
+	}{
+		{"vulkan", gfx.BackendVulkan, 8, 128, false},
+		{"dx12", gfx.BackendDX12, 8, 128, false},
+		{"metal", gfx.BackendMetal, 8, 128, false},
+		{"limited-skin-bindings", gfx.BackendDX12, 7, 128, true},
+		{"limited-tree-workgroup", gfx.BackendMetal, 8, 64, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limits := gfx.BaselineLimits()
+			limits.MaxBindingsPerBindGroup = tc.bindings
+			limits.MaxComputeInvocationsPerWorkgroup = tc.invocations
+			if tc.backend == gfx.BackendMetal {
+				limits.MaxNonSamplerBindings = 0 // Optional extension absent.
+			}
+			dev := &computeRecorder{Device: null.New(null.Config{Limits: limits}), backend: tc.backend, dispatches: make(map[string]int)}
+			r, err := New(dev, Config{DynamicGI: GIConfig{Enabled: true, Rays: 8, ProbeBudget: 1}, NoBackgroundPrewarm: true, DisableRayTracing: true, Logger: quietLogger()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeAll(t, r, dev.Device)
+			var calls int
+			d, err := r.NewDeformationStream(cube(), streamEffect(&calls))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := packet([]gfx.MeshID{d.Mesh()}, 1)
+			for i := range 2 {
+				shift := float32(i+1) * .25
+				if err := d.Update(uint64(i), mgl32.Vec4{shift}); err != nil {
+					t.Fatal(err)
+				}
+				if !d.GPU() || dev.dispatches["mesh.deformation"] != i+1 {
+					t.Fatal("missing GPU vertex update", dev.dispatches)
+				}
+				if err := r.Render(p); err != nil {
+					t.Fatal(err)
+				}
+				if _, active := r.GIProgress(); !active || dev.dispatches["dynamicgi.probes"] != i+1 || r.autoGI.hostDeformation != tc.host {
+					t.Fatal("unexpected GI path", active, r.autoGI.hostDeformation, dev.dispatches)
+				}
+				if tc.host {
+					if calls != 3*(i+1) || dev.dispatches["dynamicgi.skin"] != 0 || r.autoGI.src.Meshes[d.Mesh()].Vertices[2] != shift {
+						t.Fatal("stale host geometry", calls, dev.dispatches)
+					}
+				} else if calls != 0 || dev.dispatches["dynamicgi.skin"] != i+1 {
+					t.Fatal("expected direct GPU triangle updates", calls, dev.dispatches)
+				}
+			}
+		})
+	}
+}
+
 type inspectStreamBuffer struct{ gfx.Device }
 
 func (d inspectStreamBuffer) CreateBuffer(desc *gfx.BufferDesc) (gfx.BufferID, error) {
@@ -143,43 +254,81 @@ func (d inspectStreamBuffer) CreateBuffer(desc *gfx.BufferDesc) (gfx.BufferID, e
 	return d.Device.CreateBuffer(&c)
 }
 
-func TestVulkanDeformationStream(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
+func TestVulkanDeformationStream(t *testing.T) { checkDeformationStream(t, gfx.BackendVulkan) }
+func TestDX12DeformationStream(t *testing.T)   { checkDeformationStream(t, gfx.BackendDX12) }
+func TestMetalDeformationStream(t *testing.T)  { checkDeformationStream(t, gfx.BackendMetal) }
+
+func checkDeformationStream(t *testing.T, backend gfx.Backend) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s for deformation readback", backend)
 	}
-	s := newStage(t, 48, 48, Config{DynamicGI: GIConfig{Enabled: true, Rays: 8, ProbeBudget: 1}, NoBackgroundPrewarm: true})
+	cfg := GIConfig{Enabled: true, Rays: 64, ProbeBudget: 1, Sweeps: 1, Bounces: 1, DisableSky: true}
+	s, dev := newParityStage(t, 48, 48, Config{DynamicGI: cfg, NoBackgroundPrewarm: true})
 	r, p := s.r, s.p
-	dev := r.dev
 	r.dev = inspectStreamBuffer{dev}
 	var calls int
-	d, err := r.NewDeformationStream(cube(), streamEffect(&calls))
+	d, err := r.NewDeformationStream(testscene.CubeMesh(), streamEffect(&calls))
 	r.dev = dev
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	if !d.GPU() {
 		t.Fatal("GPU deformation disabled")
 	}
-	p.Instances = []gfx.Instance{{Mesh: d.Mesh(), Transform: mgl32.Translate3D(0, 0, -2), Color: mgl32.Vec4{1, .7, .6, 1}}}
+	// A single probe at the center of an emissive cube sees every ray
+	// hit at rest. Translating only the vertices moves it outside.
+	mat := defaultMaterialDesc()
+	mat.Params.Emissive[0] = 1
+	emitter, err := r.CreateMaterial(&mat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	center := mgl32.Vec3{0, 0, -4}
+	p.Environment.Irradiance = &gfx.IrradianceVolume{Min: center, Max: center, Res: [3]int{1, 1, 1}, SH: make([][4][3]float32, 1)}
+	p.Instances = []gfx.Instance{{Mesh: d.Mesh(), Material: emitter, Transform: mgl32.Translate3D(0, 0, -4), Color: mgl32.Vec4{1, .7, .6, 1}}}
 	m, _ := r.meshes.Get(meshHandle(d.Mesh()))
 	got := make([]byte, len(d.rest))
-	for i, c := range []mgl32.Vec4{{.25, .5, .125}, {-.5, -.25, .125}, {3, 0, 0}} {
+	for i, c := range []mgl32.Vec4{{.25, .5, .125}, {-.5, -.25, .125}, {3}, {1.875}, {}} {
 		if err = d.Update(uint64(i), c); err != nil {
 			t.Fatal(err)
 		}
+		prior := dev.dispatches[dev.probes]
 		p.Frame++
 		if err = r.Render(p); err != nil {
 			t.Fatal(err)
 		}
-		if calls != 3*i || r.autoGI.hostDeformation || !r.autoGI.active || r.autoGI.src.Positions[d.id].Buffer != m.vbuf {
+		if calls != i*(len(got)/meshVertexStride) || r.autoGI.hostDeformation || r.autoGI.src.Positions[d.id].Buffer != m.vbuf {
 			t.Fatal("unexpected host fallback", calls, r.GPUAnimationStats())
 		}
-		if err = dev.(gfx.BufferReader).ReadBuffer(m.vbuf, 0, got); err != nil {
+		if pending, active := r.GIProgress(); pending != 0 || !active || dev.probes == 0 || dev.dispatches[dev.probes] != prior+1 {
+			t.Fatalf("frame %d: active %t, pending %d, probe dispatches %d", i, active, pending, dev.dispatches[dev.probes]-prior)
+		}
+		if err = dev.ReadBuffer(m.vbuf, 0, got); err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(got, d.live.host()) {
 			t.Fatal("GPU and portable vertices differ", i, got, d.live.host())
+		}
+		if c[1] == 0 {
+			// The over-bound shift (3) must also trace the rest mesh.
+			var word [4]byte
+			if err := dev.ReadBuffer(r.gi.buf, 0, word[:]); err != nil {
+				t.Fatal(err)
+			}
+			dc := readStreamFloat(word[:])
+			t.Logf("frame %d, z shift %g, red probe DC %g", i, c[0], dc)
+			if c[0] == 1.875 {
+				if !(dc > 0 && dc < 1.75) {
+					t.Fatalf("probe still inside displaced cube: %g", dc)
+				}
+			} else if !finite(dc) || mgl32.Abs(dc-float32(math.Sqrt(4*math.Pi))) > .001 {
+				t.Fatalf("probe missing rest cube: %g", dc)
+			}
 		}
 	}
 }

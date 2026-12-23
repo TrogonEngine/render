@@ -12,6 +12,20 @@ import (
 // crowd moves. Each change contributes an old and a new box.
 const shadowChangeBatch = 64
 
+type casterMotion struct {
+	slot      uint32
+	fixedRoot bool
+}
+
+// Wind-driven canopy rotations keep the pivot fixed. A rebase, translation,
+// fade or coverage change must invalidate both footprints immediately.
+func fixedWindRoot(in *gfx.Instance, old *[instanceStride]byte) bool {
+	equal := func(offset int, v float32) bool {
+		return binary.LittleEndian.Uint32(old[offset:]) == math.Float32bits(v)
+	}
+	return equal(48, in.Transform[12]) && equal(52, in.Transform[13]) && equal(56, in.Transform[14]) && equal(76, in.Color[3]) && equal(92, in.Fade)
+}
+
 // Remember the previous model before packing overwrites the GPU mirror.
 // Batch identity is checked in prepare before trusting the current mesh
 // and material for the previous record. Deforming meshes use the saved
@@ -22,7 +36,7 @@ func (r *Renderer) rememberCaster(slot uint32, in *gfx.Instance, old *[instanceS
 		return
 	}
 	mat, found := r.material(in.Material)
-	if found && (mat.noCast || mat.blend) {
+	if found && mat.noCast {
 		return
 	}
 	m, ok := r.meshes.Get(meshHandle(in.Mesh))
@@ -31,8 +45,8 @@ func (r *Renderer) rememberCaster(slot uint32, in *gfx.Instance, old *[instanceS
 		s.enabled = false
 		return
 	}
-	if m.joints != 0 || m.morphs != nil || m.dynamic || mat.margin > 0 || mat.mask {
-		s.moved = append(s.moved, slot)
+	if m.joints != 0 || m.morphs != nil || m.dynamic || mat.margin > 0 || mat.texturedShadow() {
+		s.moved = append(s.moved, casterMotion{slot, mat.margin > 0 && s.windPeriod > 1 && fixedWindRoot(in, old)})
 		return
 	}
 	if s.exhausted {
@@ -134,15 +148,31 @@ func (s *shadowCache) invalidateMoved() {
 	if len(s.changed) == 0 {
 		return
 	}
-	s.testChanged(s.layers[:])
+	s.testChanged(s.layers[:], s.changed, false)
 	s.changed = s.changed[:0]
 }
 
-func (s *shadowCache) testChanged(layers []shadowLayer) {
+// Retain deferred dirtiness when the wind stops or the page goes offscreen.
+// A physical layer replacement clears its old deadline.
+func (s *shadowCache) beginWind(r *Renderer) {
+	s.windBoxes = s.windBoxes[:0]
+	s.frame = r.stats.Frames + 1
+	s.localBase = r.cascades()
+	s.windPeriod = uint64(min(r.cfg.WindShadowFrames, 4))
+	for i := range s.layers {
+		e := &s.layers[i]
+		if e.windDue != 0 && (s.frame >= e.windDue || s.windPeriod <= 1) {
+			e.valid = false
+			e.windDue = 0
+		}
+	}
+}
+
+func (s *shadowCache) testChanged(layers []shadowLayer, boxes []shadowBox, wind bool) {
 	// Reject a distant group in one test per projection.
 	var group shadowBox
-	if len(s.changed) > 8 {
-		group = enclosingShadowBox(s.changed)
+	if len(boxes) > 8 {
+		group = enclosingShadowBox(boxes)
 	}
 	s.exhausted = true
 	for i := range layers {
@@ -151,12 +181,23 @@ func (s *shadowCache) testChanged(layers []shadowLayer) {
 			continue
 		}
 		planes := casterPlanes(entry.vp)
-		if len(s.changed) > 8 && !group.intersects(&planes) {
+		if len(boxes) > 8 && !group.intersects(&planes) {
 			s.exhausted = false
 			continue
 		}
-		for _, bound := range s.changed {
+		for _, bound := range boxes {
 			if bound.intersects(&planes) {
+				if wind && i >= s.localBase && i < sunPageStart {
+					// All faces of a light share a phase, including page seams.
+					key := math.Float32bits(entry.reach[0])*31 + math.Float32bits(entry.reach[1])*17 + math.Float32bits(entry.reach[2])
+					key ^= key >> 16
+					key ^= key >> 8
+					delay := (uint64(key) + s.windPeriod - s.frame%s.windPeriod) % s.windPeriod
+					if delay > 0 {
+						entry.windDue = s.frame + delay
+						break
+					}
+				}
 				entry.valid = false
 				break
 			}

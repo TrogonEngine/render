@@ -13,15 +13,16 @@ fn cloud_visibility(world: vec3<f32>) -> f32 {
     }
     let flow = frame.cloud_flow;
     let bottom = max(layer.x,world.y);
-    let stride = (layer.x+layer.y-bottom)/3.0;
+    let samples = select(3,9,frame.storms[0].z>0.0);
+    let stride = (layer.x+layer.y-bottom)/f32(samples);
     let slope = light.xz/max(0.04,light.y);
     let start = (world.xz+flow.xy+(bottom-world.y)*slope)*flow.z;
     let h = (bottom-layer.x)/layer.y;
     let step = vec3<f32>(slope.x*flow.z,1.0/layer.y,slope.y*flow.z)*stride;
     let first = vec3<f32>(start.x,h,start.y)+0.5*step;
     var density = 0.0;
-    for (var i=0; i<3; i=i+1) {
-        density += cloud_field(first+f32(i)*step,0.0,0.0).x;
+    for (var i=0; i<samples; i=i+1) {
+        density += cloud_field(first+f32(i)*step,select(0.0,0.20,samples>3),0.0).x;
     }
     let through = exp(-layer.z*density*stride/max(0.04,light.y));
     return mix(1.0,through,strength*smoothstep(0.0,0.10,light.y));

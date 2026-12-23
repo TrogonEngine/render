@@ -90,9 +90,7 @@ def check(archive, results, diagnostic=False):
         device = native.identify(log, test, backend)
         require(device == report["device"], f"adapter mismatch in {key}")
     if not diagnostic:
-        require(device["kind"] in {"integrated-gpu", "discrete-gpu"} and device["adapter"].strip()
-                and not re.search("warp|basic render|llvmpipe|lavapipe|swiftshader",
-                                  device["adapter"], re.I), "expected a physical GPU")
+        require(native.physical_device(device), "expected a physical GPU")
     images = {n: image_hash(evidence(results / n)) for n in ("wgsl.png", "spirv.png")}
     require(report["images"] == images and len(set(images.values())) == 1, "image mismatch")
     return {"check": mode, "target": target, "device": device, "archive_sha256": native.digest(archive)}

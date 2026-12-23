@@ -2,7 +2,6 @@ package render
 
 import (
 	"encoding/base64"
-	"sync"
 )
 
 // ltcSize is the side of the LTC tables of the area lights (pbr.wgsl): 64
@@ -10,13 +9,13 @@ import (
 const ltcSize = 64
 
 // ltcData returns ltcTable decoded: six half floats per cell.
-var ltcData = sync.OnceValue(func() []byte {
+func ltcData() []byte {
 	b, err := base64.StdEncoding.DecodeString(ltcTable)
 	if err != nil || len(b) != ltcSize*ltcSize*12 {
 		panic("render: ltc_table.go is damaged")
 	}
 	return b
-})
+}
 
 // ltcCells returns the LTC table as the lit shaders read it, a storage
 // buffer of one vec4<u32> per cell, rows by view angle: the half floats

@@ -189,7 +189,7 @@ func TestRenderIfChangedTemporal(t *testing.T) {
 	}
 	p := packet(nil, 0)
 	for range 2 {
-		for range 1 + len(temporalOffsets) {
+		for range 1 + len(temporalOffsets()) {
 			checkViewSubmit(t, r, p, 1, true)
 		}
 		checkViewSubmit(t, r, p, 1, false)

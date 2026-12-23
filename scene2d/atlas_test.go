@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
-
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
@@ -150,5 +149,39 @@ func TestParticleAtlas(t *testing.T) {
 	p.Set(nil)
 	if len(p.textures) != 0 {
 		t.Errorf("%d texture groups kept after Set", len(p.textures))
+	}
+}
+
+func TestSpriteSheetAndPose(t *testing.T) {
+	r := newRenderer(t)
+	p, err := Register(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	id, err := r.UploadTexture(atlasTexture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Scene{Camera: Camera{Scale: 1}, Sprites: []Sprite{{Rect: Rect{0, 0, 24, 24}, Art: Art{Texture: id, Columns: 2, Rows: 2}, Parallax: .5}}, Scroll: [2]float32{8, 0}}
+	if err := s.Pose([]Bone{{Parent: -1, Sprite: -1, Angle: 1.5707963}, {Parent: 0, Sprite: 0, Pivot: mgl32.Vec2{12, 12}, Offset: mgl32.Vec2{4, 0}}}, mgl32.Vec2{20, 12}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Hit(16, 16) != 0 {
+		t.Fatal("pose missed centre")
+	}
+	for i, want := range []byte("rgbwr") {
+		s.Sprites[0].Art.Animate(float64(i)/2, 2, 4, true)
+		p.Show(&s, nil)
+		if err := r.Render(&gfx.FramePacket{Frame: uint64(i + 1), Views: []gfx.View{{Width: 32, Height: 32, View: mgl32.Ident4(), Proj: gfx.PerspectiveReverseZ(1, 1, .1)}}}); err != nil {
+			t.Fatal(err)
+		}
+		img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+		if err := r.ReadView(0, img.Pix); err != nil {
+			t.Fatal(err)
+		}
+		if got := dominant(img.NRGBAAt(16, 16)); got != want {
+			t.Fatalf("frame %d got %c want %c", i, got, want)
+		}
 	}
 }

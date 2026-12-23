@@ -32,6 +32,14 @@ fn gather(pos: vec4<f32>, reach: i32, want_refl: bool) -> Gathered {
     let c = vec2<i32>(pos.xy);
     let z = view_z(c);
     let home = c / 2;
+    // A silhouette can split a 2x2 block. Only take the centre sample's
+    // guide and unfiltered detail when it belongs to the visible surface.
+    let tolerance = 0.02 * abs(z) + 1e-4;
+    let guided = frame.reservoir_bank != 0u && abs(view_z(home * 2) - z) < tolerance;
+    let center = u32(home.y*cw+home.x)*3u;
+    let axis = unpack4x8unorm(rt_result[center]).zw;
+    let alpha = unpack2x16float(rt_result[center+2u]).y;
+    var moments = vec2<f32>(0.0);
     var g = Gathered(vec2<f32>(0.0), vec4<f32>(0.0));
     var weight = 0.0;
     for (var dy = -reach; dy <= reach; dy = dy + 1) {
@@ -41,12 +49,22 @@ fn gather(pos: vec4<f32>, reach: i32, want_refl: bool) -> Gathered {
                 continue;
             }
             let traced = min(cell * 2, vec2<i32>(w - 1, h - 1));
-            let near = max(0.0, 1.0 - abs(view_z(traced) - z) / (0.02 * abs(z) + 1e-4));
+            let near = max(0.0, 1.0 - abs(view_z(traced) - z) / tolerance);
             let off = vec2<f32>(traced - c);
-            let k = near / (1.0 + dot(off, off) * 0.1);
+            var k = near / (1.0 + dot(off, off) * 0.1);
             let i = u32(cell.y * cw + cell.x) * 3u;
+            if (guided) {
+                let slope = unpack4x8unorm(rt_result[i]).zw-axis;
+                k *= 1.0-smoothstep(0.001,0.032,dot(slope,slope));
+            }
             if (want_refl) {
-                g.refl = g.refl + vec4<f32>(unpack2x16float(rt_result[i + 1u]), unpack2x16float(rt_result[i + 2u])) * k;
+                let tap = vec4<f32>(unpack2x16float(rt_result[i + 1u]), unpack2x16float(rt_result[i + 2u]));
+                if (guided) {
+                    k *= 1.0-smoothstep(0.02,0.45,abs(tap.a-alpha));
+                    let lum = dot(tap.rgb,vec3<f32>(0.2126,0.7152,0.0722));
+                    moments += k*vec2<f32>(lum,lum*lum);
+                }
+                g.refl += tap*k;
             } else {
                 g.ao_sun = g.ao_sun + unpack4x8unorm(rt_result[i]).xy * k;
             }
@@ -54,6 +72,9 @@ fn gather(pos: vec4<f32>, reach: i32, want_refl: bool) -> Gathered {
         }
     }
     if (weight <= 0.0) {
+        if (frame.reservoir_bank != 0u) {
+            return Gathered(vec2<f32>(1.0), vec4<f32>(0.0));
+        }
         // No neighbour on this surface: the nearest cell.
         let i = u32(min(home.y, ch - 1) * cw + min(home.x, cw - 1)) * 3u;
         return Gathered(unpack4x8unorm(rt_result[i]).xy,
@@ -61,6 +82,18 @@ fn gather(pos: vec4<f32>, reach: i32, want_refl: bool) -> Gathered {
     }
     g.ao_sun = g.ao_sun / weight;
     g.refl = g.refl / weight;
+    if (want_refl && guided) {
+        // Preserve resolved features in quiet regions. Increase the filter
+        // radius for noisy estimates and winsorize isolated bright samples.
+        moments /= weight;
+        let sigma = sqrt(max(0.0,moments.y-moments.x*moments.x));
+        let raw = vec4<f32>(unpack2x16float(rt_result[center+1u]),unpack2x16float(rt_result[center+2u]));
+        let lum = dot(raw.rgb,vec3<f32>(0.2126,0.7152,0.0722));
+        let ceiling = moments.x+1.5*sigma+0.01;
+        let clipped = vec4<f32>(raw.rgb*min(1.0,ceiling/max(lum,0.001)),raw.a);
+        let noise = sigma/(0.015+moments.x);
+        g.refl = mix(clipped,g.refl,0.38+0.6*smoothstep(0.08,0.65,noise));
+    }
     return g;
 }
 
@@ -73,5 +106,5 @@ fn fs_ao(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 // Reflections, upsampled from the nearest cells.
 @fragment
 fn fs_refl(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return gather(pos, 1, true).refl;
+    return gather(pos, select(1,2,frame.reservoir_bank!=0u), true).refl;
 }

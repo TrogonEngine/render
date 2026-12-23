@@ -65,6 +65,45 @@ func (x *snapshotScene) append(dst *gfx.FramePacket) {
 	p.sweep(p.publishing)
 }
 
+func TestViewportVolumetricFog(t *testing.T) {
+	x := makeSnapshotScene(t, 0)
+	fog := gfx.SceneFog{
+		Color: mgl32.Vec3{.2, .3, .4}, Density: .005, Falloff: .12, Start: 2, Sun: .035,
+		Volumetric: true, SunShafts: mgl32.Vec3{1.55, 1.4, 1.3}, SunShaftDistance: 24,
+		Distance: 95, Steps: 36, Anisotropy: .18,
+	}
+	x.s.at(mgl32.Vec3{7, 1.5, 0}, gfx.SceneFogComponentID, &fog)
+	want := gfx.VolumetricFog{
+		Color: fog.Color, Density: fog.Density, Falloff: fog.Falloff, BaseHeight: 1.5,
+		Start: fog.Start, Sun: fog.Sun, SunShafts: fog.SunShafts, SunShaftDistance: 24,
+		Distance: 95, Steps: 36, Anisotropy: .18,
+	}
+	for i := range 4 {
+		if i == 2 {
+			fog.Volumetric = false
+			x.changes++
+		}
+		var dst gfx.FramePacket
+		dst.Fog.Density = 1
+		dst.Environment.Exposure = float32(i + 1)
+		dst.Environment.Fog.Density = float32(i + 2)
+		x.append(&dst)
+		if dst.Environment.Exposure != float32(i+1) {
+			t.Fatal("scene fog overwrote the frame's exposure")
+		}
+		if fog.Volumetric {
+			if dst.Fog != (gfx.Fog{}) || dst.Environment.Fog != want {
+				t.Fatalf("frame %d: height fog %+v, volume %+v", i, dst.Fog, dst.Environment.Fog)
+			}
+		} else if dst.Fog.Density != fog.Density || dst.Environment.Fog.Density != float32(i+2) {
+			t.Fatal("basic fog must leave an independently supplied volume alone")
+		}
+	}
+	if x.p.ReusedExtractions() != 2 {
+		t.Fatal("expected one cached frame in each mode")
+	}
+}
+
 func TestViewportSnapshotAppend(t *testing.T) {
 	x := makeSnapshotScene(t, 2)
 	cam, sun, light, decal := gfx.DefaultCamera(), gfx.DefaultSun(), gfx.DefaultSceneLight(), gfx.DefaultSceneDecal()

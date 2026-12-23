@@ -136,9 +136,11 @@ func (w *world) closest(o, d mgl32.Vec3, near, limit float32, skip int, shadow b
 			v := d.Dot(q) / det
 			dist := t.e2.Dot(q) / det
 			// Equal hits follow packet order, independent of the tree's history.
-			if u >= 0 && v >= 0 && u+v <= 1 && dist > near &&
+			// Match the GPU's tolerance at triangle seams.
+			if u >= -1e-6 && v >= -1e-6 && u+v <= 1.000001 && dist > near &&
 				(dist < limit || (dist == limit && found.index >= 0 && t.source < w.tris[found.index].source)) {
-				h := w.shade(t, u, v, shadow)
+				tu := min(max(u, 0), 1)
+				h := w.shade(t, tu, min(max(v, 0), 1-tu), shadow)
 				if h.alpha > 0 {
 					h.index, h.distance = j, dist
 					found, limit = h, dist
@@ -299,6 +301,9 @@ func (s *Scene) trace(o, d mgl32.Vec3, ray uint32) mgl32.Vec3 {
 		for range maxLayers {
 			h := w.closest(o, d, near, math.MaxFloat32, skip, false)
 			if h.index < 0 {
+				if w.sky.gain != 0 {
+					sum = sum.Add(product(throughput, w.sky.radiance(d)).Mul(remaining))
+				}
 				break
 			}
 			t := &w.tris[h.index]

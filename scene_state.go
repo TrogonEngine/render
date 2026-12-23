@@ -79,6 +79,9 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 			}
 		}
 	}
+	if syncArray(&q.GIProxies, p.GIProxies) {
+		s.version++
+	}
 	if syncArray(&q.Lights, p.Lights) {
 		s.version++
 	}
@@ -115,6 +118,10 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 		for i, v := range p.Probes {
 			s.SetProbe(i, v)
 		}
+	}
+	if syncArray(&q.GaussianSH, p.GaussianSH) {
+		s.billboardsChanged = true
+		s.version++
 	}
 	if len(q.Billboards) != len(p.Billboards) {
 		q.Billboards = append(q.Billboards[:0], p.Billboards...)

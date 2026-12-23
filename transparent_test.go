@@ -114,6 +114,61 @@ func TestGlassAndCoatPixels(t *testing.T) {
 	wantPixel(t, "coated red metal", s.draw(), 24, 24, mgl32.Vec3{1, .04, .04})
 }
 
+func TestThinGlass(t *testing.T) {
+	for _, optical := range []bool{false, true} {
+		s := newStage(t, 65, 65, Config{AntiAliasing: AAOff, OrderIndependentTransparency: optical})
+		white := mgl32.Vec3{1, 1, 1}
+		s.p.Environment.Sky = gfx.Sky{Zenith: white, Horizon: white, Ground: white}
+		quad := s.mesh(testscene.QuadMesh())
+		d := gfx.MaterialDesc{Alpha: gfx.AlphaBlend, Features: []string{"THIN_GLASS"}, Params: gfx.MaterialParams{
+			BaseColor: white.Vec4(1), GlassIOR: 1.5, Roughness: .1,
+		}}
+		id, err := s.r.CreateMaterial(&d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Red behind clear glass, reflecting a white environment. At normal
+		// incidence a single interface reflects 4%, a pane reflects 1/13.
+		pane := func(z, yaw float32) mgl32.Mat4 {
+			return mgl32.Translate3D(0, 0, z).Mul4(mgl32.HomogRotate3DY(yaw)).Mul4(mgl32.HomogRotate3DX(math.Pi / 2))
+		}
+		s.p.Instances = []gfx.Instance{
+			{Mesh: quad, Material: s.unlit(mgl32.Vec4{1, 0, 0, 1}), Transform: pane(-4, 0), Color: white.Vec4(1)},
+			{Mesh: quad, Material: id, Transform: pane(-2, 0), Color: white.Vec4(1)},
+		}
+		wantPixel(t, "two interfaces", s.draw(), 32, 32, mgl32.Vec3{1, 1.0 / 13, 1.0 / 13})
+		s.p.Instances[1].Transform = pane(-2, math.Pi/3)
+		wantPixel(t, "oblique pane", s.draw(), 32, 32, mgl32.Vec3{1, .14 / 1.07, .14 / 1.07})
+		s.p.Instances[1].Color[3] = .5
+		wantPixel(t, "half coverage", s.draw(), 32, 32, mgl32.Vec3{1, .07 / 1.07, .07 / 1.07})
+		d.Params.GlassIOR = 1
+		matched, err := s.r.CreateMaterial(&d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.p.Instances[1].Material = matched
+		s.p.Instances[1].Color[3] = 1
+		wantPixel(t, "index matched at an angle", s.draw(), 32, 32, mgl32.Vec3{1, 0, 0})
+		if s.r.cur.refraction != 0 {
+			t.Fatal("thin pane allocated a transmission snapshot")
+		}
+		for _, invalid := range []func(*gfx.MaterialDesc){
+			func(m *gfx.MaterialDesc) { m.Params.Thickness = .1 },
+			func(m *gfx.MaterialDesc) { m.Params.Absorption[0] = 1 },
+			func(m *gfx.MaterialDesc) { m.Params.Clearcoat = .5 },
+			func(m *gfx.MaterialDesc) { m.Params.GlassIOR = 0 },
+			func(m *gfx.MaterialDesc) { m.Alpha = gfx.AlphaOpaque },
+			func(m *gfx.MaterialDesc) { m.Features = []string{"THIN_GLASS", "UNLIT"} },
+		} {
+			bad := d
+			invalid(&bad)
+			if _, err := s.r.CreateMaterial(&bad); err == nil {
+				t.Errorf("accepted incompatible thin glass parameters: %+v", bad)
+			}
+		}
+	}
+}
+
 func TestParticlesAcrossGlass(t *testing.T) {
 	s := newStage(t, 48, 48, Config{AntiAliasing: AAOff})
 	if err := s.r.AddParticleShader("plain", plainSurface); err != nil {

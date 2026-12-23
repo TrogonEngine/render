@@ -118,7 +118,8 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, gpu bool) {
 		if !ok || m.noCast {
 			continue
 		}
-		pipe, ok, _ := r.ready(msh.key(shadowKey(m.mask || b.fading || (r.cfg.VirtualShadows && reach[3] > 0) || (r.cfg.VirtualSunShadows && reach[3] == 0)), b))
+		clip := b.fading || r.cfg.VirtualShadows && reach[3] > 0 || r.cfg.VirtualSunShadows && reach[3] == 0
+		pipe, ok, _ := r.ready(r.meshKey(msh, m.casterKey(clip), b))
 		if !ok {
 			r.stats.SkippedDraws++
 			continue
@@ -217,12 +218,18 @@ func (r *Renderer) batchInView(b batch, t *viewTargets) bool {
 	if b.shadowOnly {
 		return false
 	}
+	return r.batchIntersects(b, &t.frustum)
+}
+
+// A probe has six independent frusta. Keep direct probe draws independent
+// of the primary camera's shadowOnly classification.
+func (r *Renderer) batchIntersects(b batch, frustum *instanceCamera) bool {
 	if r.resident.indirect(b) {
 		return true
 	}
 	for k := range b.count {
 		s := r.spheres[r.order[b.first+k]]
-		if t.frustum.contains(s) {
+		if frustum.contains(s) {
 			return true
 		}
 	}
@@ -261,10 +268,10 @@ func (r *Renderer) drawDepth(mode drawMode) {
 			continue
 		}
 		m, msh, ok := r.batchObjects(b)
-		if !ok || !r.batchInView(b, r.cur) {
+		if !ok || m.blend || !r.batchInView(b, r.cur) {
 			continue
 		}
-		pipe, ok, _ := r.readyFor(msh.key(m.depthKey(b.fading), b), b.mirrored)
+		pipe, ok, _ := r.readyFor(r.meshKey(msh, m.depthKey(b.fading), b), b.mirrored)
 		if !ok {
 			r.stats.SkippedDraws++
 			continue
@@ -398,6 +405,11 @@ func (depthPrepass) OwnTargets() bool { return true }
 
 func (p depthPrepass) Encode(ctx *gfx.PassContext) error {
 	r, t := p.r, p.r.cur
+	if r.oceanRegistered {
+		if err := r.captureWater(ctx); err != nil {
+			return err
+		}
+	}
 	c := ctx.Cmds
 	c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Width: ctx.Width, Height: ctx.Height,
 		Depth: gfx.DepthAttachment{Target: ctx.DepthTarget, Load: ctx.DepthLoad, Clear: gfx.DepthClearReverseZ}})
@@ -471,7 +483,7 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 		if !ok || m.blend || !r.batchInView(b, t) {
 			continue
 		}
-		if r.decals.surface.count > 0 && m.lit.Shader == LitShader && m.lit.Features&LitUnlit == 0 && !b.morphed && msh.joints == 0 {
+		if r.decals.surface.count > 0 && (m.lit.Shader == LitShader || r.decals.surface.graphs[m.lit.Shader] != "") && m.lit.Features&LitUnlit == 0 {
 			if err := r.drawSurface(ctx, b, m, msh); err != nil {
 				return err
 			}
@@ -492,7 +504,7 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 			c.SetPipeline(pipe)
 			bound = pipe
 		}
-		c.SetBindGroup(2, m.group)
+		c.SetBindGroup(2, m.colorGroup(failed))
 		r.drawBatch(b, msh, drawCulled)
 	}
 	return nil
@@ -657,7 +669,7 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 			input = lensPipe
 		}
 		// Object velocities feed both the HDR lens gather and temporal resolve.
-		if r.frame.MotionActive != 0 {
+		if r.frame.MotionActive != 0 || t.taa.layers.count != 0 {
 			if ok, err := r.drawMotion(ctx, t); err != nil || !ok {
 				return err
 			}
@@ -666,6 +678,11 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 				if err != nil {
 					return err
 				}
+			}
+		}
+		if t.taa.layers.count != 0 {
+			if ok, err := r.gradeTemporalLayers(ctx, t, input, lens); err != nil || !ok {
+				return err
 			}
 		}
 		if r.fsr() {

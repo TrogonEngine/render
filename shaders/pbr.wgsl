@@ -1,7 +1,8 @@
 #include "reflection_direction.wgsl"
 #include "photometry.wgsl"
+#include "projector.wgsl"
 // Metallic-roughness BRDF, shadows and lights for the opaque pass.
-#include "cloud_shadow.wgsl"
+#include "sun_shadow.wgsl"
 
 const PI: f32 = 3.14159265;
 
@@ -26,10 +27,15 @@ fn f_schlick(f0: vec3<f32>, vh: f32) -> vec3<f32> {
 // Light colours are what a white diffuse surface facing the light
 // reflects, so the diffuse term has no 1/pi and the specular term is
 // scaled by pi to match.
-fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
+#include "skin_profile.wgsl"
+#include "strand.wgsl"
+
+// RGB holds full lighting. W tracks diffuse luminance for skin diffusion,
+// so a glint or an emissive mark can stay sharp in the post pass.
+fn shade_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec4<f32> {
     let nl = dot(n, l);
     if (nl <= 0.0) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let h = normalize(v + l);
     let nv = max(dot(n, v), 1e-4);
@@ -37,13 +43,21 @@ fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse:
     let a = rough * rough;
     let f = f_schlick(f0, max(dot(v, h), 0.0));
     let spec = d_ggx(nh, a) * v_smith(nv, nl, a) * f * PI;
-    return (diffuse * (vec3<f32>(1.0) - f) + spec) * radiance * nl;
+    let body = diffuse * (vec3<f32>(1.0) - f);
+    return vec4<f32>((body + spec) * radiance * nl, skin_luma(body * radiance) * nl);
+}
+
+fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
+    return shade_lobes(n,v,l,radiance,diffuse,f0,rough).rgb;
 }
 
 struct Layers {
     axis: vec3<f32>,
     finish: vec4<f32>, // wet film, tangent stretch, sheen and clearcoat
     transmission: vec3<f32>,
+    fibre: vec4<f32>,
+    coat_alpha: f32,
+    strand: bool,
 };
 
 // Elliptical GGX distribution with height-correlated visibility. Swapping
@@ -65,12 +79,19 @@ fn brushed(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, a: f32, layer
 
 // Normalized wrap approximates diffuse scattering around a terminator.
 // At zero strength the original specular and diffuse terms are unchanged.
-fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
+fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, scatter: vec4<f32>, layers: Layers) -> vec4<f32> {
+    if layers.strand {
+        return vec4<f32>(strand_light(layers.axis,v,l,radiance,diffuse,f0,rough),0.0);
+    }
     let nl = dot(n, l);
     let body = diffuse * (vec3<f32>(1.0) - layers.transmission);
-    var surface = shade(n, v, l, radiance, body, f0, rough);
+    let base = shade_lobes(n, v, l, radiance, body, f0, rough);
+    var surface = base.rgb;
+    var energy = base.w;
     if (nl < 0.0) {
-        surface += diffuse * layers.transmission * radiance * (-nl);
+        let back = diffuse * layers.transmission * radiance * (-nl);
+        surface += back;
+        energy += skin_luma(back);
     }
     if (nl > 0.0 && any(layers.finish.yzw != vec3<f32>(0.0))) {
         let h = normalize(v + l);
@@ -84,186 +105,50 @@ fn shade_scatter(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, 
         }
         if (layers.finish.z > 0.0) {
             // Charlie distribution and Neubelt visibility for woven fibres.
-            let inv = 1.0 / max(a, 0.07);
+            let tinted = any(layers.fibre.rgb > vec3<f32>(0.0));
+            let width = select(a, layers.fibre.w * layers.fibre.w, tinted);
+            let inv = 1.0 / max(width, 0.07);
             let cloth = (1.0 + 0.5 * inv) * pow(max(1.0 - nh*nh, 0.0), 0.5 * inv);
             let vis = 0.25 / max(nv + nl - nv*nl, 1e-4);
-            surface += layers.finish.z * cloth * vis * sqrt(body) * radiance * nl;
+            let tint = select(sqrt(max(body, vec3<f32>(0.0))), layers.fibre.rgb, tinted);
+            surface += layers.finish.z * cloth * vis * tint * radiance * nl;
         }
         if (layers.finish.w > 0.0) {
             let fresnel = (0.04 + 0.96 * pow(1.0 - vh, 5.0)) * layers.finish.w;
-            let coat = d_ggx(nh, 0.04) * v_smith(nv, nl, 0.04) * PI * nl;
+            let coat = d_ggx(nh, layers.coat_alpha) * v_smith(nv, nl, layers.coat_alpha) * PI * nl;
             surface = mix(surface, radiance * coat, fresnel);
+            energy *= 1.0-fresnel;
         }
     }
-    if (scatter.w <= 0.0) { return surface; }
+    if (scatter.w <= 0.0) { return vec4<f32>(surface,energy); }
     let wrapped = max(0.0, nl + 0.5) / 2.25;
     let delta = wrapped - max(nl, 0.0);
     let fresnel = f_schlick(f0, sqrt(clamp(0.5 + 0.5 * dot(v,l), 0.0, 1.0)));
-    return surface + body * (vec3<f32>(1.0) - fresnel) * radiance * scatter.rgb * delta;
+    let wrap = body * (vec3<f32>(1.0) - fresnel) * radiance * scatter.rgb * delta;
+    return vec4<f32>(surface+wrap,energy+skin_luma(wrap));
 }
 
-// Soft shadows: percentage-closer soft shadows (Fernando, NVIDIA 2005).
-// A blocker search finds the average depth of the casters around the
-// receiver; the penumbra grows with the receiver's distance past them,
-// and a rotated disk of comparison taps filters that wide. Taps are
-// spun per pixel by interleaved gradient noise; SHADOW_TAPS is the count.
-const SHADOW_TAPS: i32 = 12;
-const MAX_FILTER_TEXELS: f32 = 10.0;
-
-// The sine and cosine of the pixel's turn of the disk, which every shadow
-// of a fragment shares.
-fn shadow_spin(pos: vec2<f32>) -> vec2<f32> {
-    let a = fract(52.9829189 * fract(dot(floor(pos), vec2<f32>(0.06711056, 0.00583715)))) * 6.2831853;
-    return vec2<f32>(cos(a), sin(a));
-}
-
-// Reference views sample a Vogel spiral. The radius grows as
-// sqrt((i + 0.5) / SHADOW_TAPS) and the angle advances by 2.4 radians.
-const VOGEL = array<vec2<f32>, 12>(
-    vec2<f32>(0.2041241, 0.0000000), vec2<f32>(-0.2607080, 0.2388123), vec2<f32>(0.0399376, -0.4546849),
-    vec2<f32>(0.3285473, 0.4286296), vec2<f32>(-0.6029957, -0.1067529), vec2<f32>(0.5712918, -0.3632616),
-    vec2<f32>(-0.1912204, 0.7107049), vec2<f32>(-0.3641984, -0.7016834), vec2<f32>(0.7904717, 0.2889426),
-    vec2<f32>(-0.8225548, 0.3392201), vec2<f32>(0.3967831, -0.8470910), vec2<f32>(0.2926046, 0.9341926));
-
-// Equal-area disk quadrature. Three samples cover the central quarter
-// of the area and nine cover the remaining annulus. Each ring has zero
-// centroid, so rotating the kernel cannot shift its centre of mass.
-// Generate with r * (cos(a), sin(a)): r = .31 at a = 20 + 120*i degrees,
-// r = .797 at a = 40*i degrees. The inner radius was fitted to straight
-// edge coverage. The outer radius matches the disk's mean squared radius
-// of 1/2: sqrt((6 - 3 * .31^2) / 9). Precompute to avoid per-tap trig.
-const SHADOW_DISK = array<vec2<f32>, 12>(
-    vec2<f32>(0.2913047, 0.1060262),
-    vec2<f32>(-0.2374738, 0.1992642),
-    vec2<f32>(-0.0538309, -0.3052904),
-    vec2<f32>(0.7970000, 0.0000000),
-    vec2<f32>(0.6105374, 0.5123017),
-    vec2<f32>(0.1383976, 0.7848918),
-    vec2<f32>(-0.3985000, 0.6902222),
-    vec2<f32>(-0.7489350, 0.2725901),
-    vec2<f32>(-0.7489350, -0.2725901),
-    vec2<f32>(-0.3985000, -0.6902222),
-    vec2<f32>(0.1383976, -0.7848918),
-    vec2<f32>(0.6105374, -0.5123017));
-
-// shadow_offset is tap i under a turn, which carries the disk's radius too. With
-// the radius applied afterwards, compilers keep the 12 turned taps from one
-// shadow to the next, and the shader runs out of registers.
-fn shadow_offset(i: i32, turn: vec2<f32>) -> vec2<f32> {
-    let t = select(VOGEL[i], SHADOW_DISK[i], game_filters());
-    return vec2<f32>(t.x * turn.x - t.y * turn.y, t.y * turn.x + t.x * turn.y);
-}
-
-fn in_map(uv: vec2<f32>, depth: f32) -> bool {
-    return !(uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 || depth <= 0.0 || depth > 1.0);
-}
-
-// The average depth of the casters within radius texels around uv
-// (reverse-Z: a caster is nearer the light, so deeper), and how many.
-fn blockers(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: vec2<f32>) -> vec2<f32> {
-    let size = 1.0 / frame.shadow.x;
-    let turn = spin * radius;
-    var sum = 0.0;
-    var n = 0.0;
-    for (var i = 0; i < SHADOW_TAPS; i = i + 1) {
-        let p = clamp(uv * size + shadow_offset(i, turn), vec2<f32>(0.0), vec2<f32>(size - 1.0));
-        let d = textureLoad(shadow_map, vec2<i32>(p), i32(layer), 0);
-        if (d > depth) {
-            sum = sum + d;
-            n = n + 1.0;
-        }
-    }
-    return vec2<f32>(sum / max(n, 1.0), n);
-}
-
-fn shadow_filter(uv: vec2<f32>, layer: u32, depth: f32, radius: f32, spin: vec2<f32>) -> f32 {
-    let turn = spin * (radius * frame.shadow.x);
-    var s = 0.0;
-    for (var i = 0; i < SHADOW_TAPS; i = i + 1) {
-        s = s + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + shadow_offset(i, turn), i32(layer), depth);
-    }
-    return s / f32(SHADOW_TAPS);
-}
-
-// Combine the map's one-texel reconstruction footprint with the
-// projected light disk. A hard max would keep the penumbra unchanged
-// for the first texel of separation, especially inside small rooms.
-fn soft_radius(penumbra: f32) -> f32 {
-    if (!game_filters()) {
-        return clamp(penumbra, 1.0, MAX_FILTER_TEXELS);
-    }
-    return min(sqrt(1.0 + penumbra * penumbra), MAX_FILTER_TEXELS);
-}
-
-// Reverse-Z shadow maps: the caster nearest the light has the greatest
-// depth, so a receiver is lit when its depth, pushed towards the light by
-// the bias, is at least the stored one.
-fn cascade_sample(world: vec3<f32>, n: vec3<f32>, c: u32, spin: vec2<f32>) -> f32 {
-    let p = frame.cascades[c] * vec4<f32>(world + n * (frame.shadow.z * frame.cascade_texel[c]), 1.0);
-    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    let depth = p.z + frame.shadow.y;
-    if (!in_map(uv, depth)) {
-        return 1.0;
-    }
-    var radius = 1.0;
-    if (frame.soft.x > 0.0) {
-        // Casters up to 8 m towards the sun can widen the penumbra.
-        let texel = frame.cascade_texel[c];
-        let search = clamp(frame.soft.x * 8.0 / texel, 1.5, MAX_FILTER_TEXELS);
-        let b = blockers(uv, c, depth, search, spin);
-        if (b.y == 0.0) {
-            return 1.0;
-        }
-        let metres = (b.x - depth) * frame.cascade_depth[c];
-        radius = soft_radius(frame.soft.x * metres / texel);
-    }
-    return shadow_filter(uv, c, depth, radius, spin);
-}
-
-fn sun_cascade_visibility(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -> f32 {
-    if (frame.sun_dir.w < 0.5) {
-        return 1.0;
-    }
-    var c = 0u;
-    loop {
-        if (c >= frame.counts.y) {
-            return 1.0;
-        }
-        if (view_dist <= frame.cascade_splits[c]) {
-            break;
-        }
-        c = c + 1u;
-    }
-    let shade = cascade_sample(world, n, c, spin);
-    var near = 0.0;
-    if (c > 0u) { near = frame.cascade_splits[c - 1u]; }
-    let far = frame.cascade_splits[c];
-    if (c + 1u < frame.counts.y) {
-        // Pay for a second PCSS evaluation only inside a shared band.
-        let start = far - (far - near) * frame.cluster_z.w;
-        if (view_dist <= start) { return shade; }
-        let outer = cascade_sample(world, n, c + 1u, spin);
-        return mix(shade, outer, smoothstep(start, far, view_dist));
-    }
-    // Match the canopy fade over the last 13% of the outer cascade.
-    return mix(shade, 1.0, smoothstep(mix(near, far, 0.87), far, view_dist));
-}
-
-fn sun_shadow(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -> f32 {
-    return sun_cascade_visibility(world,n,view_dist,spin)*cloud_visibility(world);
+// The focal length in UV units converts the shadow texel to metres.
+// Keep the previous 2% cap on coarse faces and very wide cones.
+fn local_receiver(world: vec3<f32>, n: vec3<f32>, dist: f32, focal: f32, pixels: f32) -> vec3<f32> {
+    let texel = dist * min(0.02, 1.0 / max(1.0, pixels * focal));
+    return world + n * (frame.shadow.z * texel);
 }
 
 // A virtual face covers four quadrants. Page numbers are one based. A
 // repeated page covers a whole face at half resolution under pressure.
-fn paged_shadow(i: u32, receiver: vec3<f32>, spin: vec2<f32>) -> f32 {
+fn paged_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32, spin: vec2<f32>) -> f32 {
     let face = shadow_table.faces[i];
+    let ids = face.pages;
+    let split = ids.x == 0u || ids.x != ids.y;
+    let resolution = frame.cluster.w * select(1.0, 2.0, split);
+    let receiver = local_receiver(world, n, dist, face.params.z, resolution);
     let p = face.matrix * vec4<f32>(receiver, 1.0);
     if (p.w <= 0.0) { return 1.0; }
     let q = p.xyz / p.w;
     var uv = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
     let depth = q.z + frame.shadow.w;
     if (!in_map(uv, depth)) { return 1.0; }
-    let ids = face.pages;
     let right = uv.x >= 0.5;
     let bottom = uv.y >= 0.5;
     let page = select(select(ids.x, ids.y, right), select(ids.z, ids.w, right), bottom);
@@ -274,7 +159,7 @@ fn paged_shadow(i: u32, receiver: vec3<f32>, spin: vec2<f32>) -> f32 {
     let origin = vec2<f32>(f32(index & 1u), f32((index >> 1u) & 1u)) * size;
     var pixels = size;
     var limit = MAX_FILTER_TEXELS;
-    if (ids.x == 0u || ids.x != ids.y) {
+    if (split) {
         // Same overlap as pageScale. Project into the interior so PCF
         // and blocker search can cross a tile boundary without a seam.
         let border = min(11.0, floor(size / 8.0));
@@ -291,7 +176,7 @@ fn paged_shadow(i: u32, receiver: vec3<f32>, spin: vec2<f32>) -> f32 {
         var hits = 0.0;
         for (var tap = 0; tap < SHADOW_TAPS; tap++) {
             let at = clamp(uv * size + shadow_offset(tap, spin * limit), vec2<f32>(0.0), vec2<f32>(size - 1.0));
-            let d = textureLoad(shadow_map, vec2<i32>(origin + at), layer, 0);
+            let d = textureLoad(shadow_map, vec2<i32>(origin) + vec2<i32>(at), layer, 0);
             if (d > depth) {
                 sum += d;
                 hits += 1.0;
@@ -306,7 +191,11 @@ fn paged_shadow(i: u32, receiver: vec3<f32>, spin: vec2<f32>) -> f32 {
     var visibility = 0.0;
     for (var tap = 0; tap < SHADOW_TAPS; tap++) {
         let at = clamp((uv + shadow_offset(tap, turn)) * size, vec2<f32>(0.5), vec2<f32>(size - 0.5));
-        visibility += textureSampleCompareLevel(shadow_map, shadow_sampler, (origin + at) * frame.shadow.x, layer, depth);
+        // Round in page space before adding the atlas offset. The same
+        // tap must retain its subtexel weight when a dirty page moves
+        // from one quadrant to another during a partial redraw.
+        let local = round(at * 256.0) / 256.0;
+        visibility += textureSampleCompareLevel(shadow_map, shadow_sampler, (origin + local) * frame.shadow.x, layer, depth);
     }
     return visibility / f32(SHADOW_TAPS);
 }
@@ -314,9 +203,10 @@ fn paged_shadow(i: u32, receiver: vec3<f32>, spin: vec2<f32>) -> f32 {
 // The shadow of a point or spot light from shadow slot i.
 fn slot_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32, spin: vec2<f32>) -> f32 {
     if (frame.cluster.w > 0.0) {
-        return paged_shadow(i, world + n * (frame.shadow.z * 0.02 * dist), spin);
+        return paged_shadow(i, world, n, dist, spin);
     }
-    let p = frame.slots[i] * vec4<f32>(world + n * (frame.shadow.z * 0.02 * dist), 1.0);
+    let receiver = local_receiver(world, n, dist, frame.slot_params[i].z, 1.0 / frame.shadow.x);
+    let p = frame.slots[i] * vec4<f32>(receiver, 1.0);
     if (p.w <= 0.0) {
         return 1.0;
     }
@@ -334,7 +224,7 @@ fn slot_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32, spin: vec2<f32
         let size = 1.0 / frame.shadow.x;
         // uv per metre at distance d is sp.z / d; casters can be anywhere
         // between the light and the receiver, so the search is capped.
-        let b = blockers(uv, layer, depth, MAX_FILTER_TEXELS, spin);
+        let b = blockers(uv, layer, depth, MAX_FILTER_TEXELS, spin, vec2<f32>(0.0));
         if (b.y == 0.0) {
             return 1.0;
         }
@@ -342,20 +232,10 @@ fn slot_shadow(i: u32, world: vec3<f32>, n: vec3<f32>, dist: f32, spin: vec2<f32
         let penumbra = sp.w * max(dr - db, 0.0) / max(db, 1e-3); // metres at the receiver
         radius = soft_radius(penumbra * sp.z / dr * size);
     }
-    return shadow_filter(uv, layer, depth, radius, spin);
+    return shadow_filter(uv, layer, depth, radius, spin, vec2<f32>(0.0));
 }
 
-// The slot of a point light's cube face towards world.
-fn cube_face(d: vec3<f32>) -> u32 {
-    let a = abs(d);
-    if (a.x >= a.y && a.x >= a.z) {
-        return select(1u, 0u, d.x > 0.0);
-    }
-    if (a.y >= a.z) {
-        return select(3u, 2u, d.y > 0.0);
-    }
-    return select(5u, 4u, d.z > 0.0);
-}
+#include "local_shadow_face.wgsl"
 
 // Area lights: the GGX lobe and the diffuse cosine integrated over the
 // light's polygon with linearly transformed cosines (Heitz, Dupuy, Hill and
@@ -371,19 +251,24 @@ fn ltc_cell(c: vec4<u32>) -> vec4<f32> {
 
 // area_light adds the area light at index k. Its shadow is seen from its
 // centre, its front's in its slot and its back's in the next.
-fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>) -> vec3<f32> {
+fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>) -> vec4<f32> {
     let at = lights[k].position_range;
     let shape = lights[k].direction_type;
     let kind = u32(shape.w + 0.5);
     let to = world - at.xyz;
     let front = dot(to, shape.xyz) > 0.0;
     if (!front && (kind & 1u) == 0u) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let half_side = lights[k].cone;
     let right = half_side.xyz;
     let w = length(right);
     let up = cross(shape.xyz, right) * (half_side.w / w);
+    // Reject a source entirely below the receiver's tangent plane
+    // before evaluating the two area integrals. A disc fits its rectangle.
+    if (dot(n,to) >= abs(dot(n,right)) + abs(dot(n,up))) {
+        return vec4<f32>(0.0);
+    }
     // The range is measured from the closest point of the light.
     var local = vec2<f32>(dot(to, right), dot(to, up)) / vec2<f32>(w * w, half_side.w * half_side.w);
     if (kind >= 4u) {
@@ -394,18 +279,17 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
     let off = to - right * local.x - up * local.y;
     let f = dot(off, off) / (at.w * at.w);
     if (f >= 1.0) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     var window = (1.0 - f * f) * (1.0 - f * f);
     let slot = lights[k].color_shadow.w;
     if (slot >= 0.0) {
         window = window * slot_shadow(u32(slot) + select(1u, 0u, front), world, n, length(to), spin);
         if (window <= 0.0) {
-            return vec3<f32>(0.0);
+            return vec4<f32>(0.0);
         }
     }
-    let corners = area_corners(to, right, up, kind, n, v);
-    let count = select(4u, 8u, kind >= 4u);
+    let polygon = area_shape(to, right, up, kind, n, v);
     let nv = dot(n, v);
     // The table's cells, bilinearly: 64 roughnesses by 64 view angles.
     let at = clamp(vec2<f32>(rough, sqrt(1.0 - clamp(nv, 0.0, 1.0))), vec2<f32>(0.0), vec2<f32>(1.0)) * 63.0;
@@ -419,16 +303,17 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
     let m = mix(mix(ltc_cell(a), ltc_cell(b), w.x), mix(ltc_cell(c), ltc_cell(d), w.x), w.y);
     let lobe = mix(mix(unpack2x16float(a.z), unpack2x16float(b.z), w.x), mix(unpack2x16float(c.z), unpack2x16float(d.z), w.x), w.y);
     let minv = mat3x3<f32>(vec3<f32>(m.x, 0.0, m.y), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(m.z, 0.0, m.w));
-    let spec = area_form_factor(minv, corners, count, front) * (f0 * lobe.x + (vec3<f32>(1.0) - f0) * lobe.y);
-    let diff = area_form_factor(mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0)), corners, count, front);
-    return lights[k].color_shadow.rgb * (window * (diffuse * diff + spec));
+    let spec = area_form_factor(minv, polygon, front) * (f0 * lobe.x + (vec3<f32>(1.0) - f0) * lobe.y);
+    let diff = area_form_factor(mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0)), polygon, front);
+    let light = lights[k].color_shadow.rgb;
+    return vec4<f32>(light * (window * (diffuse * diff + spec)), skin_luma(light * diffuse) * (window * diff));
 }
 
 // point_light adds the light at index k, or the area light there. It
 // reads each field where it is used: a light behind the surface or out of
 // reach costs one read, and fewer values are held while the shadow is
 // filtered.
-fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
+fn point_lobes(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec4<f32> {
     if (lights[k].direction_type.w > 1.5) {
         return area_light(k, world, n, v, diffuse, f0, rough, spin);
     }
@@ -436,28 +321,31 @@ fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     let d = at.xyz - world;
     let dist2 = max(dot(d, d), 1e-4);
     let f = dist2 / (at.w * at.w);
-    if (f >= 1.0 || (scatter.w == 0.0 && !any(layers.transmission > vec3<f32>(0.0)) && dot(n, d) <= 0.0)) {
-        return vec3<f32>(0.0);
+    if (f >= 1.0 || (!layers.strand && scatter.w == 0.0 && !any(layers.transmission > vec3<f32>(0.0)) && dot(n, d) <= 0.0)) {
+        return vec4<f32>(0.0);
     }
     let dir = d * inverseSqrt(dist2);
     let window = 1.0 - f * f;
-    var atten = window * window / dist2 * beam_attenuation(lights[k],dir);
+    var atten = window * window / dist2 * projector_gain(lights[k],dir);
     var slot = lights[k].color_shadow.w;
     let spot = lights[k].direction_type;
     if (spot.w > 0.5) {
         let cone = lights[k].cone.xy;
         let s = clamp((dot(-dir, spot.xyz) - cone.x) * cone.y, 0.0, 1.0);
         atten = atten * s * s;
-    } else if (slot >= 0.0) {
-        slot = slot + f32(cube_face(-d));
     }
     if (atten > 0.0 && slot >= 0.0) {
+        slot = slot + f32(local_shadow_face(-d, spot, lights[k].cone.x));
         atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
     }
     if (atten <= 0.0) {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     return shade_scatter(n, v, dir, lights[k].color_shadow.rgb * atten, diffuse, f0, rough, scatter, layers);
+}
+
+fn point_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
+    return point_lobes(k,world,n,v,diffuse,f0,rough,spin,scatter,layers).rgb;
 }
 
 // The light cluster of a pixel at a view distance.
@@ -467,6 +355,32 @@ fn cluster_of(pos: vec2<f32>, view_dist: f32) -> u32 {
     let s = log(max(view_dist, 1e-4)) * frame.cluster_z.x + frame.cluster_z.y;
     let slice = u32(clamp(s, 0.0, g.z - 1.0));
     return (slice * u32(g.y) + tile.y) * u32(g.x) + tile.x;
+}
+
+// Use the same ranked light list, projector masks, area shapes and shadow
+// slots for opaque surfaces and water. Skip the grid for unlit captures.
+fn clustered_lobes(initial: vec4<f32>, pixel: vec2<f32>, view_dist: f32, world: vec3<f32>,
+                      n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>,
+                      rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec4<f32> {
+    if frame.counts.x == 0u { return initial; }
+    var color = initial;
+    let cl = clusters[cluster_of(pixel, view_dist)];
+    var left = select(1024u, frame.pixel_lights, frame.pixel_lights>0u);
+    for (var words = cl.y; words != 0u && left>0u; words = words & (words - 1u)) {
+        let word = firstTrailingBit(words);
+        for (var bits = light_index[cl.x + word]; bits != 0u && left>0u; bits = bits & (bits - 1u)) {
+            left--;
+            let k = word * 32u + firstTrailingBit(bits);
+            color = color + point_lobes(k, world, n, v, diffuse, f0, rough, spin, scatter, layers);
+        }
+    }
+    return color;
+}
+
+fn clustered_lighting(initial: vec3<f32>, pixel: vec2<f32>, view_dist: f32, world: vec3<f32>,
+                      n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>,
+                      rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec3<f32> {
+    return clustered_lobes(vec4<f32>(initial,0.0),pixel,view_dist,world,n,v,diffuse,f0,rough,spin,scatter,layers).rgb;
 }
 
 // Box projection (§6 room probes): the reflected ray is intersected with

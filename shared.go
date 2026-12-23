@@ -24,6 +24,8 @@ const (
 
 // shared are the GPU objects every view and material uses.
 type shared struct {
+	smoke                                               smokeField
+	ground                                              groundField
 	airNoise                                            gfx.TextureID
 	joints                                              gfx.BufferID
 	skinGroup                                           gfx.BindGroupID
@@ -32,7 +34,7 @@ type shared struct {
 
 	white, whiteLinear, flatNormal gfx.TextureID // 1x1 material defaults
 	brdf                           gfx.TextureID // split-sum BRDF table
-	ltc                            gfx.BufferID  // the area lights' tables (ltc.go)
+	ltc                            gfx.BufferID  // LTC entries, projector maps, optional ground grid
 	shadowMap                      gfx.TextureID // 2D array: cascades, then spots
 
 	// Environment: cube arrays, cube 0 the sky and cube 1+i probe slot i.
@@ -54,12 +56,16 @@ type shared struct {
 	envIBL      *ibl.Map // immutable baked map in cube zero, or nil for procedural
 	envReady    bool     // cube zero and BRDF agree with the cached environment
 	envSky      gfx.Sky  // the sky captured
+	envFrame    uint64   // last submitted procedural cube
 }
 
 func (r *Renderer) createShared() error {
 	s := &r.shared
 	dev := r.dev
 	var err error
+	if err = s.smoke.init(r); err != nil {
+		return err
+	}
 	if r.cfg.TemporalAtmosphere {
 		if s.airNoise, err = dev.CreateTexture(&gfx.TextureDesc{Label: "atmosphere.noise", Width: noiseSize, Height: noiseSize, Format: gfx.FormatR8Unorm, Usage: gfx.TextureSampled | gfx.TextureCopyDst, Tag: gfx.MemTexture}); err != nil {
 			return err
@@ -72,7 +78,7 @@ func (r *Renderer) createShared() error {
 		dst  *gfx.SamplerID
 		desc gfx.SamplerDesc
 	}{
-		{&s.matSampler, gfx.SamplerDesc{Label: "material", Filter: gfx.FilterLinear, MipFilter: gfx.FilterLinear, Address: gfx.AddressRepeat}},
+		{&s.matSampler, gfx.SamplerDesc{Label: "material", Anisotropy: r.cfg.MaterialAnisotropy, Filter: gfx.FilterLinear, MipFilter: gfx.FilterLinear, Address: gfx.AddressRepeat}},
 		{&s.clampSampler, gfx.SamplerDesc{Label: "clamp", Filter: gfx.FilterLinear, MipFilter: gfx.FilterLinear, Address: gfx.AddressClamp}},
 		// Reverse-Z: a receiver is lit when its depth is at least the
 		// caster's (see pbr.wgsl).
@@ -110,8 +116,14 @@ func (r *Renderer) createShared() error {
 	if err = dev.WriteTexture(s.brdf, 0, 0, s.defaultBRDF); err != nil {
 		return err
 	}
-	ltc := ltcCells()
-	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: uint64(len(ltc)),
+	ltc, err := appendProjectors(ltcCells(), r.cfg.Projectors)
+	if err != nil {
+		return err
+	}
+	if err = s.ground.init(r, len(ltc)); err != nil {
+		return err
+	}
+	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: uint64(len(ltc) + len(s.ground.data)),
 		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemProbe}); err != nil {
 		return err
 	}
@@ -213,6 +225,7 @@ func (r *Renderer) writeEnvUniforms(sky gfx.Sky) error {
 }
 
 func (s *shared) free(r *Renderer) {
+	s.smoke.free(r)
 	for _, id := range []gfx.SamplerID{s.matSampler, s.clampSampler, s.shadowSampler, s.envSampler} {
 		r.Defer(id.Resource())
 	}

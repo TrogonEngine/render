@@ -30,8 +30,9 @@ func (s *Scene) SetParticleLook(i int, look gfx.ParticleLook) {
 }
 
 type sceneQuadView struct {
-	view   mgl32.Mat4
-	camera instanceCamera
+	orthographic bool
+	view         mgl32.Mat4
+	camera       instanceCamera
 }
 
 // A particle's visibility and order depend on the eye transform and
@@ -46,7 +47,7 @@ func (a *sceneState) updateQuadViews(r *Renderer, p *gfx.FramePacket) bool {
 	changed := len(a.quadViews) != len(p.Views)
 	a.quadViews = slices.Grow(a.quadViews[:0], len(p.Views))[:len(p.Views)]
 	for i, v := range p.Views {
-		view := sceneQuadView{v.View, r.quadCamera(i, &v)}
+		view := sceneQuadView{orthographic: v.Proj[15] != 0, view: v.View, camera: r.quadCamera(i, &v)}
 		changed = changed || view != a.quadViews[i]
 		a.quadViews[i] = view
 	}

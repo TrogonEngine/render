@@ -56,6 +56,12 @@ def identify(log, test, backend):
     return dict(backend=backend, kind=match[2], adapter=json.loads(match[3]), driver=json.loads(match[4]))
 
 
+def physical_device(gpu):
+    return (gpu["kind"] in {"discrete-gpu", "integrated-gpu"} and bool(gpu["adapter"].strip()) and
+            not re.search("paravirtual|virtual gpu|virtualbox|vmware|warp|basic render|llvmpipe|lavapipe|swiftshader",
+                          gpu["adapter"], re.I))
+
+
 def run(output, software):
     manifest = json.loads((ROOT / "manifest.json").read_text())
     target = manifest["target"]
@@ -82,9 +88,7 @@ def run(output, software):
     if adapters[0] != adapters[1]:
         raise ValueError("different adapters used for the two tests")
     gpu = adapters[0]
-    physical = (gpu["kind"] in {"discrete-gpu", "integrated-gpu"} and
-                not re.search("warp|basic render|llvmpipe|lavapipe|swiftshader", gpu["adapter"], re.I))
-    if not physical and not software:
+    if not software and not physical_device(gpu):
         raise ValueError("hardware check requires a physical GPU")
     images = {name: digest(output / name) for name in ("wgsl.png", "spirv.png")}
     if len(set(images.values())) != 1:

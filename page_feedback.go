@@ -70,9 +70,9 @@ func (s *feedbackPipeline) free(r *Renderer) {
 	*s = feedbackPipeline{}
 }
 
-// NewPageFeedback creates a GPU depth and screen error query for a
-// object-space hierarchy. Require a native GPU backend with asynchronous
-// readback and a single-sample depth prepass.
+// NewPageFeedback creates a GPU depth and screen error query for an
+// object-space hierarchy. It needs desktop compute, asynchronous readback
+// and the built-in depth prepass.
 func (r *Renderer) NewPageFeedback(pages []PageBound) (*PageFeedback, error) {
 	if err := r.optionAllowed("geometry feedback"); err != nil {
 		return nil, err
@@ -81,9 +81,9 @@ func (r *Renderer) NewPageFeedback(pages []PageBound) (*PageFeedback, error) {
 	if n == 0 {
 		return nil, fmt.Errorf("render: empty feedback source")
 	}
-	if _, ok := r.dev.(feedbackDevice); !ok || r.dev.Caps().Backend != gfx.BackendVulkan || !r.builtins || n*32 > r.cullLimit() ||
+	if _, ok := r.dev.(feedbackDevice); !ok || !r.dev.Caps().Backend.DesktopCompute() || !r.builtins || n*32 > r.cullLimit() ||
 		(n+63)/64 > r.limits.MaxComputeWorkgroupsPerDimension || r.limits.MaxStorageBuffersPerShaderStage < 4 ||
-		r.checkWorkgroup("page feedback", 64, 1) != nil || r.cull.failed {
+		r.checkWorkgroup("page feedback", 64, 1) != nil {
 		return nil, gfx.ErrUnsupported
 	}
 	raw := make([]byte, 32*n)
@@ -93,11 +93,8 @@ func (r *Renderer) NewPageFeedback(pages []PageBound) (*PageFeedback, error) {
 		}
 		putFloats(raw[i*32:], []float32{p.Center[0], p.Center[1], p.Center[2], p.Radius, p.Error})
 	}
-	if r.cull.hzb == 0 {
-		if err := r.buildCullPipelines(); err != nil {
-			r.cull.failed = true
-			return nil, err
-		}
+	if err := r.ensurePyramidPipeline(); err != nil {
+		return nil, err
 	}
 	s := &r.feedback
 	if s.first == 0 {
@@ -212,6 +209,14 @@ func (f *PageFeedback) Poll(dst []float32, models []PageModel) (bool, error) {
 
 func (f *PageFeedback) view(i int, t *viewTargets, first bool) error {
 	r := f.r
+	// Streaming can use the depth pyramid even when there are no meshlets.
+	// Check the allocation bucket and dispatch before recording any levels.
+	if max(t.bw, t.bh) > 1<<maxHzbLevels || (uint64(max(t.w, t.h))+15)/16 > r.limits.MaxComputeWorkgroupsPerDimension {
+		return gfx.ErrUnsupported
+	}
+	if n, _ := pyramidSize(t.bw, t.bh); n > r.cullLimit() {
+		return gfx.ErrUnsupported
+	}
 	if err := r.occlusionPyramid(t); err != nil {
 		return err
 	}

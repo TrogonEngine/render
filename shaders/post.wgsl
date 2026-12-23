@@ -8,6 +8,8 @@
 #include "weather_fog.wgsl"
 #include "volume_resolve.wgsl"
 #include "weather_lens.wgsl"
+#include "puddles.wgsl"
+#include "smoke.wgsl"
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -66,9 +68,18 @@ fn curve_lookup(channel:u32,value:f32)->f32{
     let j=min(u32(at),15u);
     return mix(frame.tone_curve[j][channel],frame.tone_curve[j+1u][channel],at-f32(j));
 }
+#include "skin_diffusion.wgsl"
+
 fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
-    let filtered = lens_filter(screen_uv,radiance);
+    let filtered = lens_filter(screen_uv,skin_diffuse(screen_uv,radiance));
     var hdr_c = filtered.rgb;
+    if frame.water_light.z>0.0 && filtered.w>0.0 {
+        hdr_c = puddle_reflection(screen_uv,hdr_c,filtered.w);
+    }
+    // The neighbouring HDR texels predate the reflection. Carry the
+    // centre's contribution into local filters too, otherwise FXAA
+    // mistakes the reflected object for a single bright pixel.
+    let reflection_delta = hdr_c - filtered.rgb;
     var glow = vec3<f32>(0.0);
     if (frame.post.x > 0.0) {
         // The first bloom level, drawn in the top-left frame.post.zw texels
@@ -88,7 +99,12 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         }
         hdr_c+=frame.optics.y*streak*0.18;
     }
-    let fog = resolve_air(screen_uv,radiance);
+    var fog = resolve_air(screen_uv,radiance);
+    if frame.smoke_box.w>0.0 {
+        let plume=smoke_ray(screen_uv);
+        fog=vec4<f32>(plume.rgb+plume.w*fog.rgb,plume.w*fog.w);
+    }
+    let tap_air = vec4<f32>(fog.rgb + reflection_delta*((1.0-frame.post.x)*fog.w),fog.w);
     var linear_scene=hdr_c*fog.w+fog.rgb;
     if (frame.immersion.w>0.0) {
         let clip=lens_clip(screen_uv,lens_depth(screen_uv));
@@ -104,7 +120,9 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         let t=frame.climate.w;
         let uv=point.xz*4.3;
         let band=sin(uv.x+sin(uv.y+t)+t)+cos(uv.y*1.4+sin(uv.x-t));
-        let caustic=frame.water_light.x*exp(-abs(band)*7.0)*exp(-0.23*max(0.0,frame.water_tint.w-point.y));
+        let patch=(point.xz-frame.ground_patch.xy)*frame.ground_patch.z;
+        let simulated=frame.ground_patch.w>0.0 && all(patch>=vec2<f32>(0.0)) && all(patch<=vec2<f32>(frame.ground_patch.w-1.0));
+        let caustic=select(frame.water_light.x,0.0,simulated)*exp(-abs(band)*7.0)*exp(-0.23*max(0.0,frame.water_tint.w-point.y));
         let water=linear_scene*(1.0+caustic*frame.sun_color.rgb)*extinction+frame.water_tint.rgb*(1.0-extinction);
         linear_scene=mix(linear_scene,water,frame.immersion.w);
     }
@@ -112,13 +130,13 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
     var m = aces(c);
 #ifdef FXAA
     if (filtered.w > 0.0 && frame.immersion.w==0.0) {
-        let aa = fxaa(screen_uv * frame.viewport.xy, m, glow, fog);
+        let aa = fxaa(screen_uv * frame.viewport.xy, m, glow, tap_air);
         m = mix(m,aa,filtered.w);
     }
 #endif
 #ifdef LENS
     if (frame.balance.x > 0.0) {
-        m = grade_scene(m, screen_uv, glow);
+        m = grade_scene(m, screen_uv, glow, tap_air, filtered.w*(1.0-frame.immersion.w));
     }
     if (frame.lens.y > 0.0) {
         m = grain(m, screen_uv * frame.output_size.xy);
@@ -156,6 +174,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let linear = shade_scene(uv,textureLoad(hdr,vec2<i32>(uv*frame.viewport.xy),0).rgb);
     // EASU expects perceptual colour. Store gamma 2 and undo after filtering.
     var m = sqrt(max(linear,vec3<f32>(0.0)));
+    if frame.temporal_upscale==3u {m=linear;}
     if frame.temporal_upscale==2u {m=srgb(clamp(linear,vec3<f32>(0.0),vec3<f32>(1.0)));}
 #else
     let screen_uv = optical_uv(reconstruction_uv(pos.xy * frame.output_size.zw));

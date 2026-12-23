@@ -17,6 +17,39 @@ func TestMaxFPSAtRunTime(t *testing.T) {
 	}
 }
 
+func TestLimitAtFirstDraw(t *testing.T) {
+	p := New(Config{MaxFPS: 60, SwapchainPacing: true, NoVSync: true})
+	if !p.limitAtDraw(true) {
+		t.Fatal("first presentation must set the limiter deadline")
+	}
+	if p.limitAtDraw(false) {
+		t.Fatal("missing draw must fall back to pacing updates")
+	}
+	p.noteDraw(time.Now(), true)
+	if !p.limitAtDraw(false) || p.idle(true) {
+		t.Fatal("presented frame should keep the limiter at draw time")
+	}
+	p.noteDraw(time.Now(), false)
+	if p.limitAtDraw(false) || !p.idle(true) {
+		t.Fatal("skipped draw must not cause a busy loop")
+	}
+	for _, cfg := range []Config{
+		{SwapchainPacing: true},
+		{NoVSync: true},
+		{SwapchainPacing: true, NoVSync: true, RedrawOnChange: true},
+		{SwapchainPacing: true, NoVSync: true, NeedsDraw: func() bool { return true }},
+	} {
+		other := New(cfg)
+		if other.limitAtDraw(true) {
+			t.Fatal("first draw changed the limiter for", cfg)
+		}
+		other.noteDraw(time.Now(), true)
+		if other.limitAtDraw(false) {
+			t.Fatal("continuous presentation unexpectedly enabled for", cfg)
+		}
+	}
+}
+
 func TestBrowserFrameCadence(t *testing.T) {
 	for _, c := range []struct{ refresh, cap, want int }{
 		{60, 0, 60}, {60, 120, 60}, {60, 60, 60}, {60, 30, 30},

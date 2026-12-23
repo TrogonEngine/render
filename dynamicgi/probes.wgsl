@@ -16,6 +16,8 @@ struct Settings {
     res: vec3<u32>, rays: u32,
     sun: vec3<f32>, bounces: u32,
     color: vec3<f32>, nodes: u32,
+    zenith: vec4<f32>, horizon: vec4<f32>, ground: vec4<f32>,
+    skyGain: f32, skySize: u32, visited: u32, sweeps: u32,
     lamps: array<Lamp>,
 };
 struct SH { red: vec4<f32>, green: vec4<f32>, blue: vec4<f32>, };
@@ -63,8 +65,11 @@ fn sampleMap(image: u32, uv: vec2<f32>) -> vec4<f32> {
     if (image == 0u) { return vec4<f32>(1.0); }
     let size = vec2<u32>(maps[image],maps[image+1u]);
     let p = fract(uv) * vec2<f32>(size) - 0.5;
-    let a = vec2<u32>(vec2<i32>(floor(p)) + vec2<i32>(size)) % size;
-    let b = (a + vec2<u32>(1u)) % size;
+    // The direct DXIL writer emits invalid bitcode for vector remainders.
+    // Wrap each axis separately, including negative half-texel offsets.
+    let start = vec2<u32>(vec2<i32>(floor(p)) + vec2<i32>(size));
+    let a = vec2<u32>(start.x % size.x, start.y % size.y);
+    let b = vec2<u32>((a.x + 1u) % size.x, (a.y + 1u) % size.y);
     let f = fract(p);
     return mix(mix(texel(image,a),texel(image,vec2<u32>(b.x,a.y)),f.x),
                mix(texel(image,vec2<u32>(a.x,b.y)),texel(image,b),f.x),f.y);
@@ -128,9 +133,13 @@ fn closest(o: vec3<f32>, d: vec3<f32>, near: f32, limit: f32, skip: u32, shadow:
             let q = cross(p,t.e1.xyz);
             let v = dot(d,q)/det;
             let dist = dot(t.e2.xyz,q)/det;
-            if (u >= 0.0 && v >= 0.0 && u+v <= 1.0 && dist > near && dist < limit &&
+            // Fused cross products can put an axial ray on the shared
+            // diagonal just outside both triangles. Allow a few ULPs
+            // in barycentric space without sampling outside the face.
+            if (u >= -1e-6 && v >= -1e-6 && u+v <= 1.000001 && dist > near && dist < limit &&
                 (dist < hit.distance || (dist == hit.distance && t.source < source))) {
-                let candidate = shade(t,u,v,shadow);
+                let tu = clamp(u,0.0,1.0);
+                let candidate = shade(t,tu,clamp(v,0.0,1.0-tu),shadow);
                 if (candidate.alpha > 0.0) {
                     source = t.source;
                     hit = candidate;
@@ -237,6 +246,42 @@ fn scatter(h: Hit, d: vec3<f32>, n: vec3<f32>, incidentIOR: f32, transmittedIOR:
     return Continuation(diffuse,h.albedo,vec3<f32>(0.0),0.0,false);
 }
 
+// Level zero of the optional RGBA16F environment cube follows the material
+// table. Use incident radiance here, before integrating the SH projection.
+fn skyTexel(baseOffset: u32, x: u32, y: u32) -> vec3<f32> {
+    let at = baseOffset+2u*(x+y*cfg.skySize);
+    return max(vec3<f32>(0.0),vec3<f32>(unpack2x16float(maps[at]), unpack2x16float(maps[at+1u]).x));
+}
+
+fn escapedLight(d: vec3<f32>) -> vec3<f32> {
+    if (cfg.skySize==0u) {
+        if (d.y>=0.0) { return mix(cfg.horizon.rgb,cfg.zenith.rgb,sqrt(d.y)); }
+        return mix(cfg.horizon.rgb,cfg.ground.rgb,sqrt(min(-4.0*d.y,1.0)));
+    }
+    let major = max(abs(d.x),max(abs(d.y),abs(d.z)));
+    var face = 0u;
+    var uv = vec2<f32>(-d.z,-d.y);
+    if (major==abs(d.x)) {
+        if (d.x<0.0) { face=1u; uv.x=d.z; }
+    } else if (major==abs(d.y)) {
+        face=2u;
+        uv=d.xz;
+        if (d.y<0.0) { face=3u; uv.y=-d.z; }
+    } else {
+        face=4u;
+        uv.x=d.x;
+        if (d.z<0.0) { face=5u; uv.x=-d.x; }
+    }
+    let n = cfg.skySize;
+    let offset = arrayLength(&maps)-(6u-face)*n*n*2u;
+    let coord = clamp((uv/major*0.5+0.5)*f32(n)-0.5,vec2<f32>(0.0),vec2<f32>(f32(n-1u)));
+    let lo = vec2<u32>(coord);
+    let hi = min(lo+vec2<u32>(1u),vec2<u32>(n-1u));
+    let f = fract(coord);
+    return mix(mix(skyTexel(offset,lo.x,lo.y),skyTexel(offset,hi.x,lo.y),f.x),
+               mix(skyTexel(offset,lo.x,hi.y),skyTexel(offset,hi.x,hi.y),f.x),f.y);
+}
+
 fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
     var o = origin;
     var d = dir;
@@ -260,7 +305,12 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
         var continuation: Continuation;
         for (var layer=0u; layer<MAX_LAYERS; layer++) {
             let h = closest(o,d,near,FAR,skip,false);
-            if (h.index == MISS) { break; }
+            if (h.index == MISS) {
+                if (cfg.skyGain>0.0) {
+                    sum += throughput*escapedLight(d)*(remaining*cfg.skyGain);
+                }
+                break;
+            }
             let t = triangles[h.index];
             let at = o+d*h.distance;
             var normal = normalize(cross(t.e1,t.e2));
@@ -316,11 +366,11 @@ fn path(origin: vec3<f32>, dir: vec3<f32>, index: u32) -> vec3<f32> {
     return sum;
 }
 
-// Probe all 26 directions to adjacent cells. Edge diagonals also catch
-// short partitions that lie between the axes and the cube corners.
+// Probe all 26 adjacent cell directions and 24 intermediate angles.
+// Each workgroup shares the candidate planes before confirmation.
 var<workgroup> reach: array<f32,6>;
-const SUPPORT_RAYS: u32 = 26u;
-var<workgroup> planes: array<vec4<f32>,26>;
+const SUPPORT_RAYS: u32 = 50u;
+var<workgroup> planes: array<vec4<f32>,50>;
 fn support(o: vec3<f32>, lane: u32, radius: f32) {
     var axis = vec3<f32>(0.0);
     if (lane<6u) {
@@ -329,11 +379,19 @@ fn support(o: vec3<f32>, lane: u32, radius: f32) {
     } else if (lane<14u) {
         let bits = vec3<u32>(lane-6u) & vec3<u32>(1u,2u,4u);
         axis = select(vec3<f32>(-0.57735027),vec3<f32>(0.57735027),bits!=vec3<u32>(0u));
-    } else {
+    } else if (lane<26u) {
         let edge = lane-14u;
         let plane = edge/4u;
         axis[plane] = select(-0.70710678,0.70710678,(edge&1u)!=0u);
         axis[(plane+1u)%3u] = select(-0.70710678,0.70710678,(edge&2u)!=0u);
+    } else {
+        // Two additional slopes between each pair of axial probes catch
+        // thin partitions falling between the 45 degree and axial rays.
+        let edge = lane-26u;
+        let major = edge/8u;
+        let minor = (major+1u+((edge>>2u)&1u))%3u;
+        axis[major] = select(-0.89442719,0.89442719,(edge&1u)!=0u);
+        axis[minor] = select(-0.4472136,0.4472136,(edge&2u)!=0u);
     }
     planes[lane] = vec4<f32>(0.0);
     var near = 1e-5;
@@ -349,9 +407,7 @@ fn support(o: vec3<f32>, lane: u32, radius: f32) {
             let tri = triangles[h.index];
             var n = normalize(cross(tri.e1.xyz,tri.e2.xyz));
             if (dot(n,axis)<0.0) { n = -n; }
-            if (all(abs(n)<vec3<f32>(0.9999))) {
-                planes[lane] = vec4<f32>(n,h.distance*dot(n,axis));
-            }
+            planes[lane] = vec4<f32>(n,h.distance*dot(n,axis));
             break;
         }
         near = h.distance;
@@ -402,6 +458,14 @@ fn samePlane(a: vec4<f32>, b: vec4<f32>) -> bool {
 fn confirmedPlane(lane: u32) -> bool {
     let a = planes[lane];
     if (a.w==0.0) { return false; }
+    // Keep an off-axis partition even if its normal is axial. Only discard
+    // the plane when the corresponding centre ray already blocks it.
+    for (var k=0u; k<3u; k++) {
+        if (abs(a[k])>=0.9999) {
+            let side = select(k,k+3u,a[k]<0.0);
+            if (reach[side]<=a.w+0.0001*max(1.0,a.w)) { return false; }
+        }
+    }
     for (var i=0u;i<SUPPORT_RAYS;i++) {
         if (i!=lane && samePlane(a,planes[i])) { return i>lane; }
     }
@@ -454,15 +518,12 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     var c = vec4<f32>(0.0);
     let cell = (cfg.hi-cfg.lo)/vec3<f32>(max(r-vec3<u32>(1u),vec3<u32>(1u)));
     let radius = length(cell);
-    var prev: SH;
-    var phase = 0u;
+    // The queue is a permutation until the next edit. A dispatch may
+    // straddle a sweep boundary even when the budget is smaller than count.
+    let phase = (cfg.visited+slot)/count;
     if (filtered && slot<cfg.budget) {
-        prev = probes[k+count];
-        phase = u32(prev.green.w);
         if (lane<SUPPORT_RAYS) { support(at,lane,radius); }
     }
-    // Finish all reads of previous history before lane zero publishes.
-    storageBarrier();
     workgroupBarrier();
     var origin = at;
     if (filtered && slot<cfg.budget) { origin = radiance_origin(at,cell); }
@@ -479,7 +540,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 // Each pair turns the same lattice by a half turn.
                 // The horizontal moments cancel in a uniform field.
                 // Tilt pairs independently to break up latitude bands.
-                let pair = (k%257u)*2u+phase/2u;
+                let pair = (k%257u)*((cfg.sweeps+1u)/2u)+phase/2u;
                 let angle = 2.39996323*f32(pair);
                 let turn = select(1.0,-1.0,(phase&1u)!=0u);
                 let u = cos(angle)*turn;
@@ -516,22 +577,16 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
             let pos = vec3<f32>(reach[0],reach[1],reach[2]);
             let neg = vec3<f32>(reach[3],reach[4],reach[5]);
             let walls = blockerPlanes(radius);
-            var samples = 1.0;
-            if (prev.red.w>0.0 && all(walls==prev.blue) &&
-                all(abs(pos-prev.red.xyz)<vec3<f32>(0.01)) &&
-                all(abs(neg-prev.green.xyz)<vec3<f32>(0.01))) {
+            // A new scene starts with a fresh sample. Within that scene
+            // every sample counts, even a lone hit on a small bright lamp.
+            let samples = f32(phase+1u);
+            if (phase>0u) {
                 let old = probes[k];
-                let a0 = vec3<f32>(old.red.x,old.green.x,old.blue.x);
-                let a1 = vec3<f32>(result.red.x,result.green.x,result.blue.x);
-                // Discard stale lighting after abrupt light changes.
-                if (all(min(a0,a1)>=0.2*max(a0,a1))) {
-                    samples = min(prev.red.w+1.0,4.0);
-                    result.red = mix(old.red,result.red,1.0/samples);
-                    result.green = mix(old.green,result.green,1.0/samples);
-                    result.blue = mix(old.blue,result.blue,1.0/samples);
-                }
+                result.red = mix(old.red,result.red,1.0/samples);
+                result.green = mix(old.green,result.green,1.0/samples);
+                result.blue = mix(old.blue,result.blue,1.0/samples);
             }
-            probes[k+count] = SH(vec4<f32>(pos,samples),vec4<f32>(neg,f32((phase+1u)%4u)),walls);
+            probes[k+count] = SH(vec4<f32>(pos,samples),vec4<f32>(neg,f32((phase+1u)%cfg.sweeps)),walls);
         }
         probes[k] = result;
     }

@@ -1,7 +1,7 @@
 # Dynamic diffuse lighting
 
 The room demo derives its lighting geometry from the submitted meshes.
-By default, Vulkan runs three diffuse bounces on the GPU. Other backends
+By default, Vulkan, DX12 and Metal run three diffuse bounces on the GPU. Other backends
 run the same paths on the CPU. From the render module, run
 
 ```sh
@@ -43,7 +43,7 @@ GOD3_GFX_BACKEND=vulkan go run -tags trogon_rayquery ./dynamicgi/cmd/room -repor
 The demo stops if hardware traversal was requested and the renderer
 fell back to compute. Select the diffuse path independently with
 `-gi gpu`, `-gi cpu`, or `-gi proxy`. The first two support `-bounces 1`
-through `-bounces 8`. The Vulkan test reads back probe coefficients for
+through `-bounces 8`. The native tests read back probe coefficients for
 comparison with the CPU and checks the rendered wall colors and partition.
 The [ray tracing guide](../docs/animated-rays.md) covers application setup
 and fallback behavior.
@@ -57,6 +57,7 @@ lights and animation poses already supplied by the engine.
 ```go
 cfg.DynamicGI = render.GIConfig{
     Enabled: true, Quality: "medium", Rays: 64, Bounces: 3, ProbeBudget: 32,
+    Sweeps: 4,
 }
 r, err := render.New(dev, cfg)
 ```
@@ -65,18 +66,35 @@ Use the normal `r.Render(packet)` loop. `r.GIProgress()` reports remaining
 probe visits and whether automatic updates ran on the last frame.
 `r.Settled(revision)` includes those visits in `PendingProbes`. Hold a
 scene still while waiting for a converged capture. Automatic GI skips
-meshes and materials destroyed after the packet was extracted. On Vulkan
-with built-in passes, each changed scene schedules four sweeps. Each pair
+meshes and materials destroyed after the packet was extracted. With built-in
+passes on Vulkan, DX12 or Metal, each changed scene schedules four sweeps
+by default. Set `Sweeps` from 1 to 16. Each pair
 rotates the ray set by half a turn to cancel directional bias in uniform
 lighting. The second pair uses a different tilt to sample between the
-first pair's latitudes. A large color or blocker change discards old
-samples. A converged scene stops submitting probe work until an input changes.
+first pair's latitudes. Each probe replaces its previous lighting on the
+first visit after an edit. Subsequent visits average all samples from
+the new scene, including rare hits on small emitters. An unchanged
+scene stops submitting work after `Sweeps × probe count` visits. Each
+dispatch can visit a given probe at most once. Repeated edits keep the
+cursor moving but can prevent averaging.
 
-For each updated probe, 26 visibility rays point along the six axes,
-twelve edge diagonals and eight corner diagonals. Edge rays help detect
-short partitions missed by the corner rays. The renderer keeps the six
-axis distances and up to four nearest angled planes confirmed by at least
-two rays each within one cell diagonal. A probe contributes less light
+Escaping rays collect environment radiance. The tracer samples mip zero
+of `Environment.IBL` when supplied, otherwise the procedural sky or the
+uniform ambient color of the sun. `Environment.Intensity` scales this
+light. A ray that first bounces off a colored surface and then escapes
+needs at least two path steps. The default is three, and `Bounces` allows
+one through eight. Direct sunlight still uses shadow rays. Set
+`DisableSky: true` to isolate lamps and emissive surfaces. Cube lookup
+uses bilinear filtering within each face, and the procedural gradient
+matches the environment capture. Volumetric clouds and fog stay outside
+the probe calculation.
+
+Each updated probe traces 50 visibility rays. Six follow axes, twelve
+follow edge diagonals and eight follow corner diagonals. The other 24
+use slopes of 2 to 1 between axes to detect short, angled partitions. The renderer keeps the six
+axis distances and up to four nearby planes confirmed by at least
+two rays each within one cell diagonal. An axis-aligned partition that
+misses the center ray can still be detected by two angled rays. A probe contributes less light
 across any of its planes. Each blocker uses a 20-bit octahedral normal
 and a 10-bit distance relative to the cell diagonal, so the history
 remains 48 bytes per probe. Small blockers between rays and additional
@@ -96,7 +114,7 @@ reflections and refraction. Use `r.SetGIAbsorption` to set the RGB
 attenuation coefficients of a [glass material](glass.md).
 
 ```sh
-GOD3_GFX_BACKEND=vulkan go run ./dynamicgi/cmd/room -gi automatic -out /tmp/automatic
+go run ./dynamicgi/cmd/room -gi automatic -out ./automatic
 ```
 
 Automatic mode captures combined lighting. Use `-gi gpu` for reports or
@@ -142,6 +160,10 @@ pixel edits are invisible to the cache. Delete entries on unload.
 Create one scene per volume.
 Supply optional static SH coefficients in the volume, excluding the
 dynamic lamps and emissive surfaces that the tracer will account for.
+For manual CPU and GPU scenes, set `src.Sky = true` to include the
+environment. Leave it off if the baseline already contains sky light.
+`src.Sweeps` applies only to `Scene.ComputeFiltered`. Ordinary `Compute`
+and `Update` visit each probe once after an edit.
 
 ```go
 scene, err := dynamicgi.NewScene(gfx.IrradianceVolume{
@@ -346,6 +368,73 @@ between local edits and age order. Each sweep still covers the whole grid
 because indirect paths can carry changes beyond a light’s direct range.
 No update reads coefficients back to the host.
 
-Visibility uses both the receiver and its normal-biased sample. When a grid node almost touches a surface, radiance rays start up to eight percent of a cell or eight centimeters away along a measured clear axis. The shift stops at a quarter of the distance to the opposite blocker. Visibility stays anchored at the grid node. This helps a thin wall block a bright
-probe even when the offset alone would cross the wall. Short obstacles
-that the visibility rays miss remain a limitation.
+Visibility uses both the receiver and its normal-biased sample. The
+offset grows from 45 to 70 percent of a cell in dense grids so a curved
+receiver can reach probes just outside its surface. The receiver check
+keeps its original side of the wall even when the offset crosses a probe.
+When a grid node almost touches a surface, radiance rays start up to
+eight percent of a cell or eight centimeters away along a measured
+clear axis. The shift stops at a quarter of the distance to the opposite
+blocker. Visibility stays anchored at the grid node. Small obstacles
+between visibility rays remain a limitation.
+
+Filtered interpolation uses each corner's trilinear weight and its
+visibility separately. A curved surface near a cell boundary can see
+only a small part of a bright corner. That corner retains its light
+while it is visible. The shader fades indirect light when the weighted
+mean visibility falls below 10 percent, with a 1 percent floor on the
+total interpolation weight to keep a vanishing corner from dominating.
+This correction reuses the same eight probes and leaves the shadow
+edge and direct lighting in place.
+
+Use the [native graphics checks](../cmd/qualify/README.md) to test dark
+spots on the sphere, shadow contrast, colored reflections and light leakage
+on Vulkan, DirectX 12 and Metal. To run just these tests from the render
+module, set `GOD3_GFX_BACKEND` to `vulkan`, `dx12` or `metal` and select the
+matching prefix. For example, on an Apple silicon Mac run
+
+```sh
+GOD3_GFX_BACKEND=metal go test -count=1 -run '^TestMetal(AutomaticRoom|MeshLighting|GIReceiverVisibility|DiagonalPartition)$' -v . ./dynamicgi/cmd/room
+```
+
+To verify live vertex streams, wind, animated triangles, motion history and
+the fallback for devices that cannot build the probe tree on the GPU, run
+
+```sh
+GOD3_GFX_BACKEND=metal go test -count=1 -run '^TestMetal(DeformationStream|DeformStreams|WindDeformation|PosePlaybackGI|PosePlaybackMotion|PosePlaybackHostTree)$' -v . ./dynamicgi
+```
+
+## Automatic geometry and faster lighting transitions
+
+Two independent options tune the work done by the automatic renderer.
+
+```go
+cfg.DynamicGI = render.GIConfig{
+    Enabled: true, Quality: "low", Rays: 24, Bounces: 2,
+    AutoProxies: true, ProbeBudget: 16, BurstProbeBudget: 32,
+}
+```
+
+An authored `FramePacket.GIProxies` list takes precedence. Otherwise
+`AutoProxies` reuses the coarsest baked LOD for eligible rigid geometry.
+For a single-submesh model with at least 256 triangles and no baked LOD,
+it clusters connected interior edges once in local space. It pins open
+edges, checks winding and keeps the original if total area changes by
+more than 15 percent or savings fall below 20 percent. The result shares
+the source vertices and UVs. Moving rigid instances reuse the same index
+list. Animated meshes, translucent and masked surfaces, wind and live
+vertex streams retain full geometry. Author a custom model for thin
+interiors or highly detailed scenes where an approximate surface could
+leak light. The first use includes CPU generation cost.
+
+`BurstProbeBudget` raises the update limit for one sweep after a sun
+direction change of about ten degrees or a substantial change in sun or
+aggregate lamp color and intensity. The comparison spans up to eight
+updates. A new large change extends the sweep. Further visits up to
+`Sweeps` use the regular budget. A zero burst budget leaves the usual fixed limit in place.
+`renderer.GIWork()` reports the latest budget, counts of authored and
+simplified instances, and estimated triangle savings.
+
+Use `GOD3_GFX_BACKEND=vulkan go test -run 'TestGIProxy|TestGILightingBurst|TestVulkanGIProxyBurst' .`
+from the render module to check seams, moving instances, shared cutout
+materials, probe scheduling and explicit proxy precedence.

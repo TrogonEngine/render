@@ -18,6 +18,9 @@ type lensHistory struct {
 func (h *lensHistory) fill(f *gpuFrame, v *gfx.View, frame uint64) bool {
 	l := v.Lens
 	f.Grade = mgl32.Vec4{0, min(1, max(-1, l.Contrast)), min(1, max(-1, l.Vibrance))}
+	if l.SkinDiffusion {
+		f.Grade[3] = 1
+	}
 	if l.FocusDistance > 0 && l.DefocusPixels > 0 {
 		f.Defocus = mgl32.Vec4{l.FocusDistance, min(12, l.DefocusPixels)}
 	}
@@ -64,12 +67,17 @@ type motionLens struct {
 }
 
 func (r *Renderer) motionLensGroup(t *viewTargets, lens bool) (gfx.BindGroupID, error) {
-	b := r.postBindings(t, t.taa.velocity)
-	cache := &t.taa.blur[0]
+	return r.layerLensGroup(t, lens, t.hdr, t.taa.velocity, &t.taa.blur)
+}
+
+func (r *Renderer) layerLensGroup(t *viewTargets, lens bool, hdr, velocity gfx.TextureID, groups *[2]motionLens) (gfx.BindGroupID, error) {
+	b := r.postBindings(t, velocity)
+	b.Hdr = hdr
+	cache := &groups[0]
 	if t.volume.pipe != 0 {
 		b.AirBuffer = t.volume.air
 		if h := t.volume.filter; h != nil && h.pipe != 0 {
-			cache = &t.taa.blur[h.write]
+			cache = &groups[h.write]
 			b.AirBuffer = h.frames[h.write].color
 		}
 	}

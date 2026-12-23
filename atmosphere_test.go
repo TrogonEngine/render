@@ -35,6 +35,11 @@ func newStage(t testing.TB, w, h int, cfg Config) *stage {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newStageOnDevice(t, dev, w, h, cfg)
+}
+
+func newStageOnDevice(t testing.TB, dev gfx.Device, w, h int, cfg Config) *stage {
+	t.Helper()
 	cfg.Logger, cfg.ShadowSize, cfg.ProbeSize = quietLogger(), 256, 16
 	r, err := New(dev, cfg)
 	if err != nil {

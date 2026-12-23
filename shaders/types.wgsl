@@ -56,8 +56,8 @@ struct Frame {
     gi_max: vec4<f32>,          // xyz box max
     gi_res: vec4<u32>,          // probes along x, y, z
     cascades: array<mat4x4<f32>, 4>,
-    // Shadow slots of point and spot lights: a spot takes one, a point
-    // light six (cube faces +X, -X, +Y, -Y, +Z, -Z).
+    // Spots use one slot or five local faces (+X, -X, +Y, -Y, +Z)
+    // for wide cones. Point lights use six world faces, ending with -Z.
     slots: array<mat4x4<f32>, 12>,
     slot_params: array<vec4<f32>, 12>, // x a, y b (distance = b / (depth + a)), z uv per unit of x/d, w light radius
     probes: array<Probe, 8>,
@@ -102,15 +102,25 @@ struct Frame {
     pixel_lights: u32,
     optical_blend: u32,
     fog_lamp_count: u32,
-    fog_lamps: array<Light,4>,
+    fog_lamps: array<Light,16>,
     ray_light_count: u32, // includes the off-camera tail of the light buffer
+    reservoir_bank: u32, // 0 disabled, 1 or 2 current write bank
+    reservoir_seed: u32,
     climate: vec4<f32>, // wetness, snow, puddles, seconds
     immersion: vec4<f32>, // extinction and submerged fraction
     water_tint: vec4<f32>, // inscatter and water level
     display: vec4<f32>, // white / peak, peak / 80, UI / 80
     optics: vec4<f32>, // distortion, glare, metering, curves enabled
     tone_curve: array<vec4<f32>,17>,
-    water_light: vec4<f32>, // caustic gain
+    fog_slots: array<vec4<u32>,4>, // four one-based shadow addresses per uniform row
+    iris: vec4<f32>, // blade count, rotation, roundness, horizontal squeeze
+    smoke_box: vec4<f32>,
+    smoke_side: u32,
+    ground_offset: u32, // end of the projector table in vec4s
+    ground_patch: vec4<f32>,
+    storms: array<vec4<f32>,4>,
+    precipitation: array<vec4<f32>,4>,
+    water_light: vec4<f32>, // caustic gain, rain intensity, puddle reflection gain
 };
 
 // A material's parameters: bind group 2.
@@ -124,7 +134,10 @@ struct Material {
     transmission: vec4<f32>, // RGB absorption per metre, w slab thickness
     surface: vec4<f32>,      // wetness, anisotropy, sheen, coating
     subsurface: vec4<f32>,   // RGB diffusion distances, w maximum
-    uv_sets: vec4<u32>,        // x: the textures that sample UV set 1 (gfx.TextureSet bits), y: virtual root tile width, or zero
+    uv_sets: vec4<u32>,        // x: UV1, y: virtual root, z: two-sided, w: packed coat (1), glass (2), strand (4), R8 coverage (8), iris recess in upper 16 bits
+    dielectric: vec4<f32>,     // RGB normal-incidence reflectance, transmission fraction
+    fibre: vec4<f32>,          // normalized sheen tint and roughness
+    coating: vec4<f32>,        // tangent rotation cos/sin, coat roughness, custom dielectric flag
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children
@@ -220,6 +233,9 @@ struct BlitPass {
 #ifdef SURFACE_DECALS
 // World-to-box rows, linear tint, angle ramp, receiver flag and channel bits.
 struct SurfaceBox {
+    region: vec4<f32>,
+    factors: vec4<f32>,
+    glow: vec4<f32>,
     inv0: vec4<f32>,
     inv1: vec4<f32>,
     inv2: vec4<f32>,

@@ -9,11 +9,17 @@ import (
 
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/gpu/fsr3"
+	"github.com/trogonengine/gpu/temporalsr"
 )
 
 type fidelityProvider struct {
-	r           *Renderer
-	lib         *fsr3.Library
+	r   *Renderer
+	lib interface {
+		Call(*fsr3.Frame) error
+		Close() error
+	}
+	backend     gfx.Backend
+	linear      bool
 	interpolate bool
 	views       map[int]*fidelityView
 }
@@ -25,6 +31,58 @@ type fidelityView struct {
 	output        [2]gfx.BindGroupID
 	pending       [3]gfx.SubmissionIndex
 	failed        bool
+}
+
+// PrepareXeSS registers Vulkan extension and feature requirements before
+// creating the window or device. Call release after creation, even on error.
+func PrepareXeSS(path string) (release func(), err error) { return temporalsr.PrepareXeSS(path) }
+
+// SetDLSS installs the NVIDIA Vulkan Super Resolution bridge.
+func (r *Renderer) SetDLSS(path string) error {
+	return r.setNativeScaler(path, "dlss", "NVIDIA DLSS", gfx.BackendVulkan, 0x10de)
+}
+
+// SetXeSS installs Intel XeSS-SR on a device created with PrepareXeSS.
+// Intel also supports compatible GPUs from other vendors.
+func (r *Renderer) SetXeSS(path string) error {
+	return r.setNativeScaler(path, "xess", "Intel XeSS", gfx.BackendVulkan, 0)
+}
+
+// SetMetalFX installs Apple's MetalFX temporal scaler.
+func (r *Renderer) SetMetalFX(path string) error {
+	return r.setNativeScaler(path, "metalfx", "Apple MetalFX", gfx.BackendMetal, 0)
+}
+
+func (r *Renderer) setNativeScaler(path, symbol, name string, backend gfx.Backend, vendor uint32) error {
+	if err := r.optionAllowed(name); err != nil {
+		return err
+	}
+	caps := r.Caps()
+	if r.aa != AATemporal || r.fsr() || caps.Backend != backend || (vendor != 0 && vendor != caps.VendorID) ||
+		(caps.DeviceType != gfx.DeviceIntegratedGPU && caps.DeviceType != gfx.DeviceDiscreteGPU) {
+		return fmt.Errorf("render: %s requires compatible %s hardware and temporal AA: %w", name, backend, gfx.ErrUnsupported)
+	}
+	var instance uintptr
+	if backend == gfx.BackendVulkan {
+		source, ok := r.dev.(interface{ VulkanScalerDevice() (uintptr, string) })
+		if !ok {
+			return gfx.ErrUnsupported
+		}
+		var prepared string
+		instance, prepared = source.VulkanScalerDevice()
+		if symbol == "xess" && (prepared == "" || path != prepared) {
+			return fmt.Errorf("render: create the Vulkan device with PrepareXeSS first: %w", gfx.ErrUnsupported)
+		}
+	}
+	lib, err := temporalsr.Open(path, symbol, instance)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return gfx.ErrUnsupported
+	}
+	if err != nil {
+		return err
+	}
+	p := &fidelityProvider{r: r, lib: lib, linear: true, backend: backend, views: make(map[int]*fidelityView)}
+	return p.install(TemporalAdapter{Name: name, Backend: backend, VendorID: vendor})
 }
 
 // SetFSR3 enables AMD FidelityFX Super Resolution 3 with optional optical
@@ -45,15 +103,6 @@ func (r *Renderer) SetFSR3(path string, generate bool) error {
 	if !r.Caps().Features.Has(required) {
 		return fmt.Errorf("render: device lacks FSR 3 storage image support (interpolation %t): %w", generate, gfx.ErrUnsupported)
 	}
-	keys := []gfx.PipelineKey{temporalKey(), r.scenePostKey(4|32, hdrFormat), fullscreenKey(fidelityShader, 1, gfx.FormatR32Float), fullscreenKey(fidelityShader, 2, hdrFormat), fullscreenKey(fidelityShader, 0, hdrFormat)}
-	if generate {
-		keys = append(keys, fullscreenKey(fidelityShader, 4, gfx.FormatRGBA8Unorm))
-	}
-	for _, key := range keys {
-		if _, err := r.cache.Get(key); err != nil {
-			return err
-		}
-	}
 	lib, err := fsr3.Open(path)
 	if errors.Is(err, errors.ErrUnsupported) {
 		return gfx.ErrUnsupported
@@ -61,8 +110,30 @@ func (r *Renderer) SetFSR3(path string, generate bool) error {
 	if err != nil {
 		return err
 	}
-	p := &fidelityProvider{r: r, lib: lib, interpolate: generate, views: make(map[int]*fidelityView)}
-	a := TemporalAdapter{Name: "AMD FSR 3", Backend: gfx.BackendVulkan, Features: required, Upscale: p.upscale}
+	p := &fidelityProvider{r: r, lib: lib, backend: gfx.BackendVulkan, interpolate: generate, views: make(map[int]*fidelityView)}
+	return p.install(TemporalAdapter{Name: "AMD FSR 3", Backend: gfx.BackendVulkan, Features: required})
+}
+
+func (p *fidelityProvider) motionFormat() gfx.TextureFormat {
+	if p.linear {
+		return gfx.FormatRG16Float
+	}
+	return hdrFormat
+}
+
+func (p *fidelityProvider) install(a TemporalAdapter) error {
+	r, lib, generate := p.r, p.lib, p.interpolate
+	keys := []gfx.PipelineKey{temporalKey(), r.scenePostKey(4|32, hdrFormat), fullscreenKey(fidelityShader, 1, gfx.FormatR32Float), fullscreenKey(fidelityShader, 2, p.motionFormat()), fullscreenKey(fidelityShader, 0, hdrFormat)}
+	if generate {
+		keys = append(keys, fullscreenKey(fidelityShader, 4, gfx.FormatRGBA8Unorm))
+	}
+	for _, key := range keys {
+		if _, err := r.cache.Get(key); err != nil {
+			_ = lib.Close()
+			return err
+		}
+	}
+	a.Upscale = p.upscale
 	if generate {
 		a.Generate = p.generate
 	}
@@ -101,13 +172,13 @@ func (v *fidelityView) release(p *fidelityProvider) error {
 	return err
 }
 
-// The SDK caches VkImageViews and extents. A resize within a render target
+// The SDK caches native image handles and extents. A resize within a render target
 // bucket also needs a fresh context and a cut.
 func (p *fidelityProvider) prepare(ctx *gfx.PassContext, t *viewTargets) (*fidelityView, error) {
 	r := p.r
 	proj := ctx.View.Proj
-	if proj[11] != -1 || proj[10] != 0 || proj[14] <= 0 || proj[5] <= 0 || r.frame.Display[1] > 0 || t.w > t.nativeW || t.h > t.nativeH {
-		return nil, fmt.Errorf("render: FSR 3 requires SDR and infinite reverse-Z perspective: %w", gfx.ErrUnsupported)
+	if proj[11] != -1 || proj[10] != 0 || proj[14] <= 0 || proj[5] <= 0 || (!p.linear && r.frame.Display[1] > 0) || t.w > t.nativeW || t.h > t.nativeH {
+		return nil, fmt.Errorf("render: %s cannot use this projection, output or scale: %w", r.adapter.Name, gfx.ErrUnsupported)
 	}
 	if err := r.ensureVelocity(t); err != nil {
 		return nil, err
@@ -177,13 +248,17 @@ func (p *fidelityProvider) prepare(ctx *gfx.PassContext, t *viewTargets) (*fidel
 
 func (v *fidelityView) allocate(p *fidelityProvider) error {
 	r := p.r
-	for i, label := range []string{"fsr3.scene", "fsr3.depth", "fsr3.velocity", "fsr3.upscaled", "fsr3.midpoint"} {
+	for i, suffix := range []string{".scene", ".depth", ".velocity", ".upscaled", ".midpoint"} {
+		label := r.adapter.Name + suffix
 		if i == 4 && !p.interpolate {
 			break
 		}
 		w, h, format := v.f.Width, v.f.Height, hdrFormat
 		if i == 1 {
 			format = gfx.FormatR32Float
+		}
+		if i == 2 {
+			format = p.motionFormat()
 		}
 		if i >= 3 {
 			w, h = v.f.OutWidth, v.f.OutHeight
@@ -216,6 +291,9 @@ func (p *fidelityProvider) draw(c *gfx.CommandList, d TemporalDispatch, flag uin
 	if flag == 1 || flag == 2 {
 		w, h = d.InputWidth, d.InputHeight
 	}
+	if flag == 2 {
+		format = p.motionFormat()
+	}
 	if flag == 1 {
 		format = gfx.FormatR32Float
 	}
@@ -223,7 +301,7 @@ func (p *fidelityProvider) draw(c *gfx.CommandList, d TemporalDispatch, flag uin
 	if err != nil {
 		return err
 	}
-	c.BeginPass(gfx.RenderPassDesc{Label: "fsr3.convert", Color: gfx.ColorAttachment{Target: target, Load: gfx.LoadClear}, Width: w, Height: h})
+	c.BeginPass(gfx.RenderPassDesc{Label: "temporal.convert", Color: gfx.ColorAttachment{Target: target, Load: gfx.LoadClear}, Width: w, Height: h})
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, d.FrameGroup)
 	c.SetBindGroup(groupTemporalPass, group)
@@ -246,7 +324,7 @@ func (p *fidelityProvider) upscale(c *gfx.CommandList, d TemporalDispatch) error
 	}
 	f.JitterX = -d.Jitter[0] * float32(d.InputWidth) * .5
 	f.JitterY = d.Jitter[1] * float32(d.InputHeight) * .5
-	c.Native(gfx.NativeCompute{Backend: gfx.BackendVulkan, Storage: v.images, Record: func(physical, device, command uintptr, images []uintptr) error {
+	c.Native(gfx.NativeCompute{Backend: p.backend, Storage: v.images, Record: func(physical, device, command uintptr, images []uintptr) error {
 		f.GPU, f.Device, f.Command = uint64(physical), uint64(device), uint64(command)
 		for i, id := range images {
 			f.Images[i] = uint64(id)

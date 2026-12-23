@@ -85,15 +85,24 @@ struct MotionOut {
 #else
     let uv = v.uv;
 #endif
-    let alpha = material.base_color.a*v.alpha*textureSample(base_color_tex,material_sampler,uv).a;
+    let alpha = material.base_color.a*v.alpha*material_alpha(uv);
     if (material.alpha.z>0.5 && alpha<material.alpha.x) || cell_hidden(v.clip.xy,v.fade) {discard;}
-    // Very faint glass leaves the opaque surface in control.
+    // Very faint coverage leaves the opaque surface in control.
     if (material.alpha.z<0.0 && alpha<0.25) {discard;}
-    if v.previous.w<=0.0 {return vec4<f32>(0.0,0.0,0.0,-1.0);}
+    let tag = select(1.0,clamp(sqrt(v.clip.z),0.0001,0.999),material.alpha.z<0.0);
+#ifdef WEIGHTED_MOTION
+    let coverage = clamp(alpha,0.0,1.0);
+    let density = -log(max(1.0-coverage,0.00001));
+    if v.previous.w<=0.0 {return vec4<f32>(0.0,0.0,density,0.0);}
+#else
+    // A newly visible pane still seeds its own depth for the next frame.
+    if v.previous.w<=0.0 {return vec4<f32>(0.0,0.0,0.0,-tag);}
+#endif
     let old=v.previous.xyz/v.previous.w;
     let now=v.clip.xy*frame.viewport.zw*vec2<f32>(2.0,-2.0)+vec2<f32>(-1.0,1.0)-frame.temporal_jitter.xy;
-    // Opaque validity is 1. A positive fraction also carries the
-    // current depth of a surface missing from the opaque depth buffer.
-    let tag = select(1.0,clamp(sqrt(v.clip.z),0.0001,0.999),material.alpha.z<0.0);
+#ifdef WEIGHTED_MOTION
+    return vec4<f32>((old.xy-now)*coverage,density,coverage);
+#else
     return vec4<f32>(old.xy-now,old.z,tag);
+#endif
 }

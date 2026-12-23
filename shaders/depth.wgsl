@@ -49,7 +49,7 @@ fn fs_mask(in: DepthOut) {
 #else
     let uv = in.uv;
 #endif
-    let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, uv).a;
+    let a = material.base_color.a * in.color.a * material_alpha(uv);
     if ((material.alpha.z > 0.5 && a < material.alpha.x) || cell_hidden(in.clip.xy, in.fade)) {
         discard;
     }

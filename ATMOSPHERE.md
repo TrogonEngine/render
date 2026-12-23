@@ -87,6 +87,8 @@ For large single-camera views, `render.Config{SeparateShadowCasters: true}` sepa
 
 Set `Config.TemporalAtmosphere` to `true` to reduce grain in half-resolution fog and clouds. Each view reuses samples from earlier frames, independently of scene anti-aliasing. Set `Lens.Cut` on the first frame after a camera cut to discard the previous view’s history.
 
+During a day cycle, the filter gradually reduces reuse as the sun turns or the medium changes. A sudden change in sunlight, a large density jump or switching sun shafts on or off clears the history. A rotating spotlight can still move through fog without resetting the whole view. The filter compares the incoming light and transmission at each pixel before clamping the previous sample to the current neighbourhood. This lets the beam leave a patch of mist without leaving a bright trail.
+
 ## Wind and foliage
 
 Set the field on each frame packet. One field supports up to four finite corridors. The example sends a gust through a valley extending down the negative Z axis.

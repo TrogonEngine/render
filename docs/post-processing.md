@@ -78,6 +78,10 @@ focus or nil for manual distance. The film gate and lens use mm, focus
 uses metres and shutter uses seconds. Exposure is relative to f/2.8,
 1/48 second and ISO 100. The camera uses reverse Z.
 
+Set `FilmCamera.Iris` before calling `Apply` to control blade shape and
+anamorphic bokeh. The [aperture and spectral tracing guide](high-end-rendering.md#aperture-and-spectral-tracing)
+shows how to use the same lens for an offscreen reference frame.
+
 ## Linear scRGB
 
 Set `window.Config.ScRGB` to require a Vulkan RGBA16F swapchain with
@@ -96,3 +100,6 @@ highlights. To preserve the SDR filmic shoulder, add an ordinary 8-bit
 offscreen view alongside the HDR surface. TestVulkanSurfaceLevels checks
 the two views and the independent UI level on a GPU texture. The window
 command above checks the negotiated format and submitted surface frames.
+
+For a 10-bit PQ target, follow the [HDR10 output guide](high-end-rendering.md#hdr10-output).
+Both display modes use the same paper white, peak and UI settings.

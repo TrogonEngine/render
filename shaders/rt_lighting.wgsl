@@ -3,7 +3,7 @@
 
 // A secondary hit can be behind the eye. Test the view's resident light
 // records in world space, including the tail omitted from raster clusters.
-fn reflected_local(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
+fn local_target(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
     let at = rt_lights[k].position_range;
     let delta = at.xyz - p;
     let d2 = max(dot(delta, delta), 0.0001);
@@ -27,9 +27,9 @@ fn reflected_local(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f
         let off = delta + right * uv.x + up * uv.y;
         f = dot(off,off) / (at.w * at.w);
         if (f >= 1.0) { return vec3<f32>(0.0); }
-        let corners = area_corners(-delta, right, up, kind, n, eye);
+        let polygon = area_shape(-delta, right, up, kind, n, eye);
         let identity = mat3x3<f32>(vec3<f32>(1,0,0),vec3<f32>(0,1,0),vec3<f32>(0,0,1));
-        factor = area_form_factor(identity, corners, select(4u,8u,kind >= 4u), front);
+        factor = area_form_factor(identity, polygon, front);
     } else if (kind == 1u) {
         let cone = rt_lights[k].cone.xy;
         let spot = clamp((dot(-dir, shape.xyz) - cone.x) * cone.y, 0.0, 1.0);
@@ -37,17 +37,27 @@ fn reflected_local(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f
     }
     if kind<2u {factor *= beam_attenuation(rt_lights[k],dir);}
     if (f >= 1.0 || factor <= 0.0) { return vec3<f32>(0.0); }
-    let radiance = rt_lights[k].color_shadow;
-    if (radiance.w >= 0.0) {
+    let fade = 1.0 - f*f;
+    return rt_lights[k].color_shadow.rgb * (factor * fade * fade);
+}
+
+fn local_visibility(k: u32, p: vec3<f32>, n: vec3<f32>) -> f32 {
+    if (rt_lights[k].color_shadow.w >= 0.0) {
+        let at = rt_lights[k].position_range;
         let origin = p + n * 0.001;
         let beam = at.xyz - origin;
         let extent = length(beam);
         if (extent > 0.001) {
-            factor *= visibility(origin, beam / extent, extent - 0.001, false);
+            return visibility(origin, beam / extent, extent - 0.001, false);
         }
     }
-    let fade = 1.0 - f*f;
-    return radiance.rgb * (factor * fade * fade);
+    return 1.0;
+}
+
+fn reflected_local(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
+    let value = local_target(k,p,n,eye);
+    if (!any(value>vec3<f32>(0.0))) {return value;}
+    return value * local_visibility(k,p,n);
 }
 
 fn reflected_ambient(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {

@@ -11,8 +11,11 @@ func opticalKey() gfx.PipelineKey {
 // Explicit layers and arbitrary material shaders require their authored
 // ordering. Decide before uploading the frame so every fragment agrees.
 func (r *Renderer) canAccumulate(p *gfx.FramePacket) bool {
+	if r.hasRefractivePanes(2) {
+		return false
+	}
 	for _, b := range r.blended {
-		if m, ok := r.material(b.material); !ok || m.lit.Shader != LitShader {
+		if m, ok := r.material(b.material); !ok || (!m.builtinPBR() && m.lit.Shader != cableShader) {
 			return false
 		}
 	}
@@ -67,7 +70,7 @@ func (r *Renderer) drawOptical(ctx *gfx.PassContext) error {
 			continue
 		}
 		c.SetPipeline(pipe)
-		c.SetBindGroup(2, mat.group)
+		c.SetBindGroup(2, mat.colorGroup(false))
 		mode := drawDirect
 		if r.resident.indirect(b) {
 			mode = drawCulled

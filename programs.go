@@ -11,36 +11,38 @@ const (
 	// LitShader is the built-in opaque material shader: metallic-roughness
 	// PBR with shadows, image-based lighting, room probes and ambient
 	// occlusion (lit.wgsl). Materials with Shader "" use it.
-	LitShader        = "god3.pbr"
-	pickShader       = "god3.pick"
-	pickMaskShader   = "god3.pick_mask"
-	depthShader      = "god3.depth"
-	depthMaskShader  = "god3.depth_mask"
-	shadowShader     = "god3.shadow"
-	shadowMask       = "god3.shadow_mask"
-	shadowClear      = "god3.shadow_clear"
-	ssaoShader       = "god3.ssao"
-	skyShader        = "god3.sky"
-	opticalShader    = "trogon.optical"
-	refractionShader = "god3.refraction"
-	volumeShader     = "god3.atmosphere"
-	temporalShader   = "trogon.temporal"
-	airFilterShader  = "trogon.air_filter"
-	spatialShader    = "trogon.spatial"
-	tonemapShader    = "god3.tonemap"
-	tonemapMSShader  = "trogon.tonemap_ms"
-	rtShader         = "god3.rt_trace"
-	cullShader       = "god3.cull"
-	hzbShader        = "god3.hzb"
-	rtResolveAO      = "god3.rt_resolve_ao"
-	rtResolveRefl    = "god3.rt_resolve_refl"
-	bloomDownShader  = "god3.bloom_down"
-	bloomUpShader    = "god3.bloom_up"
-	envSkyShader     = "god3.env_sky"
-	envSpecShader    = "god3.env_prefilter"
-	envIrrShader     = "god3.env_irradiance"
-	errorShader      = "god3.error"
-	blitShader       = "god3.blit"
+	LitShader           = "god3.pbr"
+	pickShader          = "god3.pick"
+	pickMaskShader      = "god3.pick_mask"
+	depthShader         = "god3.depth"
+	depthMaskShader     = "god3.depth_mask"
+	shadowShader        = "god3.shadow"
+	shadowMask          = "god3.shadow_mask"
+	shadowClear         = "god3.shadow_clear"
+	ssaoShader          = "god3.ssao"
+	skyShader           = "god3.sky"
+	motionResolveShader = "trogon.motion.resolve"
+	layerShader         = "trogon.temporal.layers"
+	opticalShader       = "trogon.optical"
+	refractionShader    = "god3.refraction"
+	volumeShader        = "god3.atmosphere"
+	temporalShader      = "trogon.temporal"
+	airFilterShader     = "trogon.air_filter"
+	spatialShader       = "trogon.spatial"
+	tonemapShader       = "god3.tonemap"
+	tonemapMSShader     = "trogon.tonemap_ms"
+	rtShader            = "god3.rt_trace"
+	cullShader          = "god3.cull"
+	hzbShader           = "god3.hzb"
+	rtResolveAO         = "god3.rt_resolve_ao"
+	rtResolveRefl       = "god3.rt_resolve_refl"
+	bloomDownShader     = "god3.bloom_down"
+	bloomUpShader       = "god3.bloom_up"
+	envSkyShader        = "god3.env_sky"
+	envSpecShader       = "god3.env_prefilter"
+	envIrrShader        = "god3.env_irradiance"
+	errorShader         = "god3.error"
+	blitShader          = "god3.blit"
 )
 
 // Feature keys of [LitShader], as bits of [gfx.PipelineKey.Features].
@@ -51,10 +53,12 @@ const (
 	LitNormalMap
 	// LitAlphaMask discards texels below the material's alpha cutoff.
 	LitAlphaMask
+	// LitThinGlass blends a pair of reflecting interfaces over the scene.
+	LitThinGlass
 )
 
 // litFeatures are the names of LitShader's feature bits, in bit order.
-func litFeatures() []string { return []string{"UNLIT", "NORMAL_MAP", "ALPHA_MASK"} }
+func litFeatures() []string { return []string{"UNLIT", "NORMAL_MAP", "ALPHA_MASK", "THIN_GLASS"} }
 
 // Formats of the renderer's own targets.
 const (
@@ -206,13 +210,13 @@ func builtinPrograms() []builtinProgram {
 	rtGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.rtResolvePass} }
 	return []builtinProgram{
 		{LitShader, "lit.wgsl", "vs_main", "fs_main", meshGroups, true, litFeatures()},
-		{motionShader, "motion.wgsl", "vs_main", "fs_main", meshGroups, true, nil},
+		{motionShader, "motion.wgsl", "vs_main", "fs_main", meshGroups, true, []string{"WEIGHTED_MOTION"}},
 		{pickShader, "pick.wgsl", "vs_main", "fs_main", meshGroups, true, nil},
 		{pickMaskShader, "pick.wgsl", "vs_main", "fs_mask", meshGroups, true, nil},
 		{depthShader, "depth.wgsl", "vs_main", "", meshGroups, true, nil},
 		{depthMaskShader, "depth.wgsl", "vs_main", "fs_mask", meshGroups, true, nil},
 		{shadowShader, "shadow.wgsl", "vs_main", "", shadowGroups, true, nil},
-		{shadowMask, "shadow.wgsl", "vs_main", "fs_mask", shadowGroups, true, nil},
+		{shadowMask, "shadow.wgsl", "vs_main", "fs_mask", shadowGroups, true, []string{"CABLE"}},
 		{shadowClear, "shadow_clear.wgsl", "vs_main", "", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.shadowPass}
 		}, false, nil},
@@ -225,6 +229,12 @@ func builtinPrograms() []builtinProgram {
 		{airFilterShader, "air_filter.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.airFilterPass}
 		}, false, nil},
+		{motionResolveShader, "motion_resolve.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
+		}, false, nil},
+		{layerShader, "temporal_layers.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass, l.postPass}
+		}, false, []string{"COMPOSE", "DUAL", "RESET_LAYER", "MERGE_MOTION", "EXTRA_PAIR"}},
 		{opticalShader, "optical.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
 		}, false, nil},
@@ -368,7 +378,7 @@ func (r *Renderer) tonemapKey(out gfx.TextureFormat) gfx.PipelineKey {
 
 func tonemapKey(out gfx.TextureFormat, fxaa bool) gfx.PipelineKey {
 	var f uint32
-	if !out.IsSRGB() && out != hdrFormat {
+	if !out.IsSRGB() && out != hdrFormat && out != gfx.FormatRGB10A2Unorm {
 		f = 1 // SRGB_OUT: encode in the shader
 	}
 	if fxaa {

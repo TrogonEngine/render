@@ -227,7 +227,7 @@ func TestAreaLightClusters(t *testing.T) {
 		lb.reset()
 		lb.setView(view, proj)
 		lb.add(&l, -1, lightSpan(&l, view, proj, .1))
-		return len(lb.bins[0].hits)
+		return lb.bins[0].hitCount()
 	}
 	point := gfx.Light{Position: mgl32.Vec3{0, 1, 0}, Range: 1, Intensity: 1, Color: mgl32.Vec3{1, 1, 1}}
 	wide := point

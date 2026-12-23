@@ -12,9 +12,13 @@ import (
 // Exercise the GPU interpolation separately from tracing noise. The receiver
 // faces +Z. A thin blocker between the lit row and the receiver is closer
 // than the old normal bias. Moving that blocker must expose the same light.
-func TestVulkanGIReceiverVisibility(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
+func TestVulkanGIReceiverVisibility(t *testing.T) { checkGIReceiverVisibility(t, gfx.BackendVulkan) }
+func TestDX12GIReceiverVisibility(t *testing.T)   { checkGIReceiverVisibility(t, gfx.BackendDX12) }
+func TestMetalGIReceiverVisibility(t *testing.T)  { checkGIReceiverVisibility(t, gfx.BackendMetal) }
+
+func checkGIReceiverVisibility(t *testing.T, backend gfx.Backend) {
+	if os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s", backend)
 	}
 	s := newStage(t, 64, 64, Config{AntiAliasing: AAOff})
 	white := mgl32.Vec4{1, 1, 1, 1}
@@ -101,5 +105,44 @@ func TestVulkanGIReceiverVisibility(t *testing.T) {
 	}
 	if again, _ := read(); again != open {
 		t.Errorf("reopened %d, want %d", again, open)
+	}
+
+	// One unoccluded green corner has about 1.25% of the trilinear
+	// support here. It should stay bright despite the other seven
+	// probes being hidden. A fixed floor of 10% cuts most of its light.
+	for k := 1; k < 8; k++ {
+		if k < 4 {
+			putF32(history[k*48+8:], .5)
+		} else {
+			putF32(history[k*48+24:], .86)
+		}
+	}
+	red, corner := read()
+	// Hide the last green corner and move the red probes just within
+	// the smooth visibility fade. Normalizing all weak contributions to
+	// full brightness would reintroduce a leak through the partition.
+	putF32(history[8:], .5)
+	for k := 4; k < 8; k++ {
+		putF32(history[k*48+24:], .944)
+	}
+	faint, green := read()
+	t.Logf("one visible corner green %d, partially occluded red %d, open red %d", corner, faint, open)
+	if red > 25 || corner < open-15 || faint <= 0 || faint > 3*open/5 || green > 25 {
+		t.Errorf("sparse support and low visibility conflated: visible (%d,%d), fading (%d,%d)", red, corner, faint, green)
+	}
+	for k := range 4 {
+		putF32(history[k*48+8:], 5)
+		putF32(history[(k+4)*48+24:], 5)
+	}
+
+	// Close to the bright row, the biased sample passes the wall and
+	// the probe itself. The actual receiver remains behind the wall.
+	p.Instances[0].Transform = mgl32.Translate3D(0, 0, -2.25)
+	nearOpen, _ := read()
+	for k := 4; k < 8; k++ {
+		putF32(history[k*48+24:], .09)
+	}
+	if red, _ := read(); nearOpen < 130 || red > 25 {
+		t.Fatalf("normal bias crossed probe: open red %d, blocked red %d", nearOpen, red)
 	}
 }

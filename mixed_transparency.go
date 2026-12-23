@@ -42,8 +42,10 @@ type mixedBuffers struct {
 	indices        []int
 	frustum        instanceCamera
 	view           mgl32.Mat4
-	count, parts   int
+	count          int
 	world, pending bool
+	zeroBase       bool
+	parts          []gpuCasterBlock
 	commands       []uint32
 }
 
@@ -237,10 +239,9 @@ func (b *mixedBuffers) replay(r *Renderer, ctx *gfx.PassContext) (bool, error) {
 func (s *mixedTransparency) eligible(r *Renderer, ctx *gfx.PassContext, n int) bool {
 	limit := min(r.limits.MaxComputeWorkgroupsPerDimension, 1<<32-1)
 	if n < gpuCasterMinBatch || !r.resident.stream.enabled || r.resident.sortActive || s.failed ||
-		r.dev.Caps().Backend != gfx.BackendVulkan || !r.dev.Caps().Features.Has(gfx.FeatureIndirectFirstInstance) ||
-		r.limits.MaxComputeWorkgroupStorageSize < 16384 || limit == 0 ||
-		uint64(r.instCap)*(instanceStride/4) > 1<<32 || uint64(len(ctx.Packet.Instances))+uint64(len(r.quadLayers)) > 1<<32 ||
-		uint64(n)*instanceStride > r.cullLimit() || n > int(^uint(0)>>1)/64 {
+		!r.cameraSortSupported() ||
+		uint64(len(ctx.Packet.Instances))+uint64(len(r.quadLayers)) > 1<<32 ||
+		uint64(n) > uint64(r.instCap) || n > int(^uint(0)>>1)/64 {
 		return false
 	}
 	tiles := uint32((n + sortTileSize - 1) / sortTileSize)
@@ -293,6 +294,7 @@ func (s *mixedTransparency) encodeWorld(r *Renderer, ctx *gfx.PassContext) (bool
 		s.quads[q.mixedKey()] = len(s.groups)
 		s.groups = append(s.groups, mixedGroup{index: -1 - run})
 	}
+	s.plan.zeroBase = !r.dev.Caps().Features.Has(gfx.FeatureIndirectFirstInstance)
 	if !s.plan.fixed(n, len(s.groups), largest) {
 		return false, nil
 	}
@@ -345,6 +347,7 @@ func (s *mixedTransparency) encode(r *Renderer, ctx *gfx.PassContext, draws []tr
 	s.groups = s.groups[:0]
 	clear(s.quads)
 	group := -1
+	s.plan.zeroBase = !r.dev.Caps().Features.Has(gfx.FeatureIndirectFirstInstance)
 	s.plan.reset(n)
 	// The first n vectors hold depth keys and slots. A second table
 	// holds pairs of global material ID and rank within the local schedule.
@@ -411,6 +414,9 @@ func (s *mixedTransparency) encodePlan(r *Renderer, ctx *gfx.PassContext, n int,
 	if world {
 		header.Draw[0] = 1
 	}
+	if s.plan.zeroBase {
+		header.Draw[0] |= 2
+	}
 	header.Encode(s.blocks)
 	for i := range groups {
 		g := &groups[i]
@@ -444,7 +450,8 @@ func (s *mixedTransparency) encodePlan(r *Renderer, ctx *gfx.PassContext, n int,
 		return false, err
 	}
 	buf.pending = false
-	buf.world, buf.parts = world, parts
+	buf.world, buf.zeroBase = world, s.plan.zeroBase
+	buf.parts, s.plan.parts = s.plan.parts, buf.parts
 	buf.count = n
 	buf.commands, s.plan.commands = s.plan.commands, buf.commands
 	if r.resident.revision != 0 && len(ctx.Packet.Billboards) == 0 {
@@ -459,7 +466,7 @@ func (s *mixedTransparency) encodePlan(r *Renderer, ctx *gfx.PassContext, n int,
 
 func (s *mixedTransparency) dispatch(r *Renderer, ctx *gfx.PassContext, buf *mixedBuffers) {
 	buf.frustum, buf.view = r.cur.frustum, ctx.View.View
-	n, parts := buf.count, buf.parts
+	n, parts := buf.count, len(buf.parts)
 	tiles := uint32((n + sortTileSize - 1) / sortTileSize)
 	limit := min(r.limits.MaxComputeWorkgroupsPerDimension, 1<<32-1)
 	c := ctx.Cmds
@@ -492,6 +499,7 @@ func (buf *mixedBuffers) draw(r *Renderer, ctx *gfx.PassContext, groups []mixedG
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, r.cur.transparentGroup)
 	var bound gfx.PipelineID
+	part := 0
 	for i, id := range buf.commands {
 		g := &groups[id]
 		if bound != g.pipe {
@@ -499,17 +507,29 @@ func (buf *mixedBuffers) draw(r *Renderer, ctx *gfx.PassContext, groups []mixedG
 			bound = g.pipe
 		}
 		offset := uint64(i) * casterDrawBytes
+		var vertexOffset uint64
+		if buf.zeroBase {
+			// All commands in one cycle share a sorted slot. Exactly one
+			// material can draw that slot, with firstInstance always zero.
+			p := &buf.parts[part]
+			if uint32(i) == p.Span[2]+p.Span[3] {
+				part++
+				p = &buf.parts[part]
+			}
+			slot := p.Span[0] + (uint32(i)-p.Span[2])/p.Draw[0]
+			vertexOffset = uint64(slot) * instanceStride
+		}
 		if g.index < 0 {
 			c.SetBindGroup(2, r.quadRuns[-1-g.index].look)
 			// A preceding mesh can use group 3 for skin or morph data.
 			c.SetBindGroup(3, r.looks.sceneGroup(r.cur))
-			c.SetVertexBuffer(0, buf.output, 0)
+			c.SetVertexBuffer(0, buf.output, vertexOffset)
 			c.DrawIndirect(buf.args, offset)
 		} else {
-			c.SetBindGroup(2, g.mat.group)
+			c.SetBindGroup(2, g.mat.colorGroup(false))
 			r.bindShape(r.blended[g.index], g.mesh)
 			c.SetVertexBuffer(0, g.mesh.vbuf, 0)
-			c.SetVertexBuffer(1, buf.output, 0)
+			c.SetVertexBuffer(1, buf.output, vertexOffset)
 			c.SetIndexBuffer(g.mesh.ibuf, gfx.IndexUint32, 0)
 			c.DrawIndexedIndirect(buf.args, offset)
 		}

@@ -10,11 +10,11 @@ import (
 // Air history belongs to a view slot. Only the volume is accumulated.
 // Scene colour and moving objects are composited afterwards.
 type airHistory struct {
-	lamps                                 [4]gpuLight
-	camera                                lensHistory
-	fog, light, shafts, clouds, sun, haze mgl32.Vec4
-	layer, direction                      mgl32.Vec4
-	phase                                 float32
+	camera                   lensHistory
+	layer, direction, shafts mgl32.Vec4
+	sun                      mgl32.Vec3
+	density, clouds, haze    float32
+	phase                    float32
 }
 
 type airFrame struct {
@@ -92,31 +92,63 @@ func (h *airFilter) prepare(r *Renderer, t *viewTargets) error {
 	return nil
 }
 
+// A moving lamp only changes part of the image. The filter shader checks
+// that radiance locally. Reserve whole-view rejection for changes to the
+// medium or the main light. Gradually reduce reuse for faster time lapses.
+func (prev *airHistory) weight(next *airHistory) float32 {
+	if prev.direction[3] != next.direction[3] || prev.shafts[3] != next.shafts[3] ||
+		prev.layer.Sub(next.layer).LenSqr() > 4 {
+		return 0
+	}
+	// Relative squared differences work for both thin haze and dense fog.
+	// Crossing zero (enabling or disabling a layer) discards history.
+	change := func(a, b float32) float32 {
+		if a == b {
+			return 0
+		}
+		d := (a - b) / max(a, b)
+		return d * d
+	}
+	colorChange := func(a, b mgl32.Vec3) float32 {
+		return a.Sub(b).LenSqr() / max(1e-8, a.LenSqr(), b.LenSqr())
+	}
+	relative := max(change(prev.density, next.density), change(prev.clouds, next.clouds), change(prev.haze, next.haze),
+		colorChange(prev.sun, next.sun), colorChange(prev.shafts.Vec3(), next.shafts.Vec3()))
+	// Lose all confidence at a 20% change or about two degrees per frame.
+	turn := prev.direction.Sub(next.direction).LenSqr()
+	return .8 * max(0, 1-max(relative/(.2*.2), turn/(.035*.035)))
+}
+
 func (h *airFilter) fill(f *gpuFrame, v *gfx.View, frame uint64) {
 	prev := h.last
 	c := prev.camera
-	h.next = airHistory{lamps: f.FogLamps, camera: lensHistory{frame, v.View, v.Proj, v.Lens.Origin, f.Viewport, v.Target},
-		fog: f.AirColor, light: f.FogLight, shafts: f.SunShafts, clouds: f.CloudLayer, sun: f.SunColor, haze: f.Daylight, layer: f.FogLayer, direction: f.SunDir}
+	h.next = airHistory{camera: lensHistory{frame, v.View, v.Proj, v.Lens.Origin, f.Viewport, v.Target},
+		density: f.AirColor[3], shafts: f.SunShafts, clouds: f.CloudLayer[2], sun: f.SunColor.Vec3(), haze: f.Daylight[0], layer: f.FogLayer, direction: f.SunDir}
 	f.AirFilter = mgl32.Vec4{0, 0, 1, 0}
-	if c.frame == 0 || c.frame+1 != frame || v.Lens.Cut || c.target != v.Target || c.proj != v.Proj || c.size != f.Viewport ||
-		prev.lamps != f.FogLamps || prev.fog != f.AirColor || prev.light != f.FogLight || prev.shafts != f.SunShafts || prev.clouds != f.CloudLayer || prev.sun != f.SunColor || prev.haze != f.Daylight ||
-		prev.direction.Sub(f.SunDir).LenSqr() > .01 || prev.layer.Sub(f.FogLayer).LenSqr() > 4 {
+	if c.frame == 0 || c.frame+1 != frame || v.Lens.Cut || c.target != v.Target || c.proj != v.Proj || c.size != f.Viewport {
 		return
 	}
-	// Subtract floating origins in double precision. Motion blur is optional.
-	o := v.Lens.Origin
-	shift := mgl32.Translate3D(float32(o[0]-c.origin[0]), float32(o[1]-c.origin[1]), float32(o[2]-c.origin[2]))
-	relative := c.view.Mul4(shift).Mul4(v.View.Inv())
-	if relative.Col(3).Vec3().LenSqr() > 64 || relative[10] < .85 {
+	weight := prev.weight(&h.next)
+	if !(weight > 0) {
 		return
 	}
-	f.PreviousClip = c.proj.Mul4(relative).Mul4(f.InvProj)
+	// Keep stationary sky rays at exactly zero reverse depth. For a moving
+	// camera, subtract floating origins before converting to float32.
+	f.PreviousClip = mgl32.Ident4()
+	if o := v.Lens.Origin; o != c.origin || c.view != v.View {
+		shift := mgl32.Translate3D(float32(o[0]-c.origin[0]), float32(o[1]-c.origin[1]), float32(o[2]-c.origin[2]))
+		relative := c.view.Mul4(shift).Mul4(v.View.Inv())
+		if relative.Col(3).Vec3().LenSqr() > 64 || relative[10] < .85 {
+			return
+		}
+		f.PreviousClip = c.proj.Mul4(relative).Mul4(f.InvProj)
+	}
 	// Rotate the rank tile through a low-discrepancy sequence.
 	h.next.phase = prev.phase + .61803399
 	if h.next.phase >= 1 {
 		h.next.phase--
 	}
-	f.AirFilter[0], f.AirFilter[1] = .8, h.next.phase
+	f.AirFilter[0], f.AirFilter[1] = weight, h.next.phase
 }
 
 func (h *airFilter) encode(ctx *gfx.PassContext, width, height uint32) {

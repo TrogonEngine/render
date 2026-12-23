@@ -123,3 +123,77 @@ func TestVulkanSurfaceLayers(t *testing.T) {
 		t.Fatal("subsurface diffusion")
 	}
 }
+
+func TestLayeredTransmission(t *testing.T) {
+	for _, aa := range []AntiAliasing{AAOff, AAMSAA4x} {
+		t.Run(string(aa), func(t *testing.T) { checkLayeredTransmission(t, aa) })
+	}
+}
+
+func checkLayeredTransmission(t *testing.T, aa AntiAliasing) {
+	s := newStage(t, 64, 64, Config{AntiAliasing: AAOff, DisableRayTracing: true, OrderIndependentTransparency: true})
+	if aa == AAMSAA4x {
+		if s.r.dev.Caps().Backend == gfx.BackendSoftware {
+			t.Skip("software lacks multisampled depth")
+		}
+		if err := s.r.SetAntiAliasing(aa); err != nil {
+			t.Fatal(err)
+		}
+	}
+	white := mgl32.Vec4{1, 1, 1, 1}
+	quad := s.mesh(testscene.QuadMesh())
+	pane := func(z float32, mat gfx.MaterialID) gfx.Instance {
+		return gfx.Instance{Mesh: quad, Material: mat, Color: white, Transform: mgl32.Translate3D(0, 0, z).Mul4(mgl32.HomogRotate3DX(math.Pi / 2)).Mul4(mgl32.Scale3D(4, 1, 4))}
+	}
+	glass := s.surface(gfx.MaterialParams{BaseColor: white, GlassIOR: 1.5, Thickness: 1, Absorption: mgl32.Vec3{1, 0, 0}})
+	s.p.Instances = []gfx.Instance{pane(-6, s.unlit(white)), pane(-2, glass)}
+	single := s.draw().NRGBAAt(32, 32)
+	s.p.Instances = append(s.p.Instances, pane(-4, glass))
+	pair := s.draw().NRGBAAt(32, 32)
+	n := 0
+	for _, pass := range s.r.cmds.Passes {
+		if pass.Label == "refraction" {
+			n++
+		}
+	}
+	if n != 2 || s.r.frame.OpticalBlend != 0 || int(single.R)-int(pair.R) < 20 || pair.G < 190 {
+		t.Fatal("expected cumulative absorption", n, single, pair)
+	}
+}
+
+func TestRasterTransparentShadow(t *testing.T) {
+	s := newStage(t, 96, 96, Config{AntiAliasing: AAOff, DisableRayTracing: true, TransparentShadows: true})
+	p := s.p
+	white := mgl32.Vec4{1, 1, 1, 1}
+	p.Sun = gfx.DirectionalLight{Direction: mgl32.Vec3{1, -1, 0}, Color: white.Vec3(), Shadows: true, ShadowDistance: 12}
+	p.Views[0].View = mgl32.LookAtV(mgl32.Vec3{0, 5, 0}, mgl32.Vec3{}, mgl32.Vec3{0, 0, -1})
+	d := defaultMaterialDesc()
+	d.Alpha = gfx.AlphaBlend
+	d.DoubleSided = true
+	pane, err := s.r.CreateMaterial(&d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := s.mesh(testscene.QuadMesh())
+	p.Instances = []gfx.Instance{{Mesh: q, Transform: mgl32.Scale3D(4, 1, 4), Color: white}, {Mesh: q, Material: pane, Transform: mgl32.Translate3D(-1.5, 1.5, 0).Mul4(mgl32.Scale3D(.8, 1, .8)), Color: white}}
+	read := func(alpha float32) int {
+		p.Instances[1].Color[3] = alpha
+		p.Frame++
+		im := s.draw()
+		total := 0
+		for x := 42; x < 54; x++ {
+			for y := 42; y < 54; y++ {
+				total += int(im.NRGBAAt(x, y).R)
+			}
+		}
+		return total / 144
+	}
+	instances := p.Instances
+	p.Instances = instances[:1]
+	lit := int(s.draw().NRGBAAt(48, 48).R)
+	p.Instances = instances
+	open, half, opaque := read(0), read(.5), read(1)
+	if open != lit || open <= half+5 || half <= opaque+5 {
+		t.Fatal("transparent shadow intensity", open, half, opaque)
+	}
+}

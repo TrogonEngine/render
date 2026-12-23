@@ -8,6 +8,46 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
+func TestReadTextureMip(t *testing.T) {
+	d := openTest(t)
+	defer d.Close()
+	desc := gfx.TextureDesc{Label: "mip chain", Width: patW, Height: patH,
+		MipLevels: gfx.MipCount(patW, patH), Format: gfx.FormatRGBA8Unorm,
+		Usage: gfx.TextureCopySrc | gfx.TextureCopyDst | gfx.TextureSampled}
+	tex, err := d.CreateTexture(&desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release(tex.Resource())
+	// Write the whole chain before inspecting it to catch aliased levels.
+	levels := make([][]byte, desc.MipLevels)
+	for mip := range desc.MipLevels {
+		level := make([]byte, gfx.LevelBytes(desc.Format, patW, patH, mip))
+		for i := range level {
+			level[i] = byte(i + 37*int(mip))
+		}
+		if err := d.WriteTexture(tex, mip, 0, level); err != nil {
+			t.Fatal(err)
+		}
+		levels[mip] = level
+	}
+	for mip := range desc.MipLevels {
+		got := make([]byte, len(levels[mip]))
+		if err := d.ReadTextureMip(tex, mip, got); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, levels[mip]) {
+			t.Fatalf("mip %d changed during readback", mip)
+		}
+		if err := d.ReadTextureMip(tex, mip, got[1:]); err == nil {
+			t.Fatalf("accepted short readback buffer for mip %d", mip)
+		}
+	}
+	if err := d.ReadTextureMip(tex, desc.MipLevels, make([]byte, 4)); err == nil {
+		t.Fatal("accepted mip past the last level")
+	}
+}
+
 func TestWriteTextureRegion(t *testing.T) {
 	backend := gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))
 	if backend == "" {

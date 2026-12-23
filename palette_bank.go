@@ -67,11 +67,13 @@ func densePalettes(old, data []byte) bool {
 
 func (a *posePlayback) gather(r *Renderer, p *gfx.FramePacket, data []byte) (bool, error) {
 	count, n := len(p.Palettes), len(p.Joints)
-	if a.clip != nil || a.failed || count < 64 || n < 2048 || n > gfx.MaxFrameJoints || r.dev.Caps().Backend != gfx.BackendVulkan || !densePalettes(r.jointData, data) {
+	if a.clip != nil || a.failed || count < 64 || n < 2048 || n > gfx.MaxFrameJoints {
 		return false, nil
 	}
 	joints := int(p.Palettes[0].Count)
-	if joints < 4 || n != joints*count || r.limits.MaxStorageBuffersPerShaderStage < 3 || uint64(len(data)) > r.cullLimit() || uint64((n+63)/64) > r.limits.MaxComputeWorkgroupsPerDimension || r.checkWorkgroup("palette gather", 64, 1) != nil {
+	// Both the dictionary and the actor index table are smaller than the
+	// full joint output. Check the compute limits before hashing any data.
+	if joints < 4 || n != joints*count || !r.poseFits(uint32(n), jointGroups(uint32(n))) || !densePalettes(r.jointData, data) {
 		return false, nil
 	}
 	for i, palette := range p.Palettes {

@@ -120,16 +120,20 @@ func TestMotionAnimationLifetime(t *testing.T) {
 	// The combined skin/morph variant is built asynchronously on first
 	// use. Establish one complete frame before inspecting history.
 	settle(t, r, p)
+	// The blended motion pipeline is requested once history is valid.
+	p.Frame++
+	settle(t, r, p)
+	// Fill both alternating presentation groups before measuring allocations.
 	draw()
 	draw()
-	if len(r.motion.last) != 1 || r.motion.shapes[id] == 0 {
+	if len(r.motion.last) != 2 || r.motion.shapes[id] == 0 {
 		t.Fatal("wrong animated motion set")
 	}
 	creates := d.Counts().Creates
 	draw()
 	draw()
 	if d.Counts().Creates != creates {
-		t.Fatal("reallocated motion resources on settled frames")
+		t.Fatalf("reallocated motion resources on settled frames %v -> %v, incomplete %v", creates, d.Counts().Creates, r.lastIncomp)
 	}
 	p.Instances[1].Material, p.Instances[1].MotionID = 0, 1
 	if r.Render(p) == nil || len(r.motion.last)+len(r.motion.joints.data)+len(r.motion.weights.data) != 0 {

@@ -66,3 +66,27 @@ Run `go test -count=1 -run '^TestDynamicResolution' .` from the render
 module. Set `GOD3_GFX_BACKEND=vulkan` to run the image test on Vulkan.
 The tests supply synthetic frame timings and check actual pixel output
 before, during and after scaling. They do not benchmark frame rate.
+
+## Automatic timing in the render loop
+
+Use `render.Config{AdaptiveFrameBudget: time.Second / 60}` when constructing
+a renderer directly or through `render.NewPlugin`. Leave the field at zero
+for fixed resolution. Give the controller sole ownership of automatic scale
+changes. A player can still choose a lower manual ceiling.
+
+Native WGPU writes two timestamps spanning the first through last GPU
+pass of one draw submission. A later frame polls the result without
+waiting. The renderer starts after eight submitted frames, samples at
+most every four frames and keeps one frame sample in flight. Pending shader
+compilation, explicit profiling captures, multi-view packets, skipped
+or incomplete draws and stale resize results are excluded. Unsupported
+devices keep their configured scale. When automatic GI dispatches probes, a second timestamp pair measures
+that submission. The controller waits for both intervals, then adds them.
+`LastGI` reports probe time and `LastGPU` includes it. Idle probes add
+zero. The interval excludes
+external compute, simulation, presentation and frame pacing.
+
+Read `renderer.AdaptiveStats()` for the active scale, last valid GPU
+interval, sample count, transitions and failures. A timing readback
+failure does not resubmit a draw. Verify the asynchronous path with
+`GOD3_GFX_BACKEND=vulkan go test -run 'TestAdaptive|TestVulkanAdaptive' .`.

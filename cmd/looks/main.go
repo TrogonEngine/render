@@ -37,12 +37,12 @@ var looks = []render.PostProcessVolume{
 
 type hall struct {
 	core.BasePlugin
-	objects []gfx.Instance
-	x       float32
-	bypass  bool
-	scRGB   bool
-	frames  uint64
-	err     error
+	objects      []gfx.Instance
+	x            float32
+	bypass       bool
+	scRGB, hdr10 bool
+	frames       uint64
+	err          error
 }
 
 func (s *hall) build(r *render.Renderer) error {
@@ -115,12 +115,16 @@ func (s *hall) Init(app *core.App) error {
 		return err
 	}
 	format := app.MustResource[gfx.Device]().(gfx.SurfaceDevice).SurfaceFormat()
-	if s.scRGB {
-		caps := r.Caps()
-		if format != gfx.FormatRGBA16Float || caps.Backend != gfx.BackendVulkan || (caps.DeviceType != gfx.DeviceIntegratedGPU && caps.DeviceType != gfx.DeviceDiscreteGPU) {
-			return fmt.Errorf("expected a physical Vulkan scRGB target, got %s format %v", caps.String(), format)
+	if s.scRGB || s.hdr10 {
+		want := gfx.FormatRGBA16Float
+		if s.hdr10 {
+			want = gfx.FormatRGB10A2Unorm
 		}
-		fmt.Println(caps.String(), "scRGB RGBA16F")
+		caps := r.Caps()
+		if format != want || caps.Backend != gfx.BackendVulkan || (caps.DeviceType != gfx.DeviceIntegratedGPU && caps.DeviceType != gfx.DeviceDiscreteGPU) {
+			return fmt.Errorf("expected a physical Vulkan HDR target, got %s format %v", caps.String(), format)
+		}
+		fmt.Println(caps.String(), format)
 	}
 	return r.PrewarmBuiltins(format)
 }
@@ -148,7 +152,7 @@ func (s *hall) Build(app *core.App) error {
 		return err
 	}
 	return app.AddSystem(core.PostUpdate, core.System{Name: "looks.extract", Before: []string{render.SystemPublish}, ReadsRes: core.Types(core.T[platform.Window](), core.T[gfx.Renderer]()), WritesRes: core.Types(core.T[*gfx.Packets]()), Run: func(ctx *core.SystemCtx) {
-		if s.scRGB {
+		if s.scRGB || s.hdr10 {
 			s.frames = ctx.MustResource[gfx.Renderer]().(*render.Renderer).Stats().SurfaceFrames
 		}
 		pk := ctx.MustResource[*gfx.Packets]()
@@ -216,28 +220,43 @@ func capture(dir string, cfg render.Config) (err error) {
 		if err = errors.Join(png.Encode(f, img), f.Close()); err != nil {
 			return err
 		}
+		if cfg.ColorFormat == gfx.FormatRGB10A2Unorm {
+			hdr, err := os.Create(filepath.Join(dir, name+".hdr.png"))
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(r.WriteHDR10PNG(0, hdr), hdr.Close()); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
 func run() error {
-	out := flag.String("out", "", "directory for three fixed-camera PNGs instead of a window")
+	out := flag.String("out", "", "directory for three fixed-camera PNGs and, with -hdr10, matching PQ captures")
 	duration := flag.Duration("duration", 0, "close the window after this duration")
+	pq := flag.Bool("hdr10", false, "require Vulkan HDR10 output")
 	hdr := flag.Bool("scrgb", false, "require Vulkan linear scRGB output")
 	white := flag.Float64("white", 203, "paper white in nits")
 	peak := flag.Float64("peak", 1000, "display peak in nits")
 	ui := flag.Float64("ui", 160, "overlay white in nits")
 	flag.Parse()
+	if *pq && *hdr {
+		return fmt.Errorf("select either -hdr10 or -scrgb")
+	}
 	cfg := render.Config{AntiAliasing: render.AAFXAA, ShadowSize: 1024, ProbeSize: 64}
 	cfg.Display = render.Display{PaperWhite: float32(*white), Peak: float32(*peak), UI: float32(*ui)}
 	if *out != "" {
 		if *hdr {
 			cfg.ColorFormat = gfx.FormatRGBA16Float
+		} else if *pq {
+			cfg.ColorFormat = gfx.FormatRGB10A2Unorm
 		}
 		return capture(*out, cfg)
 	}
-	win := window.New(window.Config{ScRGB: *hdr, Title: "Trogon   /   Left and Right move   /   Space compares", Width: 1120, Height: 630})
-	s := &hall{x: -3, scRGB: *hdr}
+	win := window.New(window.Config{ScRGB: *hdr, HDR10: *pq, Title: "Trogon   /   Left and Right move   /   Space compares", Width: 1120, Height: 630})
+	s := &hall{x: -3, scRGB: *hdr, hdr10: *pq}
 	draw := render.NewPlugin(cfg)
 	app := core.NewApp(win, wgpu.NewPlugin(wgpu.Config{}), draw, s)
 	if *duration > 0 {
@@ -246,11 +265,11 @@ func run() error {
 	if err := errors.Join(win.Drive(context.Background(), app), s.err, draw.Err()); err != nil {
 		return err
 	}
-	if *hdr {
+	if *hdr || *pq {
 		if s.frames == 0 {
-			return fmt.Errorf("no scRGB surface frames submitted")
+			return fmt.Errorf("no HDR surface frames submitted")
 		}
-		fmt.Printf("scRGB surface frames %d, paper white %.1f, peak %.1f, UI %.1f nits\n", s.frames, *white, *peak, *ui)
+		fmt.Printf("HDR surface frames %d, paper white %.1f, peak %.1f, UI %.1f nits\n", s.frames, *white, *peak, *ui)
 	}
 	return nil
 }

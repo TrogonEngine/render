@@ -143,24 +143,26 @@ func (s *motionStream) uploadAnimation(r *Renderer) error {
 	if s.shapes == nil {
 		s.shapes = make(map[gfx.MeshID]gfx.BindGroupID)
 	}
-	for _, b := range s.batches {
-		if !b.morphed || s.shapes[b.mesh] != 0 {
-			continue
+	for _, batches := range [2][]batch{s.batches, s.blended} {
+		for _, b := range batches {
+			if !b.morphed || s.shapes[b.mesh] != 0 {
+				continue
+			}
+			m, ok := r.meshes.Get(meshHandle(b.mesh))
+			if !ok {
+				continue
+			}
+			mb := morphBindings{MorphDeltas: m.morphs.deltas, MorphActive: s.weights.buf}
+			desc := gfx.BindGroupDesc{Label: "motion.morph", Layout: r.lay.morph, Entries: mb.entries()}
+			if m.joints != 0 {
+				desc.Layout, desc.Entries = r.lay.skinMorph, append(skin.entries(), desc.Entries...)
+			}
+			g, err := r.dev.CreateBindGroup(&desc)
+			if err != nil {
+				return err
+			}
+			s.shapes[b.mesh] = g
 		}
-		m, ok := r.meshes.Get(meshHandle(b.mesh))
-		if !ok {
-			continue
-		}
-		mb := morphBindings{MorphDeltas: m.morphs.deltas, MorphActive: s.weights.buf}
-		desc := gfx.BindGroupDesc{Label: "motion.morph", Layout: r.lay.morph, Entries: mb.entries()}
-		if m.joints != 0 {
-			desc.Layout, desc.Entries = r.lay.skinMorph, append(skin.entries(), desc.Entries...)
-		}
-		g, err := r.dev.CreateBindGroup(&desc)
-		if err != nil {
-			return err
-		}
-		s.shapes[b.mesh] = g
 	}
 	return nil
 }

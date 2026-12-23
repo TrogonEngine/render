@@ -151,11 +151,12 @@ func TestPosePlaybackRetry(t *testing.T) {
 	}
 }
 
-func TestVulkanPosePlayback(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
-	}
-	s := newStage(t, 256, 128, Config{AntiAliasing: AAOff, GPUInstances: true, GPUShadowCulling: true, GPUShadowInvalidation: true, NoBackgroundPrewarm: true})
+func TestVulkanPosePlayback(t *testing.T) { checkPosePlayback(t, gfx.BackendVulkan) }
+func TestDX12PosePlayback(t *testing.T)   { checkPosePlayback(t, gfx.BackendDX12) }
+func TestMetalPosePlayback(t *testing.T)  { checkPosePlayback(t, gfx.BackendMetal) }
+
+func checkPosePlayback(t *testing.T, backend gfx.Backend) {
+	s, d := newPoseStage(t, backend, 256, 128, Config{AntiAliasing: AAOff, GPUInstances: true, GPUShadowCulling: true, GPUShadowInvalidation: true, NoBackgroundPrewarm: true})
 	p := s.p
 	m := testscene.CubeMesh()
 	m.Skin = make([]gfx.Influence, len(m.Vertices)/m.Format.Floats())
@@ -200,6 +201,7 @@ func TestVulkanPosePlayback(t *testing.T) {
 		if i > 0 && s.r.GPUInstanceStats().Reused != actors {
 			t.Fatal(s.r.GPUInstanceStats())
 		}
+		d.checkDispatches(t, s.r, false)
 		images = append(images, s.read().Pix)
 		checkViewSubmit(t, s.r, p, 1, false)
 	}
@@ -258,11 +260,12 @@ func TestPosePlaybackScheduler(t *testing.T) {
 	}
 }
 
-func TestVulkanPosePlaybackShadow(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
-	}
-	s := newStage(t, 128, 128, Config{VirtualShadows: true, GPUShadowCulling: true, GPUShadowInvalidation: true, AntiAliasing: AAOff, NoBackgroundPrewarm: true})
+func TestVulkanPosePlaybackShadow(t *testing.T) { checkPosePlaybackShadow(t, gfx.BackendVulkan) }
+func TestDX12PosePlaybackShadow(t *testing.T)   { checkPosePlaybackShadow(t, gfx.BackendDX12) }
+func TestMetalPosePlaybackShadow(t *testing.T)  { checkPosePlaybackShadow(t, gfx.BackendMetal) }
+
+func checkPosePlaybackShadow(t *testing.T, backend gfx.Backend) {
+	s, d := newPoseStage(t, backend, 128, 128, Config{VirtualShadows: true, GPUShadowCulling: true, GPUShadowInvalidation: true, AntiAliasing: AAOff, NoBackgroundPrewarm: true})
 	p := s.p
 	p.Views[0].View = mgl32.LookAtV(mgl32.Vec3{0, 5, 0}, mgl32.Vec3{}, mgl32.Vec3{0, 0, -1})
 	white := mgl32.Vec4{1, 1, 1, 1}
@@ -292,9 +295,7 @@ func TestVulkanPosePlaybackShadow(t *testing.T) {
 	for i := range 3 {
 		p.Tick = uint64(i)
 		checkViewSubmit(t, s.r, p, 1, true)
-		if !s.r.GPUAnimationStats().GPU {
-			t.Fatal("clip sampling not active")
-		}
+		d.checkDispatches(t, s.r, false)
 		frames = append(frames, s.read().Pix)
 	}
 	if bytes.Equal(frames[0], frames[1]) || !bytes.Equal(frames[0], frames[2]) {
@@ -391,5 +392,137 @@ func BenchmarkVulkanPosePlayback(b *testing.B) {
 			b.StopTimer()
 			b.ReportMetric(float64(device.total)/float64(b.N), "upload-B/frame")
 		})
+	}
+}
+
+// A backend name alone cannot select the compute pass. Verify both the
+// submitted commands and the values sent by the ordinary CPU upload path.
+func TestPosePlaybackBackends(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		backend gfx.Backend
+		limit   func(*gfx.Limits)
+		gpu     bool
+	}{
+		{"Vulkan", gfx.BackendVulkan, nil, true},
+		{"DX12", gfx.BackendDX12, nil, true},
+		{"Metal", gfx.BackendMetal, nil, true},
+		{"Null", gfx.BackendNull, nil, false},
+		{"Software", gfx.BackendSoftware, nil, false},
+		{"GLES", gfx.BackendGLES, nil, false},
+		{"Bindings", gfx.BackendDX12, func(l *gfx.Limits) { l.MaxStorageBuffersPerShaderStage = 2 }, false},
+		{"Invocations", gfx.BackendMetal, func(l *gfx.Limits) { l.MaxComputeInvocationsPerWorkgroup = 63 }, false},
+		{"Workgroup", gfx.BackendDX12, func(l *gfx.Limits) { l.MaxComputeWorkgroupSizeX = 63 }, false},
+		{"Dispatch", gfx.BackendMetal, func(l *gfx.Limits) { l.MaxComputeWorkgroupsPerDimension = 1 }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limits := gfx.BaselineLimits()
+			if tc.limit != nil {
+				tc.limit(&limits)
+			}
+			r, dev := newRenderer(t, null.Config{Limits: limits}, Config{
+				AntiAliasing: AAOff, DisableRayTracing: true, NoInstanceCulling: true,
+				DynamicGI: GIConfig{Enabled: tc.gpu, Rays: 8, ProbeBudget: 1},
+			})
+			defer closeAll(t, r, dev)
+			d := &computeRecorder{Device: dev, backend: tc.backend, dispatches: make(map[string]int)}
+			r.dev = d
+			p := posedShadowScene(t, r, 33) // 66 joints span two workgroups.
+			original := slices.Clone(p.Joints)
+			tracks := make([]PoseTrack, len(p.Palettes))
+			tracks[0].FramesPerTick = 1
+			clip := playbackClip(t)
+			if err := r.SetPosePlayback(clip, tracks); err != nil {
+				t.Fatal(err)
+			}
+			check := func(label string) {
+				t.Helper()
+				if err := r.Render(p); err != nil {
+					t.Fatal(err)
+				}
+				stats := r.GPUAnimationStats()
+				if stats.GPU != tc.gpu || (stats.Dispatches == 1) != tc.gpu || d.dispatches[label] != int(stats.Dispatches) {
+					t.Fatal(label, stats, d.dispatches)
+				}
+			}
+			p.Tick = 1
+			check("trogon.pose.cs_pose")
+			if tc.gpu {
+				if stats := r.GPUAnimationStats(); stats.GITriangles == 0 || stats.GIJoints != 0 || d.dispatches["dynamicgi.skin"] == 0 || d.dispatches["dynamicgi.probes"] == 0 {
+					t.Fatal("missing GPU pose consumer", stats, d.dispatches)
+				}
+				if err := r.SetDynamicGI(GIConfig{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ref := posePlayback{clip: clip, tracks: tracks}
+			ref.sample(p)
+			if !slices.Equal(original, p.Joints) || !tc.gpu && !bytes.Equal(r.jointData, uploadBytes(ref.scratch)) {
+				t.Fatal("packet changed or CPU clip upload missing")
+			}
+
+			if err := r.SetPosePlayback(nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			p = packet(nil, 0)
+			packetCrowd(t, r, p)
+			cyclePalettes(p, 0, 16)
+			check("trogon.pose.cs_gather")
+			if !bytes.Equal(r.jointData, uploadBytes(p.Joints)) {
+				t.Fatal("incorrect packet palette upload")
+			}
+		})
+	}
+}
+
+func TestPoseProgramLimits(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{AntiAliasing: AAOff})
+	defer closeAll(t, r, dev)
+	r.dev = &playbackDevice{Device: dev}
+	// 42 complete three-joint actors fit in one 128-matrix program group.
+	// Their history copies require two independent 64-matrix groups.
+	a := posePlayback{clip: programRig(t, 3), tracks: make([]PoseTrack, 42)}
+	p := &gfx.FramePacket{}
+	r.limits.MaxComputeWorkgroupsPerDimension = 1
+	fits := func() bool { return a.canCompute(r, p, len(a.tracks)*a.clip.joints) }
+	if !fits() {
+		t.Fatal("unnecessary fallback for a packed program")
+	}
+	a.tracks = append(a.tracks, PoseTrack{})
+	if fits() {
+		t.Fatal("packed a partial actor across the dispatch boundary")
+	}
+	a.tracks = a.tracks[:42]
+	r.aa = AATemporal
+	if fits() {
+		t.Fatal("accepted oversized history dispatch")
+	}
+	r.limits.MaxComputeWorkgroupsPerDimension = 2
+	if !fits() {
+		t.Fatal("rejected exact history dispatch limit")
+	}
+	r.limits.MaxComputeWorkgroupStorageSize = 128*jointStride - 1
+	if fits() {
+		t.Fatal("accepted undersized program workgroup memory")
+	}
+	r.limits = gfx.BaselineLimits()
+	r.limits.MaxStorageBufferBindingSize = 2*126*jointStride - 1
+	if fits() {
+		t.Fatal("accepted oversized history storage")
+	}
+	r.aa = AAOff
+	r.limits.MaxStorageBufferBindingSize = 126 * jointStride
+	if !fits() {
+		t.Fatal("rejected exact output storage limit")
+	}
+	r.limits.MaxBufferSize = 126*jointStride - 1
+	if fits() {
+		t.Fatal("accepted oversized output")
+	}
+	r.limits = gfx.BaselineLimits()
+	a.tracks = a.tracks[:1]
+	r.limits.MaxStorageBufferBindingSize = uint64(len(a.clip.samples))*jointStride - 1
+	if fits() {
+		t.Fatal("accepted oversized sample table")
 	}
 }

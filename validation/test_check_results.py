@@ -58,6 +58,9 @@ class ReturnedEvidence(unittest.TestCase):
         self.fixture(adapter="Microsoft Basic Render Driver")
         with self.assertRaisesRegex(ValueError, "physical GPU"):
             check_results.check(self.archive, self.root)
+        self.fixture(target="darwin-arm64", adapter="Apple Paravirtual device")
+        with self.assertRaisesRegex(ValueError, "physical GPU"):
+            check_results.check(self.archive, self.root)
         self.fixture(changed=True)
         with self.assertRaisesRegex(ValueError, "archive checksum"):
             check_results.check(self.archive, self.root)

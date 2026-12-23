@@ -42,7 +42,12 @@ func (r *Renderer) rememberAlpha(id gfx.TextureID, f gfx.TextureFormat, w, h uin
 			return
 		}
 	}
+	r.setRayAlpha(id, w, h, pixels)
+}
+
+func (r *Renderer) setRayAlpha(id gfx.TextureID, w, h uint32, pixels []byte) {
 	if len(pixels) == 0 {
+		delete(r.rt.alpha, id)
 		return
 	}
 	if r.rt.alpha == nil {
@@ -51,11 +56,32 @@ func (r *Renderer) rememberAlpha(id gfx.TextureID, f gfx.TextureFormat, w, h uin
 	r.rt.alpha[id] = rayAlpha{w, h, pixels}
 }
 
+// Glass follows the 12-word coverage header only for dielectrics. Keep
+// the instance stride and storage binding count the same on every GPU.
+type rayGlass struct {
+	words  [7]float32
+	packed bool
+}
+
+func newRayGlass(p gfx.MaterialParams) *rayGlass {
+	thickness := p.Thickness
+	if p.Optics.SolidGlass {
+		thickness = -1 // use the actual distance between mesh intersections
+	}
+	var spread float32
+	if v := p.Optics.AbbeNumber; v > 0 {
+		spread = (p.GlassIOR - 1) / max(v, 1e-6)
+	}
+	return &rayGlass{words: [7]float32{p.GlassIOR, spread, thickness, orOne(p.Optics.Transmission),
+		p.Absorption[0], p.Absorption[1], p.Absorption[2]}, packed: p.Optics.PackedGlass}
+}
+
 type coverageKey struct {
 	part      *rtPart
+	glass     *rayGlass
 	texture   gfx.TextureID
 	threshold float32
-	maps      [3]gfx.TextureID // base, emission, metallic/roughness
+	maps      [5]gfx.TextureID // base, emission, metallic/roughness, normal, occlusion
 	uv1       gfx.TextureSet
 	root      gfx.BufferID
 	clampBase bool
@@ -92,11 +118,12 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 				key.threshold = max(0, m.cutoff)
 				if m.blend {
 					key.threshold = -1
+					key.glass = m.glass
 				}
 				key.texture = m.maps.BaseColorTex
 				s.inst[i].Offsets[2] = math.Float32bits(m.base[3] * in.Color[3])
 			}
-			key.maps = [3]gfx.TextureID{m.rayMaps.BaseColor, m.rayMaps.Emissive, m.rayMaps.MetallicRoughness}
+			key.maps = [5]gfx.TextureID{m.rayMaps.BaseColor, m.rayMaps.Emissive, m.rayMaps.MetallicRoughness, m.rayMaps.Normal, m.rayMaps.Occlusion}
 			if m.virtualBase {
 				key.root, key.clampBase = m.uniform, m.clampBase
 			}
@@ -104,7 +131,7 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 				key.uv1 = m.rayMaps.UV1
 				key.part = part
 			}
-			if len(part.uv) > 0 && key.maps != ([3]gfx.TextureID{}) {
+			if len(part.uv) > 0 && key.maps != ([5]gfx.TextureID{}) {
 				key.part = part
 			}
 		}
@@ -146,11 +173,14 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool {
 	// Preflight before allocating. Count each texture and UV stream once,
 	// even when materials have different thresholds or share a submesh.
-	size := uint64(4) + uint64(len(c.active))*40
+	size := uint64(4) + uint64(len(c.active))*48
 	images := make(map[gfx.TextureID]uint32)
 	coords := make(map[*rtPart]uint32)
 	for k := range c.active {
 		c.active[k] = 0
+		if k.glass != nil {
+			size += uint64(len(k.glass.words)) * 4
+		}
 		if images[k.texture] == 0 {
 			size += uint64(len(alpha[k.texture].pixels))
 			images[k.texture] = 1
@@ -196,8 +226,19 @@ func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool 
 		if k.clampBase {
 			flags |= 1 << 31
 		}
-		for _, v := range [...]uint32{math.Float32bits(k.threshold), coords[k.part], images[k.texture], a.width, a.height, extra, flags, 0, 0, 0} {
+		if k.glass != nil {
+			flags |= 1 << 30
+			if k.glass.packed {
+				flags |= 1 << 29
+			}
+		}
+		for _, v := range [...]uint32{math.Float32bits(k.threshold), coords[k.part], images[k.texture], a.width, a.height, extra, flags, 0, 0, 0, 0, 0} {
 			c.data = binary.LittleEndian.AppendUint32(c.data, v)
+		}
+		if k.glass != nil {
+			for _, v := range k.glass.words {
+				c.data = binary.LittleEndian.AppendUint32(c.data, math.Float32bits(v))
+			}
 		}
 	}
 	return true

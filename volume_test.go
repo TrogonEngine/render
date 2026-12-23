@@ -52,6 +52,14 @@ func TestVolumeTargets(t *testing.T) {
 	if r.frame.SunShafts[0] != 0 || r.frame.SunShafts[1] != 2 || r.frame.SunShafts[3] <= 0 {
 		t.Fatal("shaft parameters", r.frame.SunShafts)
 	}
+	end := r.frame.SunShafts[3]
+	for _, limit := range []float32{end / 2, end * 2} {
+		p.Environment.Fog.SunShaftDistance = limit
+		draw()
+		if r.frame.SunShafts[3] != min(limit, end) || r.frame.FogLayer[3] != 200 {
+			t.Fatal("incorrect shaft distance or fog clipped", r.frame.SunShafts, r.frame.FogLayer)
+		}
+	}
 	p.Environment.HalfResolutionAtmosphere = false
 	p.Sun.Shadows = false
 	if draw().pipe != 0 || r.frame.CloudSteps[1] != 0 || r.frame.SunShafts[3] != 0 {

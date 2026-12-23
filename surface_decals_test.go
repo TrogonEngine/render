@@ -97,7 +97,7 @@ func TestSurfaceDecals(t *testing.T) {
 	if leftLit.NRGBAAt(8, 24).G <= leftLit.NRGBAAt(40, 24).G || rightLit.NRGBAAt(8, 24).G >= rightLit.NRGBAAt(40, 24).G {
 		t.Fatalf("projected normals not lit independently: %v %v %v %v", leftLit.NRGBAAt(8, 24), leftLit.NRGBAAt(40, 24), rightLit.NRGBAAt(8, 24), rightLit.NRGBAAt(40, 24))
 	}
-	if err := s.r.DestroyMaterial(normal); err != nil || s.r.decals.surface.group != 0 {
+	if err := s.r.DestroyMaterial(normal); err != nil || len(s.r.decals.surface.groups) != 0 {
 		t.Fatal("stale projection", err)
 	}
 	if err := s.r.DestroyTexture(tex); err != nil {
@@ -131,8 +131,8 @@ func TestSurfaceDecals(t *testing.T) {
 		t.Fatal("receiver selection lost")
 	}
 	s.p.Decals[0].Material = receiver
-	if err := s.r.Render(s.p); err == nil {
-		t.Fatal("mixed source materials accepted")
+	if err := s.r.Render(s.p); err != nil {
+		t.Fatal("mixed source materials", err)
 	}
 	s.p.Decals = make([]gfx.Decal, MaxSurfaceDecals+1)
 	for i := range s.p.Decals {
@@ -141,7 +141,7 @@ func TestSurfaceDecals(t *testing.T) {
 	if err := s.r.Render(s.p); err == nil {
 		t.Fatal("overflow accepted")
 	}
-	if err := s.r.SetSurfaceDecals(nil); err != nil || s.r.decals.surface.group != 0 || s.r.decals.surface.buffer != 0 {
+	if err := s.r.SetSurfaceDecals(nil); err != nil || len(s.r.decals.surface.groups) != 0 || s.r.decals.surface.buffer != 0 {
 		t.Fatal("reset", err)
 	}
 }
@@ -165,8 +165,12 @@ func TestSurfaceDecalLimitsAndRecovery(t *testing.T) {
 	}
 	s.p.Decals = s.p.Decals[:MaxSurfaceDecals]
 	s.p.Decals[0].Material = 0 // the renderer's default material
+	if err := s.r.prepareDecals(s.p); err != nil {
+		t.Fatal(err)
+	}
+	s.p.Decals[0].Region = mgl32.Vec4{.5, .5, .6, .5}
 	if err := s.r.prepareDecals(s.p); err == nil {
-		t.Fatal("multiple materials accepted")
+		t.Fatal("out of bounds atlas accepted")
 	}
 	s.p.Decals[0] = d
 	for range 3 {
@@ -182,5 +186,39 @@ func TestSurfaceDecalLimitsAndRecovery(t *testing.T) {
 		if err := s.r.prepareDecals(s.p); err != nil || s.r.decals.surface.count != 0 || len(s.r.decals.order) != MaxSurfaceDecals {
 			t.Fatal("conventional pass did not resume", err)
 		}
+	}
+}
+
+func TestAnimatedGraphDecals(t *testing.T) {
+	s := newStage(t, 48, 48, Config{AntiAliasing: AAOff, DisableRayTracing: true})
+	white := mgl32.Vec4{1, 1, 1, 1}
+	s.p.Views[0].View = mgl32.LookAtV(mgl32.Vec3{0, 5, 0}, mgl32.Vec3{}, mgl32.Vec3{0, 0, -1})
+	mesh := solid()
+	mesh.Skin = make([]gfx.Influence, len(mesh.Vertices)/mesh.Format.Floats())
+	for i := range mesh.Skin {
+		mesh.Skin[i].Weights[0] = 1
+	}
+	mesh.Morphs = []gfx.MorphTarget{{Vertices: []uint32{0}, Position: [][3]float32{{.02, 0, 0}}}}
+	pal, j := s.p.AddPalette(1)
+	j[0] = mgl32.Translate3D(.02, 0, 0)
+	d := defaultMaterialDesc()
+	d.Surface = &gfx.SurfaceGraph{Detail: .2}
+	mat, err := s.r.CreateMaterial(&d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.p.Instances = []gfx.Instance{{Mesh: s.mesh(mesh), Material: mat, Color: white, Palette: pal, Morphs: s.p.AddMorphs([]float32{.5}), Transform: mgl32.Translate3D(-2, -1, -2).Mul4(mgl32.Scale3D(4, 1, 4))}}
+	if err = s.r.SetSurfaceDecals(func(gfx.Decal) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.r.SetDecalChannels(func(gfx.Decal) DecalChannels { return DecalEmissive }); err != nil {
+		t.Fatal(err)
+	}
+	before := s.draw().NRGBAAt(24, 24)
+	paint := s.surface(gfx.MaterialParams{BaseColor: white, Roughness: 1, Emissive: mgl32.Vec3{2, 0, 0}})
+	s.p.Decals = []gfx.Decal{{Transform: mgl32.HomogRotate3DX(-math.Pi / 2).Mul4(mgl32.Scale3D(2, 2, .2)), Color: white, Material: paint}}
+	after := s.draw().NRGBAAt(24, 24)
+	if int(after.R) < int(before.R)+40 || after.G != before.G || len(s.r.decals.surface.groups) != 1 {
+		t.Fatal("animated decal", before, after)
 	}
 }

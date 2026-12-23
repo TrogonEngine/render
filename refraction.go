@@ -20,13 +20,19 @@ func (t *viewTargets) resolveScene(c *gfx.CommandList) {
 	}
 }
 
-// Transparent surfaces do not read the opaque reflection buffer. Reuse
-// that binding for the opaque snapshot to stay within the sampler limit.
+// Glass needs transmitted colour and thin cables need the radiance
+// behind their edges. Both can share the opaque snapshot and binding.
 func (r *Renderer) prepareTransmission(ctx *gfx.PassContext) error {
 	t := r.cur
 	t.transparentGroup = t.litGroup
 	for _, b := range r.blended {
-		if mat, ok := r.material(b.material); !ok || !mat.refractive {
+		mat, ok := r.material(b.material)
+		if !ok || !mat.refractive && mat.lit.Shader != cableShader {
+			continue
+		}
+		// A wire behind the camera can still cast or appear in the ocean
+		// mirror. Only a direct view of it needs the backlight snapshot.
+		if mat.lit.Shader == cableShader && !r.batchInView(b, t) {
 			continue
 		}
 		pipe, ready, failed := r.ready(refractionKey())
@@ -63,4 +69,21 @@ func (r *Renderer) prepareTransmission(ctx *gfx.PassContext) error {
 		break
 	}
 	return nil
+}
+
+// Reuse a single snapshot, refreshed between sorted panes. Bound bandwidth
+// for scenes with many windows. Additional panes share the last snapshot.
+const maxTransmissionLayers = 8
+
+func (r *Renderer) hasRefractivePanes(minimum uint32) bool {
+	var count uint32
+	for _, b := range r.blended {
+		if m, ok := r.material(b.material); ok && m.refractive {
+			count += b.count
+			if count >= minimum {
+				return true
+			}
+		}
+	}
+	return false
 }

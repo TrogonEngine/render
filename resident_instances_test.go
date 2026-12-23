@@ -101,16 +101,22 @@ func TestResidentPluginPublication(t *testing.T) {
 	}
 }
 
-func TestVulkanResidentCamera(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+func TestVulkanResidentCamera(t *testing.T) { checkResidentCamera(t, gfx.BackendVulkan) }
+func TestDX12ResidentCamera(t *testing.T)   { checkResidentCamera(t, gfx.BackendDX12) }
+func TestMetalResidentCamera(t *testing.T)  { checkResidentCamera(t, gfx.BackendMetal) }
+
+func checkResidentCamera(t *testing.T, backend gfx.Backend) {
+	t.Helper()
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("set GOD3_GFX_BACKEND=%s", backend)
 	}
-	render := func(gpu bool) [][]byte {
-		s := newStage(t, 128, 128, Config{GPUInstances: gpu, AntiAliasing: AAOff, NoBackgroundPrewarm: true})
+	render := func(forced, adaptive bool, count uint32) [][]byte {
+		s := newStage(t, 128, 128, Config{GPUInstances: forced, AdaptiveInstances: adaptive, AntiAliasing: AAOff, NoBackgroundPrewarm: true})
+		checkComputeBackend(t, s.r.Caps())
 		id := s.mesh(testscene.CubeMesh())
 		mat := s.unlit(mgl32.Vec4{1, 1, 1, 1})
 		p := s.p
-		for i := range 515 {
+		for i := range count {
 			x := float32(i * 20)
 			color := mgl32.Vec4{1, 0, 0, 1}
 			if i == 1 {
@@ -123,9 +129,9 @@ func TestVulkanResidentCamera(t *testing.T) {
 		for i, x := range []float32{0, 20, -100, 0} {
 			p.Views[0].View = mgl32.Translate3D(-x, 0, 0)
 			checkViewSubmit(t, s.r, p, 1, true)
-			if gpu {
+			if forced || adaptive {
 				stats := s.r.GPUInstanceStats()
-				if stats.Candidates != 515 || i != 0 && (stats.Reused != 515 || stats.Dispatches != 2) {
+				if stats.Candidates != count || i != 0 && (stats.Reused != count || stats.Dispatches != 2) {
 					t.Fatalf("camera %d: %+v", i, stats)
 				}
 				var rec [casterDrawBytes]byte
@@ -144,13 +150,22 @@ func TestVulkanResidentCamera(t *testing.T) {
 		}
 		return frames
 	}
-	got, want := render(true), render(false)
-	for i := range got {
-		if !bytes.Equal(got[i], want[i]) {
-			t.Fatalf("camera %d differs from direct rendering", i)
+	// Extra instances stay off camera. Exercise both a partial final
+	// workgroup and a sparse adaptive batch above the activation threshold.
+	want := render(false, false, 515)
+	for _, adaptive := range []bool{false, true} {
+		count := uint32(515)
+		if adaptive {
+			count = adaptiveInstanceThreshold + 1
+		}
+		got := render(!adaptive, adaptive, count)
+		for i := range got {
+			if !bytes.Equal(got[i], want[i]) {
+				t.Fatalf("adaptive %t camera %d differs from direct rendering", adaptive, i)
+			}
 		}
 	}
-	if bytes.Equal(got[0], got[1]) || bytes.Equal(got[0], got[2]) || !bytes.Equal(got[0], got[3]) {
+	if bytes.Equal(want[0], want[1]) || bytes.Equal(want[0], want[2]) || !bytes.Equal(want[0], want[3]) {
 		t.Fatal("camera did not reveal the expected objects")
 	}
 }
@@ -225,6 +240,73 @@ func TestResidentCameraFallback(t *testing.T) {
 		}
 		if !direct {
 			t.Fatal("missing direct camera draw after allocation failure")
+		}
+	}
+}
+
+func TestAdaptiveDesktopInstances(t *testing.T) {
+	for _, backend := range []gfx.Backend{gfx.BackendVulkan, gfx.BackendDX12, gfx.BackendMetal, gfx.BackendGLES, gfx.BackendNull, gfx.BackendSoftware} {
+		t.Run(string(backend), func(t *testing.T) {
+			d := &computeRecorder{Device: null.New(null.Config{}), backend: backend, dispatches: make(map[string]int)}
+			r, err := New(d, Config{AdaptiveInstances: true, AntiAliasing: AAOff, DisableRayTracing: true, NoBackgroundPrewarm: true, ShadowSize: 64, ProbeSize: 16, Logger: quietLogger()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeAll(t, r, d.Device)
+			if err := r.PrewarmBuiltins(); err != nil {
+				t.Fatal(err)
+			}
+			id, err := r.CreateMesh(cube())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range []int{adaptiveInstanceThreshold - 1, adaptiveInstanceThreshold, adaptiveInstanceThreshold + 1} {
+				p := packet([]gfx.MeshID{id}, n)
+				for i := range p.Instances {
+					p.Instances[i].Transform = mgl32.Translate3D(float32(i*5), 0, -5)
+				}
+				clear(d.dispatches)
+				if err := r.Render(p); err != nil {
+					t.Fatal(err)
+				}
+				var wantDispatches int
+				var wantCandidates uint32
+				if n >= adaptiveInstanceThreshold && backend.DesktopCompute() {
+					wantDispatches, wantCandidates = 1, uint32(n)
+				}
+				stats := r.GPUInstanceStats()
+				for _, name := range []string{"trogon.camera.cs_reset", "trogon.camera.cs_visible"} {
+					if d.dispatches[name] != wantDispatches || stats.Candidates != wantCandidates {
+						t.Fatalf("%d instances: %+v dispatches %v", n, stats, d.dispatches)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAdaptiveInstanceLimits(t *testing.T) {
+	r, d := newRenderer(t, null.Config{}, Config{AdaptiveInstances: true})
+	defer closeAll(t, r, d)
+	r.dev = &computeRecorder{Device: d, backend: gfx.BackendMetal}
+	const bytes = adaptiveInstanceThreshold * instanceStride
+	base := r.limits
+	if !r.resident.supported(r, bytes) {
+		t.Fatal("missing baseline camera support")
+	}
+	for _, lower := range []func(*gfx.Limits){
+		func(l *gfx.Limits) { l.MaxBindingsPerBindGroup = 5 },
+		func(l *gfx.Limits) { l.MaxStorageBuffersPerShaderStage = 4 },
+		func(l *gfx.Limits) { l.MaxUniformBuffersPerShaderStage = 0 },
+		func(l *gfx.Limits) { l.MaxStorageBufferBindingSize = bytes - 1 },
+		func(l *gfx.Limits) { l.MaxBufferSize = bytes - 1 },
+		func(l *gfx.Limits) { l.MaxComputeWorkgroupsPerDimension = 0 },
+		func(l *gfx.Limits) { l.MaxComputeWorkgroupSizeX = casterLanes - 1 },
+	} {
+		r.limits = base
+		lower(&r.limits)
+		if r.resident.supported(r, bytes) {
+			t.Errorf("accepted insufficient limits: %+v", r.limits)
 		}
 	}
 }
