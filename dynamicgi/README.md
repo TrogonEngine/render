@@ -368,9 +368,15 @@ between local edits and age order. Each sweep still covers the whole grid
 because indirect paths can carry changes beyond a light’s direct range.
 No update reads coefficients back to the host.
 
-Visibility uses both the receiver and its normal-biased sample. When a grid node almost touches a surface, radiance rays start up to eight percent of a cell or eight centimeters away along a measured clear axis. The shift stops at a quarter of the distance to the opposite blocker. Visibility stays anchored at the grid node. This helps a thin wall block a bright
-probe even when the offset alone would cross the wall. Short obstacles
-that the visibility rays miss remain a limitation.
+Visibility uses both the receiver and its normal-biased sample. The
+offset grows from 45 to 70 percent of a cell in dense grids so a curved
+receiver can reach probes just outside its surface. The receiver check
+keeps its original side of the wall even when the offset crosses a probe.
+When a grid node almost touches a surface, radiance rays start up to
+eight percent of a cell or eight centimeters away along a measured
+clear axis. The shift stops at a quarter of the distance to the opposite
+blocker. Visibility stays anchored at the grid node. Small obstacles
+between visibility rays remain a limitation.
 
 ## Automatic geometry and faster lighting transitions
 

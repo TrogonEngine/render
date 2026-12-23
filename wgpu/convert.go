@@ -114,6 +114,8 @@ func formatPairs() [gfx.NumTextureFormats]gputypes.TextureFormat {
 	t[gfx.FormatRGBA8UnormSRGB] = gputypes.TextureFormatRGBA8UnormSrgb
 	t[gfx.FormatBGRA8Unorm] = gputypes.TextureFormatBGRA8Unorm
 	t[gfx.FormatBGRA8UnormSRGB] = gputypes.TextureFormatBGRA8UnormSrgb
+	t[gfx.FormatRGB10A2Unorm] = gputypes.TextureFormatRGB10A2Unorm
+	t[gfx.FormatRG16Float] = gputypes.TextureFormatRG16Float
 	t[gfx.FormatR32Float] = gputypes.TextureFormatR32Float
 	t[gfx.FormatRGBA16Float] = gputypes.TextureFormatRGBA16Float
 	t[gfx.FormatDepth32Float] = gputypes.TextureFormatDepth32Float
