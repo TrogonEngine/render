@@ -308,6 +308,9 @@ func TestDesktopTransparencyCommands(t *testing.T) {
 					p.Instances[i].Transform = mgl32.Translate3D(0, 0, -4)
 					p.Instances[i].Material = mat
 				}
+				// While the material's pipeline still builds in the background,
+				// the frame correctly falls back to the CPU order.
+				waitPipelines(t, r)
 				if err := r.Render(p); err != nil {
 					t.Fatal(err)
 				}
