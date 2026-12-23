@@ -185,7 +185,8 @@ func checkAutomaticRoom(t *testing.T, backend gfx.Backend) {
 						for channel := range 3 {
 							a, b := int(img.Pix[i+channel]), int(img.Pix[i+step+channel])
 							if max(a, b)-min(a, b) > 18 {
-								t.Fatalf("%s: abrupt sphere shading change at (%d,%d): %d to %d", name, x, y, a, b)
+								t.Errorf("%s: abrupt sphere shading change at (%d,%d): %d to %d", name, x, y, a, b)
+								return nil // Keep the remaining shots as evidence.
 							}
 						}
 					}
@@ -197,9 +198,10 @@ func checkAutomaticRoom(t *testing.T, backend gfx.Backend) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	left, right, blocked := pixels["left"], pixels["right"], pixels["blocked"]
+	left, right := pixels["left"], pixels["right"]
+	blocked, ok := pixels["blocked"]
 	t.Logf("automatic lighting: left %v right %v blocked %v", left, right, blocked)
-	if len(pixels) != 3 || left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
+	if !ok || len(pixels) != 3 || left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
 		t.Fatalf("automatic lighting: left %v right %v blocked %v", left, right, blocked)
 	}
 }

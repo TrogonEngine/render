@@ -71,7 +71,7 @@ func (o roomOptions) open(backend gfx.Backend) (*wgpu.Device, error) {
 }
 
 func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *image.NRGBA) error) (err error) {
-	gi, rays, bounces, direct, report := o.gi, o.rays, o.bounces, o.direct, o.report
+	gi, report := o.gi, o.report
 	if gi == "auto" {
 		gi = "cpu"
 		if dev.Caps().Backend.DesktopCompute() {
@@ -80,12 +80,12 @@ func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *
 	}
 	if report != nil {
 		report.GI = gi
-		report.Bounces = bounces
+		report.Bounces = o.bounces
 	}
-	cfg := render.Config{HardwareRayQueries: rays == "hardware", AntiAliasing: render.AAFXAA, ShadowSize: 1024, ProbeSize: 16}
+	cfg := render.Config{HardwareRayQueries: o.rays == "hardware", AntiAliasing: render.AAFXAA, ShadowSize: 1024, ProbeSize: 16}
 	if gi == "automatic" {
 		// Spread this room's high-density grid over multiple frames per still.
-		cfg.DynamicGI = render.GIConfig{Enabled: true, Quality: "high", Rays: 128, Bounces: bounces, ProbeBudget: 320}
+		cfg.DynamicGI = render.GIConfig{Enabled: true, Quality: "high", Rays: 128, Bounces: o.bounces, ProbeBudget: 320}
 	}
 	r, err := render.New(dev, cfg)
 	if err != nil {
@@ -114,7 +114,7 @@ func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *
 		// probe grid and the scene built from the meshes uploaded above.
 		volume.SH = make([][4][3]float32, volume.Res[0]*volume.Res[1]*volume.Res[2])
 	default:
-		scene, err = dynamicgi.NewScene(volume, 128, bounces)
+		scene, err = dynamicgi.NewScene(volume, 128, o.bounces)
 		if err == nil {
 			defer func() { err = errors.Join(err, scene.Close()) }()
 		}
@@ -126,7 +126,7 @@ func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *
 	var p gfx.FramePacket
 	p.Views = []gfx.View{{Target: gfx.TargetOffscreen, Width: width, Height: h, View: mgl32.LookAtV(vec{0, 1.9, 6.2}, vec{0, 1.6, 0}, vec{0, 1, 0}),
 		Proj: gfx.PerspectiveReverseZ(.84, float32(width)/float32(h), .1)}}
-	p.Environment = gfx.Environment{NoBloom: true, RayTracing: rays != "off"}
+	p.Environment = gfx.Environment{NoBloom: true, RayTracing: o.rays != "off"}
 	box := func(center, half, albedo vec) {
 		tr := mgl32.Translate3D(center[0], center[1], center[2]).Mul4(mgl32.Scale3D(half[0], half[1], half[2]))
 		p.Instances = append(p.Instances, gfx.Instance{Mesh: mesh.Cube, Transform: tr, Color: albedo.Vec4(1)})
@@ -182,7 +182,7 @@ func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *
 		shots = append(shots, shot{"right", 1.9}, shot{"blocked", 1.9})
 		if scene != nil {
 			shots = append(shots, shot{"cutout", 1.9}, shot{"blend", 1.9})
-			if bounces >= 2 {
+			if o.bounces >= 2 {
 				shots = append(shots, shot{"matched", 1.9}, shot{"glass", 1.9})
 			}
 		}
@@ -228,7 +228,7 @@ func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *
 		// The report captures both contributions independently, with
 		// identical geometry, exposure, lamp and converged coefficients.
 		modes := []string{"combined"}
-		if !direct {
+		if !o.direct {
 			modes[0] = "indirect"
 		}
 		if report != nil {
@@ -244,8 +244,7 @@ func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *
 				p.Environment.Irradiance = nil
 			}
 			deadline := time.Now().Add(30 * time.Second)
-			var sawPending bool
-			for {
+			for frame := 0; ; frame++ {
 				if report != nil {
 					passes, err = r.ProfileFrame(&p)
 				} else {
@@ -254,22 +253,19 @@ func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *
 				if err != nil {
 					return err
 				}
-				pending := 0
 				if gi == "automatic" {
-					var active bool
-					pending, active = r.GIProgress()
+					pending, active := r.GIProgress()
 					if !active {
 						return fmt.Errorf("automatic GI inactive on %s", shot.name)
 					}
 					// Every lamp or geometry change must restart this room's
 					// multi-frame sweep. Never accept an old settled volume.
-					sawPending = sawPending || pending > 0
-					if !sawPending {
+					if frame == 0 && pending == 0 {
 						return fmt.Errorf("automatic GI did not start a new sweep on %s", shot.name)
 					}
 				}
 				state := r.Settled(0)
-				if pending == 0 && !state.Incomplete && state.PendingPipelines == 0 && state.PendingProbes == 0 {
+				if !state.Incomplete && state.PendingPipelines == 0 && state.PendingProbes == 0 {
 					break
 				}
 				if time.Now().After(deadline) {
@@ -277,7 +273,7 @@ func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *
 				}
 				time.Sleep(time.Millisecond)
 			}
-			if rays == "hardware" && !r.HardwareRayQueriesActive() {
+			if o.rays == "hardware" && !r.HardwareRayQueriesActive() {
 				return fmt.Errorf("hardware traversal inactive, use -tags trogon_rayquery and a Vulkan ray-query device or choose -rays compute")
 			}
 			img := image.NewNRGBA(image.Rect(0, 0, int(width), int(h)))
@@ -297,7 +293,7 @@ func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *
 				}
 			}
 			name := shot.name
-			if report != nil && (mode == "direct" || (mode == "combined") != direct) {
+			if report != nil && (mode == "direct" || (mode == "combined") != o.direct) {
 				name = mode + "-" + name
 			}
 			if err := emit(name, img); err != nil {

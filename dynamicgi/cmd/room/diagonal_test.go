@@ -24,7 +24,11 @@ func checkDiagonalPartition(t *testing.T, backend gfx.Backend) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	cube, err := r.CreateMesh(testscene.CubeMesh())
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +66,9 @@ func checkDiagonalPartition(t *testing.T, backend gfx.Backend) {
 		img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
 		if err := r.ReadView(0, img.Pix); err != nil {
 			t.Fatal(err)
+		}
+		if state := r.Settled(0); !state.Settled {
+			t.Fatalf("unfinished partition after readback: %+v", state)
 		}
 		return int(img.NRGBAAt(32, 32).R)
 	}
