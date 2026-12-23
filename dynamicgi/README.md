@@ -114,7 +114,7 @@ reflections and refraction. Use `r.SetGIAbsorption` to set the RGB
 attenuation coefficients of a [glass material](glass.md).
 
 ```sh
-GOD3_GFX_BACKEND=vulkan go run ./dynamicgi/cmd/room -gi automatic -out /tmp/automatic
+go run ./dynamicgi/cmd/room -gi automatic -out ./automatic
 ```
 
 Automatic mode captures combined lighting. Use `-gi gpu` for reports or
@@ -387,8 +387,15 @@ total interpolation weight to keep a vanishing corner from dominating.
 This correction reuses the same eight probes and leaves the shadow
 edge and direct lighting in place.
 
-Run `GOD3_GFX_BACKEND=vulkan go test -count=1 -run 'TestVulkan(AutomaticRoom|GIReceiverVisibility|DiagonalPartition)$' -v . ./dynamicgi/cmd/room`
-to check dark spots on the sphere, shadow contrast and light leakage.
+Use the [native graphics checks](../cmd/qualify/README.md) to test dark
+spots on the sphere, shadow contrast, colored reflections and light leakage
+on Vulkan, DirectX 12 and Metal. To run just these tests from the render
+module, set `GOD3_GFX_BACKEND` to `vulkan`, `dx12` or `metal` and select the
+matching prefix. For example, on an Apple silicon Mac run
+
+```sh
+GOD3_GFX_BACKEND=metal go test -count=1 -run '^TestMetal(AutomaticRoom|MeshLighting|GIReceiverVisibility|DiagonalPartition)$' -v . ./dynamicgi/cmd/room
+```
 
 ## Automatic geometry and faster lighting transitions
 

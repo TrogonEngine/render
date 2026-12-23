@@ -1,12 +1,41 @@
 package main
 
 import (
+	"errors"
 	"image"
 	"image/color"
+	"image/png"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/wgpu"
 )
+
+func openRoom(t *testing.T, options roomOptions, backend gfx.Backend) *wgpu.Device {
+	t.Helper()
+	selected := gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))
+	if backend != "" && (testing.Short() || selected != backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s for room readback", backend)
+	}
+	dev, err := options.open(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := dev.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	caps := dev.Caps()
+	t.Log(caps.String())
+	if backend != "" && caps.Backend != backend {
+		t.Fatalf("requested %s, got %s", backend, caps.Backend)
+	}
+	return dev
+}
 
 func TestSweepLighting(t *testing.T) {
 	for i := -4; i <= 4; i++ {
@@ -20,7 +49,9 @@ func TestSweepLighting(t *testing.T) {
 	}
 	var report lightingReport
 	pixels := make(map[string]color.NRGBA)
-	err := capture(96, true, "off", "proxy", 1, &report, func(name string, img *image.NRGBA) error {
+	options := roomOptions{direct: true, rays: "off", gi: "proxy", bounces: 1, report: &report}
+	dev := openRoom(t, options, "")
+	err := options.capture(dev, 96, func(name string, img *image.NRGBA) error {
 		pixels[name] = img.NRGBAAt(48, 36)
 		return nil
 	})
@@ -50,16 +81,22 @@ func TestSweepLighting(t *testing.T) {
 	}
 }
 
-func TestVulkanMeshLighting(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
-	}
+func TestVulkanMeshLighting(t *testing.T) { checkMeshLighting(t, gfx.BackendVulkan) }
+func TestDX12MeshLighting(t *testing.T)   { checkMeshLighting(t, gfx.BackendDX12) }
+func TestMetalMeshLighting(t *testing.T)  { checkMeshLighting(t, gfx.BackendMetal) }
+
+func checkMeshLighting(t *testing.T, backend gfx.Backend) {
+	options := roomOptions{rays: "off", gi: "auto", bounces: 3, report: &lightingReport{}}
+	dev := openRoom(t, options, backend)
 	pixels := make(map[string]color.NRGBA)
-	if err := capture(96, false, "off", "auto", 3, &lightingReport{}, func(name string, img *image.NRGBA) error {
+	if err := options.capture(dev, 96, func(name string, img *image.NRGBA) error {
 		pixels[name] = img.NRGBAAt(48, 36)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if options.report.GI != "gpu" {
+		t.Fatalf("expected GPU mesh lighting, got %s", options.report.GI)
 	}
 	left, right, blocked := pixels["left"], pixels["right"], pixels["blocked"]
 	if left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
@@ -89,19 +126,49 @@ func TestAutomaticRoomOptions(t *testing.T) {
 		{true, nil, 0, "1 to 8 bounces"},
 		{true, nil, 9, "1 to 8 bounces"},
 	} {
-		err := capture(96, opt.direct, "off", "automatic", opt.bounces, opt.report, nil)
+		options := roomOptions{direct: opt.direct, rays: "off", gi: "automatic", bounces: opt.bounces, report: opt.report}
+		_, err := options.open("")
 		if err == nil || !strings.Contains(err.Error(), opt.message) {
 			t.Fatalf("options %+v: %v", opt, err)
 		}
 	}
 }
 
-func TestVulkanAutomaticRoom(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+func TestRoomGPURequiresDesktopCompute(t *testing.T) {
+	for _, gi := range []string{"automatic", "gpu"} {
+		options := roomOptions{direct: true, rays: "off", gi: gi, bounces: 3}
+		for _, backend := range []gfx.Backend{gfx.BackendSoftware, gfx.BackendGLES, gfx.BackendNull} {
+			if _, err := options.open(backend); err == nil || !strings.Contains(err.Error(), "requires Vulkan, DX12 or Metal") {
+				t.Fatalf("-gi %s on %s: %v", gi, backend, err)
+			}
+		}
+	}
+}
+
+func TestVulkanAutomaticRoom(t *testing.T) { checkAutomaticRoom(t, gfx.BackendVulkan) }
+func TestDX12AutomaticRoom(t *testing.T)   { checkAutomaticRoom(t, gfx.BackendDX12) }
+func TestMetalAutomaticRoom(t *testing.T)  { checkAutomaticRoom(t, gfx.BackendMetal) }
+
+func checkAutomaticRoom(t *testing.T, backend gfx.Backend) {
+	options := roomOptions{direct: true, rays: "off", gi: "automatic", bounces: 3}
+	dev := openRoom(t, options, backend)
+	dir := os.Getenv("TROGON_PARITY_DIR")
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	pixels := make(map[string]color.NRGBA)
-	err := capture(512, true, "off", "automatic", 3, nil, func(name string, img *image.NRGBA) error {
+	err := options.capture(dev, 512, func(name string, img *image.NRGBA) error {
+		if dir != "" {
+			f, err := os.OpenFile(filepath.Join(dir, "room-"+name+".png"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(png.Encode(f, img), f.Close()); err != nil {
+				return err
+			}
+		}
 		pixels[name] = img.NRGBAAt(256, 192)
 		// A center sample misses hard bands at probe boundaries. Check
 		// adjacent pixels inside the smooth sphere, away from its rim.
@@ -131,6 +198,7 @@ func TestVulkanAutomaticRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	left, right, blocked := pixels["left"], pixels["right"], pixels["blocked"]
+	t.Logf("automatic lighting: left %v right %v blocked %v", left, right, blocked)
 	if len(pixels) != 3 || left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
 		t.Fatalf("automatic lighting: left %v right %v blocked %v", left, right, blocked)
 	}

@@ -5,12 +5,12 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/internal/gpupolicy"
 	"github.com/trogonengine/render/testscene"
 )
 
@@ -154,18 +154,8 @@ func TestTemporalAdapterOutput(t *testing.T) {
 	}
 }
 
-// A paravirtual Metal device can be advertised as an integrated GPU.
 func physicalAdapter(c gfx.Caps) bool {
-	if c.DeviceType != gfx.DeviceIntegratedGPU && c.DeviceType != gfx.DeviceDiscreteGPU {
-		return false
-	}
-	name := strings.ToLower(strings.TrimSpace(c.Adapter))
-	for _, marker := range []string{"paravirtual", "virtual gpu", "virtualbox", "vmware", "warp", "basic render", "llvmpipe", "lavapipe", "swiftshader"} {
-		if strings.Contains(name, marker) {
-			return false
-		}
-	}
-	return name != ""
+	return gpupolicy.PhysicalAdapter(c.DeviceType.String(), c.Adapter)
 }
 
 func TestPhysicalAdapter(t *testing.T) {

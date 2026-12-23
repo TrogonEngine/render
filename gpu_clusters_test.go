@@ -76,7 +76,9 @@ func checkClusterLists(t *testing.T, backend gfx.Backend) {
 }
 
 func testClusterBudget(t *testing.T, dev *wgpu.Device, budget int) {
-	d := &readableClusterDevice{Device: dev}
+	checkComputeBackend(t, dev.Caps())
+	observed := &parityDevice{Device: dev, dispatches: make(map[gfx.PipelineID]int)}
+	d := &readableClusterDevice{Device: observed}
 	r, err := New(d, Config{LocalLights: budget, GPUClusters: true, ShadowSize: 64, ProbeSize: 16, NoBackgroundPrewarm: true})
 	if err != nil {
 		t.Fatal(err)
@@ -94,8 +96,12 @@ func testClusterBudget(t *testing.T, dev *wgpu.Device, budget int) {
 	ids := make([]byte, clusterCount*clusterWords(budget)*4)
 	draw := func(want GPUClusterStats) {
 		t.Helper()
+		before := observed.dispatches[r.clusterCompute.pipe]
 		if err := r.Render(p); err != nil {
 			t.Fatal(err)
+		}
+		if actual := observed.dispatches[r.clusterCompute.pipe] - before; actual != want.Dispatched {
+			t.Fatalf("submitted %d cluster dispatches, want %d", actual, want.Dispatched)
 		}
 		if stats := r.GPUClusterStats(); stats != want {
 			t.Fatal(stats, want)

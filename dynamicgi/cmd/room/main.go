@@ -1,5 +1,7 @@
 // Command room renders three fixed-camera views of a white receiver lit
-// by a moving white lamp. It never opens a window.
+// by a moving white lamp. It never opens a window. Use -gi automatic
+// for renderer-managed GI on the host's primary backend, or set
+// GOD3_GFX_BACKEND to select vulkan, dx12 or metal explicitly.
 package main
 
 import (
@@ -28,24 +30,48 @@ func lampAt(x float32) gfx.Light {
 	return gfx.Light{Position: vec{x, 2.7, 1.55}, Intensity: 4, Color: vec{1, 1, 1}, Range: 5.25, Shadows: true, Radius: .09}
 }
 
-func capture(width uint32, direct bool, rays, gi string, bounces int, report *lightingReport, emit func(string, *image.NRGBA) error) (err error) {
-	if rays != "off" && rays != "compute" && rays != "hardware" {
-		return fmt.Errorf("invalid -rays value %q", rays)
+type roomOptions struct {
+	direct   bool
+	rays, gi string
+	bounces  int
+	report   *lightingReport
+}
+
+func (o roomOptions) open(backend gfx.Backend) (*wgpu.Device, error) {
+	if o.rays != "off" && o.rays != "compute" && o.rays != "hardware" {
+		return nil, fmt.Errorf("invalid -rays value %q", o.rays)
 	}
-	if gi != "auto" && gi != "proxy" && gi != "cpu" && gi != "gpu" && gi != "automatic" {
-		return fmt.Errorf("invalid -gi value %q", gi)
+	if o.gi != "auto" && o.gi != "proxy" && o.gi != "cpu" && o.gi != "gpu" && o.gi != "automatic" {
+		return nil, fmt.Errorf("invalid -gi value %q", o.gi)
 	}
-	if gi == "automatic" && (!direct || report != nil) {
-		return fmt.Errorf("-gi automatic renders combined lighting only, use -gi gpu for -report or -direct=false")
+	if o.gi == "automatic" && (!o.direct || o.report != nil) {
+		return nil, fmt.Errorf("-gi automatic renders combined lighting only, use -gi gpu for -report or -direct=false")
 	}
-	if gi == "automatic" && (bounces < 1 || bounces > 8) {
-		return fmt.Errorf("-gi automatic requires 1 to 8 bounces")
+	if o.gi == "automatic" && (o.bounces < 1 || o.bounces > 8) {
+		return nil, fmt.Errorf("-gi automatic requires 1 to 8 bounces")
 	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))})
+	// Only auto, cpu and proxy can use a software device. Leave the
+	// per-pass compute limits to dynamicgi, which checks the granted limits.
+	if o.gi == "automatic" || o.gi == "gpu" {
+		if backend == "" {
+			backend = wgpu.PrimaryBackend()
+		}
+		if !backend.DesktopCompute() {
+			return nil, fmt.Errorf("-gi %s requires Vulkan, DX12 or Metal, got %q", o.gi, backend)
+		}
+	}
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend, NoFallback: backend != ""})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() { err = errors.Join(err, dev.Close()) }()
+	if got := dev.Caps().Backend; backend != "" && got != backend {
+		return nil, errors.Join(fmt.Errorf("requested %s backend, got %s", backend, got), dev.Close())
+	}
+	return dev, nil
+}
+
+func (o roomOptions) capture(dev *wgpu.Device, width uint32, emit func(string, *image.NRGBA) error) (err error) {
+	gi, rays, bounces, direct, report := o.gi, o.rays, o.bounces, o.direct, o.report
 	if gi == "auto" {
 		gi = "cpu"
 		if dev.Caps().Backend.DesktopCompute() {
@@ -58,9 +84,6 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 	}
 	cfg := render.Config{HardwareRayQueries: rays == "hardware", AntiAliasing: render.AAFXAA, ShadowSize: 1024, ProbeSize: 16}
 	if gi == "automatic" {
-		if !dev.Caps().Backend.DesktopCompute() {
-			return fmt.Errorf("-gi automatic requires Vulkan, DX12 or Metal")
-		}
 		// Spread this room's high-density grid over multiple frames per still.
 		cfg.DynamicGI = render.GIConfig{Enabled: true, Quality: "high", Rays: 128, Bounces: bounces, ProbeBudget: 320}
 	}
@@ -221,6 +244,7 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 				p.Environment.Irradiance = nil
 			}
 			deadline := time.Now().Add(30 * time.Second)
+			var sawPending bool
 			for {
 				if report != nil {
 					passes, err = r.ProfileFrame(&p)
@@ -237,12 +261,19 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 					if !active {
 						return fmt.Errorf("automatic GI inactive on %s", shot.name)
 					}
+					// Every lamp or geometry change must restart this room's
+					// multi-frame sweep. Never accept an old settled volume.
+					sawPending = sawPending || pending > 0
+					if !sawPending {
+						return fmt.Errorf("automatic GI did not start a new sweep on %s", shot.name)
+					}
 				}
-				if pending == 0 && !r.Settled(0).Incomplete {
+				state := r.Settled(0)
+				if pending == 0 && !state.Incomplete && state.PendingPipelines == 0 && state.PendingProbes == 0 {
 					break
 				}
 				if time.Now().After(deadline) {
-					return fmt.Errorf("renderer did not settle on %s", shot.name)
+					return fmt.Errorf("renderer did not settle on %s: %+v", shot.name, state)
 				}
 				time.Sleep(time.Millisecond)
 			}
@@ -252,6 +283,13 @@ func capture(width uint32, direct bool, rays, gi string, bounces int, report *li
 			img := image.NewNRGBA(image.Rect(0, 0, int(width), int(h)))
 			if err := r.ReadView(0, img.Pix); err != nil {
 				return err
+			}
+			// ReadView waits on the same queue as the probe dispatches.
+			// Checking GPUBusy before readback can race the last submission.
+			if gi == "automatic" {
+				if state := r.Settled(0); !state.Settled {
+					return fmt.Errorf("automatic GI unfinished after %s readback: %+v", shot.name, state)
+				}
 			}
 			if report != nil {
 				if err := report.add(shot.x, shot.name, mode, img, passes, r.Stats()); err != nil {
@@ -286,7 +324,15 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	err := capture(512, *direct, *rays, *gi, *bounces, report, func(name string, img *image.NRGBA) error {
+	options := roomOptions{direct: *direct, rays: *rays, gi: *gi, bounces: *bounces, report: report}
+	dev, err := options.open(gfx.Backend(os.Getenv("GOD3_GFX_BACKEND")))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	caps := dev.Caps()
+	fmt.Println(caps.String())
+	err = options.capture(dev, 512, func(name string, img *image.NRGBA) error {
 		f, err := os.Create(filepath.Join(*dir, name+".png"))
 		if err != nil {
 			return err
@@ -294,6 +340,7 @@ func main() {
 		fmt.Println(name, img.NRGBAAt(img.Rect.Dx()/2, img.Rect.Dy()/2))
 		return errors.Join(png.Encode(f, img), f.Close())
 	})
+	err = errors.Join(err, dev.Close())
 	if err == nil && report != nil {
 		err = report.save(filepath.Join(*dir, "lighting.html"))
 	}

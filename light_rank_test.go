@@ -33,6 +33,7 @@ func checkRankedLights(t *testing.T, backend gfx.Backend) {
 			t.Error(err)
 		}
 	}()
+	checkComputeBackend(t, dev.Caps())
 	const budget = 65
 	r, err := New(rankedReadback{dev}, Config{GPUClusters: true, LocalLights: budget, ShadowSize: 64, ProbeSize: 16, NoBackgroundPrewarm: true})
 	if err != nil {

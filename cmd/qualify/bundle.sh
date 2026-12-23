@@ -14,10 +14,16 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -f -- "$tmp/"*.test"$ext" "$tmp/qualify$ext" "$tmp/trogon-$GOOS-$GOARCH.zip"; rmdir "$tmp"' EXIT
-export GOOS="$1" GOARCH="$arch" CGO_ENABLED=0
-go test -trimpath -ldflags="-s -w" -c -o "$tmp/" . ./wgpu ./dynamicgi ./scene2d ./scenerender ./geometrypages ./virtualtexture
+export GOOS="$1" GOARCH="$arch" CGO_ENABLED=0 LC_ALL=C
+if command -v sha256sum >/dev/null; then
+  checksum=(sha256sum)
+else
+  checksum=(shasum -a 256)
+fi
+go test -trimpath -ldflags="-s -w" -c -o "$tmp/" . ./wgpu ./dynamicgi ./dynamicgi/cmd/room ./scene2d ./scenerender ./geometrypages ./virtualtexture
 revision=${TROGON_REVISION:-$(git describe --long --always --dirty 2>/dev/null || echo unversioned)}
-go build -trimpath -ldflags="-s -w -X main.bundled=yes -X main.revision=$revision" -o "$tmp/qualify$ext" "$here/main.go"
+digest=$(cat "$tmp/"*.test"$ext" | "${checksum[@]}")
+go build -trimpath -ldflags="-s -w -X main.bundled=yes -X main.revision=$revision -X main.testDigest=${digest%% *}" -o "$tmp/qualify$ext" ./cmd/qualify
 name="trogon-$GOOS-$GOARCH.zip"
 (cd "$tmp" && zip -q "$name" "qualify$ext" *.test"$ext")
 mv "$tmp/$name" "$out/$name"

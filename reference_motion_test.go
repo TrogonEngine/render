@@ -56,7 +56,7 @@ func checkReferenceAnimatedMotion(t *testing.T, backend gfx.Backend) {
 	if os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
 		t.Skipf("select GOD3_GFX_BACKEND=%s", backend)
 	}
-	s := newStage(t, 48, 48, Config{AntiAliasing: AAOff, NoBackgroundPrewarm: true})
+	s, d := newParityStage(t, 48, 48, Config{AntiAliasing: AAOff, NoBackgroundPrewarm: true})
 	mesh := solid()
 	n := len(mesh.Vertices) / mesh.Format.Floats()
 	mesh.Skin = make([]gfx.Influence, n)
@@ -75,10 +75,7 @@ func checkReferenceAnimatedMotion(t *testing.T, backend gfx.Backend) {
 	prev.Joints = []mgl32.Mat4{mgl32.Translate3D(.1, 0, 0)}
 	prev.Instances = []gfx.Instance{p.Instances[0]}
 	prev.Instances[0].Morphs = prev.AddMorphs([]float32{.1})
-	frame, err := s.r.TraceReference(t.Context(), p, ReferenceSettings{Previous: &prev, Samples: 1, Bounces: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	frame := parityTrace(t, s, d, ReferenceSettings{Previous: &prev, Samples: 1, Bounces: 1})
 	hit := frame.Pixels[24*48+24]
 	expected := .2 * p.Views[0].Proj[0] * 24 / 2
 	if hit.Object != 1 || mgl32.Abs(hit.Motion[0]-expected) > .01 || mgl32.Abs(hit.Motion[1]) > .01 {

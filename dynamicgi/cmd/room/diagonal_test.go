@@ -3,28 +3,23 @@ package main
 import (
 	"image"
 	"math"
-	"os"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render"
 	"github.com/trogonengine/render/testscene"
-	"github.com/trogonengine/render/wgpu"
 )
+
+func TestVulkanDiagonalPartition(t *testing.T) { checkDiagonalPartition(t, gfx.BackendVulkan) }
+func TestDX12DiagonalPartition(t *testing.T)   { checkDiagonalPartition(t, gfx.BackendDX12) }
+func TestMetalDiagonalPartition(t *testing.T)  { checkDiagonalPartition(t, gfx.BackendMetal) }
 
 // A vertical partition at x+z=0.8 separates an emissive cube from a white
 // floor. Both samples lie in the same grid cell. A check of just x or z
 // sees no blocker between the bright origin probe and the far sample.
-func TestVulkanDiagonalPartition(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
-	}
-	d, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan, NoFallback: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+func checkDiagonalPartition(t *testing.T, backend gfx.Backend) {
+	d := openRoom(t, roomOptions{direct: true, rays: "off", gi: "automatic", bounces: 1}, backend)
 	r, err := render.New(d, render.Config{ShadowSize: 64, ProbeSize: 16, AntiAliasing: render.AAOff, DynamicGI: render.GIConfig{Enabled: true, Quality: "low", Rays: 128, Bounces: 1, ProbeBudget: 256}})
 	if err != nil {
 		t.Fatal(err)
