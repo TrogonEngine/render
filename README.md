@@ -12,6 +12,8 @@ Use Go 1.27 or later. Run this command inside your Go module.
 go get github.com/trogonengine/render@latest
 ```
 
+For a checkout with pinned dependencies, follow the [standalone build instructions](standalone/README.md).
+
 ## Try it
 
 From the repository root, run the [sprite demo](cmd/scene2d) and drag a tile over the 3D scene with the left mouse button.

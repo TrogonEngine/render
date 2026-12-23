@@ -8,9 +8,9 @@ require (
 	github.com/go-gl/mathgl v1.2.0
 	github.com/gogpu/gpucontext v0.32.3
 	github.com/gogpu/gputypes v0.9.3
-	github.com/trogonengine/core v0.1.0
-	github.com/trogonengine/gpu v0.1.0
-	github.com/trogonengine/platform v0.56.1-0.20261221183326-d3a4de2cb7ef
+	github.com/trogonengine/core v0.1.1-0.20261223095440-a16379ddc4f1
+	github.com/trogonengine/gpu v0.1.1-0.20261223095712-ebc6c55357b7
+	github.com/trogonengine/platform v0.56.1-0.20261223095440-53e38b30383c
 	github.com/trogonengine/shader v0.22.9-0.20261221153513-71211c0b575c
 	golang.org/x/sys v0.47.0
 )
