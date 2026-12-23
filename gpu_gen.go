@@ -2467,6 +2467,37 @@ func (r *surfaceDecalsBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupTemporalLayers is the bind group temporal_layers.wgsl declares its bindings in.
+const groupTemporalLayers = 2
+
+// layoutTemporalLayers is the layout of the bindings declared in temporal_layers.wgsl.
+func layoutTemporalLayers() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "temporal_layers", Entries: []gfx.BindingLayout{
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 7, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 8, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+	}}
+}
+
+// temporalLayersBindings are the resources of the bindings declared in temporal_layers.wgsl.
+type temporalLayersBindings struct {
+	ExtraFront        gfx.TextureID // @binding(1) extra_front: texture_2d<f32>
+	ExtraFrontWeights gfx.TextureID // @binding(3) extra_front_weights: texture_2d<f32>
+	ExtraBack         gfx.TextureID // @binding(7) extra_back: texture_2d<f32>
+	ExtraBackWeights  gfx.TextureID // @binding(8) extra_back_weights: texture_2d<f32>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *temporalLayersBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 1, Texture: r.ExtraFront},
+		{Binding: 3, Texture: r.ExtraFrontWeights},
+		{Binding: 7, Texture: r.ExtraBack},
+		{Binding: 8, Texture: r.ExtraBackWeights},
+	}
+}
+
 // groupTemporalPass is the bind group temporal_pass.wgsl declares its bindings in.
 const groupTemporalPass = 1
 

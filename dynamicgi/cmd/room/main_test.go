@@ -106,6 +106,7 @@ func TestVulkanAutomaticRoom(t *testing.T) {
 		// A center sample misses hard bands at probe boundaries. Check
 		// adjacent pixels inside the smooth sphere, away from its rim.
 		if name == "left" || name == "right" {
+			checkSphereTransition(t, name, img)
 			for y := 157; y <= 257; y++ {
 				for x := 206; x <= 306; x++ {
 					dx, dy := x-256, y-207
@@ -132,5 +133,48 @@ func TestVulkanAutomaticRoom(t *testing.T) {
 	left, right, blocked := pixels["left"], pixels["right"], pixels["blocked"]
 	if len(pixels) != 3 || left.R <= left.B || right.B <= right.R || max(blocked.R, blocked.G, blocked.B) > 2 {
 		t.Fatalf("automatic lighting: left %v right %v blocked %v", left, right, blocked)
+	}
+}
+
+// A narrow dip can hide inside an otherwise smooth gradient, with neither
+// pixel step large enough to trip the adjacent-pixel test. Compare a pixel
+// to the dimmer of its two neighbours along each line. A monotone shadow
+// ramp has no dip regardless of its slope.
+func checkSphereTransition(t *testing.T, name string, img *image.NRGBA) {
+	t.Helper()
+	// Four times the display brightness, retaining quarter-level precision.
+	brightness := func(x, y int) int {
+		p := img.NRGBAAt(x, y)
+		return int(p.R) + 2*int(p.G) + int(p.B)
+	}
+	var worst, atX, atY int
+	for y := 147; y <= 267; y++ {
+		for x := 196; x <= 316; x++ {
+			dx, dy := x-256, y-207
+			if dx*dx+dy*dy > 60*60 {
+				continue // Stay inside the sphere, including the neighbourhood.
+			}
+			center := brightness(x, y)
+			for _, dir := range [...]image.Point{{X: 1}, {Y: 1}, {X: 1, Y: 1}, {X: 1, Y: -1}} {
+				for d := 2; d <= 3; d++ {
+					u, v := dir.X*d, dir.Y*d
+					dip := min(brightness(x-u, y-v), brightness(x+u, y+v)) - center
+					if dip > worst {
+						worst, atX, atY = dip, x, y
+					}
+				}
+			}
+		}
+	}
+	// Keep the contrast on the original shadow ramp. Blurring the entire
+	// receiver to hide a defect must not pass.
+	side := 1
+	if name == "right" {
+		side = -1
+	}
+	contrast := brightness(256+side*10, 207) - brightness(256+side*25, 207)
+	t.Logf("%s: largest dark dip %.2f at (%d,%d), shadow contrast %.2f", name, float32(worst)/4, atX, atY, float32(contrast)/4)
+	if worst > 13*4 || contrast < 50*4 {
+		t.Errorf("%s: uneven or washed out shadow transition", name)
 	}
 }

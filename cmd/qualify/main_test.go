@@ -36,7 +36,13 @@ func TestNativeGraphicsCoverage(t *testing.T) {
 			}
 		}
 		for pkg, required := range map[string][]string{
-			".":           {"Test" + backend + "ComputeParity", "TestAutomaticGISettleAndUnload", "TestShadowedFogBeams", "TestGlossyReflection", "TestFrostedPanes", "TestSkinDiffusion", "TestCharacterOptics", "TestTemporalTransparentLayers", "TestTemporalTransparentTransitions", "TestTemporalTransparentMixed"},
+			".": {
+				"Test" + backend + "ComputeParity", "TestAutomaticGISettleAndUnload",
+				"TestShadowedFogBeams", "TestGlossyReflection", "TestFrostedPanes",
+				"TestSkinDiffusion", "TestCharacterOptics",
+				"TestTemporalTransparentLayers", "TestTemporalTransparentTransitions", "TestTemporalTransparentMixed",
+				"TestTemporalTransparentFourLayers", "TestTemporalTransparentLayerLimit", "TestTemporalTransparentMixedOverflow",
+			},
 			"./dynamicgi": {"Test" + backend + "ProbeEnvironment"},
 		} {
 			for _, name := range required {

@@ -25,9 +25,10 @@ without 4× MSAA, transparent shadows and motion, ocean reflections,
 animated graph decals, 2D lights and offline animation motion vectors.
 Additional pixel checks cover the ninth shadowed fog light, a rough metal
 reflector, two frosted panes, skin diffusion, iris depth, strand highlights,
-and separate motion and depth histories for two transparent layers over
-an opaque object. The probe tests include indirect sky lighting and a
-thin off-axis wall.
+and separate motion and depth histories for up to four transparent layers
+over an opaque object. The overflow tests check how the rear layer handles
+extra geometry and interleaved particles. The probe tests include indirect
+sky lighting and a thin off-axis wall.
 
 Each of the seven executables must report the same physical adapter.
 On devices with timestamp queries the suite checks that adaptive

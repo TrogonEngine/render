@@ -48,13 +48,15 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let basis = vec4<f32>(0.282095, 0.488603 * n.yzx);
     var sum = vec3<f32>(0.0);
     var total = 0.0;
+    var visibleWeight = 0.0;
     for (var corner = 0; corner < 8; corner = corner + 1) {
         let bit = vec3<i32>(corner & 1, (corner >> 1u) & 1, (corner >> 2u) & 1);
         let at = select(i0, i1, bit == vec3<i32>(1));
         let wv = select(vec3<f32>(1.0) - f, f, bit == vec3<i32>(1));
         let k = u32(at.x + res.x * (at.y + res.y * at.z)) * 3u;
         let c = vec3<f32>(dot(gi_probes[k], basis), dot(gi_probes[k + 1u], basis), dot(gi_probes[k + 2u], basis));
-        var weight = wv.x * wv.y * wv.z;
+        let tri = wv.x * wv.y * wv.z;
+        var visibility = 1.0;
         if (frame.gi_res.w != 0u) {
             let hist = u32(res.x*res.y*res.z)*3u+k;
             let pos = gi_probes[hist];
@@ -76,22 +78,33 @@ fn gi_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
                 let along = select(delta-receiver,receiver-delta,receiver>=vec3<f32>(0.0));
                 let leak = smoothstep(vec3<f32>(0.0),vec3<f32>(0.03),(abs(receiver)-side)/unit)
                          * smoothstep(vec3<f32>(0.0),vec3<f32>(0.1),along/unit);
-                weight *= 1.0-max(crossed,max(leak.x,max(leak.y,leak.z)));
+                visibility *= 1.0-max(crossed,max(leak.x,max(leak.y,leak.z)));
                 // A diagonal wall can cut a cell before any single
                 // coordinate of the receiver exceeds the axial reach.
                 let walls = gi_probes[hist+2u];
                 // Keep component reads static for the native shader reader.
                 if (walls.x!=0.0) {
-                    weight *= gi_wall_weight(walls.x,delta,receiver,cell,radius);
-                    if (walls.y!=0.0) { weight *= gi_wall_weight(walls.y,delta,receiver,cell,radius); }
-                    if (walls.z!=0.0) { weight *= gi_wall_weight(walls.z,delta,receiver,cell,radius); }
-                    if (walls.w!=0.0) { weight *= gi_wall_weight(walls.w,delta,receiver,cell,radius); }
+                    visibility *= gi_wall_weight(walls.x,delta,receiver,cell,radius);
+                    if (walls.y!=0.0) { visibility *= gi_wall_weight(walls.y,delta,receiver,cell,radius); }
+                    if (walls.z!=0.0) { visibility *= gi_wall_weight(walls.z,delta,receiver,cell,radius); }
+                    if (walls.w!=0.0) { visibility *= gi_wall_weight(walls.w,delta,receiver,cell,radius); }
                 }
             }
-            total += weight;
         }
-        sum = sum + c * weight;
+        let weight = tri * visibility;
+        sum += c * weight;
+        total += weight;
+        visibleWeight += weight * visibility;
     }
-    if (frame.gi_res.w != 0u) { sum /= max(total,0.1); }
+    if (frame.gi_res.w != 0u) {
+        // At the edge of a cell a fully visible corner can carry a tiny
+        // trilinear weight. Dimming it as if it were occluded produces
+        // dark pinholes on curved receivers. Use the contributing probes'
+        // weighted mean visibility for the 10% fade. Keep a 1% support
+        // floor so a vanishing corner cannot light the next cell.
+        let support = max(total,0.01);
+        let meanVisibility = visibleWeight/support;
+        sum *= min(1.0,meanVisibility/0.1)/support;
+    }
     return max(vec3<f32>(0.0), sum);
 }

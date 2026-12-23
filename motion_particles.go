@@ -29,14 +29,15 @@ func (r *Renderer) particleMotionProgram(disc string) *gfx.ShaderProgram {
 }
 
 type particleMotionRun struct {
+	before       int // index of the following mesh batch, or -1 in an unsplit stream
 	group        gfx.BindGroupID
 	first, count uint32
 }
 type particleHistory struct {
-	last, next  map[uint64]gfx.Billboard
-	runs        []particleMotionRun
-	records     []particleMotionRun
-	front, back []particleMotionRun
+	last, next map[uint64]gfx.Billboard
+	runs       []particleMotionRun
+	records    []particleMotionRun
+	layers     [maxTemporalLayers][]particleMotionRun
 }
 
 func (h *particleHistory) finish(ok bool) {
@@ -92,7 +93,7 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 		group := r.looks.texture(r, &look)
 		n := len(h.runs)
 		if n == 0 || h.runs[n-1].group != group {
-			h.runs = append(h.runs, particleMotionRun{group: group, first: uint32(len(s.data) / motionStride)})
+			h.runs = append(h.runs, particleMotionRun{before: -1, group: group, first: uint32(len(s.data) / motionStride)})
 		}
 		h.runs[len(h.runs)-1].count++
 		base := len(s.data)
@@ -113,32 +114,16 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 	}
 }
 
-// A single motion run can straddle a pane. Rebuild just its draw ranges
-// in the same sorted order as the two colour captures.
-func (h *particleHistory) partition(r *Renderer, draws []transparentDraw, cut int) {
-	h.front, h.back = h.front[:0], h.back[:0]
-	if len(h.records) == 0 {
-		return
+// A packet-order motion run may cross several colour capture boundaries.
+// Only combine consecutive records within the same ordered layer.
+func (h *particleHistory) appendLayer(layer int, rec particleMotionRun) {
+	runs := h.layers[layer]
+	if n := len(runs); n > 0 {
+		last := &runs[n-1]
+		if last.before == rec.before && last.group == rec.group && last.first+last.count == rec.first {
+			last.count++
+			return
+		}
 	}
-	for i, d := range draws {
-		if d.group >= 0 {
-			continue
-		}
-		rec := h.records[r.quadLayers[d.first].index]
-		if rec.count == 0 {
-			continue
-		}
-		runs := &h.back
-		if i >= cut {
-			runs = &h.front
-		}
-		if n := len(*runs); n > 0 {
-			last := &(*runs)[n-1]
-			if last.group == rec.group && last.first+last.count == rec.first {
-				last.count++
-				continue
-			}
-		}
-		*runs = append(*runs, rec)
-	}
+	h.layers[layer] = append(runs, rec)
 }

@@ -42,6 +42,7 @@ func nativeSuites(backend string) []suite {
 			"TestShadowedFogBeams", "TestGlossyReflection", "TestFrostedPanes",
 			"TestSkinDiffusion", "TestCharacterOptics",
 			"TestTemporalTransparentLayers", "TestTemporalTransparentTransitions", "TestTemporalTransparentMixed",
+			"TestTemporalTransparentFourLayers", "TestTemporalTransparentLayerLimit", "TestTemporalTransparentMixedOverflow",
 		},
 		subtests: []string{
 			"TestLayeredTransmission/off", "TestLayeredTransmission/msaa4x",

@@ -31,7 +31,7 @@ type motionStream struct {
 	last, next      map[uint64]motionPose
 	batches         []batch
 	blended         []batch
-	layerBatches    []batch
+	layerBatches    [maxTemporalLayers][]batch
 	data            []byte
 	resident        []byte
 	buf             gfx.BufferID
@@ -244,11 +244,49 @@ func (r *Renderer) drawMotion(ctx *gfx.PassContext, t *viewTargets) (bool, error
 func (r *Renderer) drawMotionPass(ctx *gfx.PassContext, t *viewTargets, target gfx.TextureID, weighted bool, solids, blended []batch, runs []particleMotionRun) (bool, error) {
 	c := ctx.Cmds
 	c.BeginPass(gfx.RenderPassDesc{Label: "motion.parts", Width: t.w, Height: t.h, Color: gfx.ColorAttachment{Target: target, Load: gfx.LoadClear}, HasDepth: true, Depth: gfx.DepthAttachment{Target: t.depth, Load: gfx.LoadKeep}})
-	var active gfx.PipelineID
+	var active, particle gfx.PipelineID
+	if len(runs) > 0 {
+		key := particleMotionKey()
+		if weighted {
+			key.Features |= 2
+			key.Blend = gfx.BlendAdditive
+		}
+		pipe, ready, failed := r.ready(key)
+		if !ready {
+			c.EndPass()
+			if failed {
+				return false, errBuiltinFailed
+			}
+			return false, nil
+		}
+		particle = pipe
+	}
+	// Overflow layers may interleave several meshes with a particle
+	// emitter. Draw motion in the same order as the colour snapshot so
+	// that the foremost covered fragment supplies the history depth.
+	emitParticles := func(before int) {
+		for len(runs) > 0 && (before < 0 || runs[0].before == before) {
+			if active != particle {
+				c.SetPipeline(particle)
+				c.SetBindGroup(0, ctx.FrameGroup)
+				c.SetBindGroup(1, t.litGroup)
+				c.SetBindGroup(3, r.looks.sceneGroup(t))
+				active = particle
+			}
+			run := runs[0]
+			runs = runs[1:]
+			c.SetBindGroup(2, run.group)
+			c.SetVertexBuffer(0, r.motion.buf, uint64(run.first)*motionStride)
+			c.Draw(6, run.count, 0, 0)
+		}
+	}
 	// Blended geometry is absent from the opaque depth prepass. Apply its motion
 	// after solids and reject fragments behind the visible depth.
-	for _, batches := range [2][]batch{solids, blended} {
-		for _, b := range batches {
+	for stream, batches := range [2][]batch{solids, blended} {
+		for i, b := range batches {
+			if stream == 1 && len(runs) > 0 {
+				emitParticles(i)
+			}
 			mat, m, ok := r.batchObjects(b)
 			if !ok {
 				continue
@@ -300,30 +338,7 @@ func (r *Renderer) drawMotionPass(ctx *gfx.PassContext, t *viewTargets, target g
 			c.DrawIndexed(s.Count, b.count, s.First, 0, 0)
 		}
 	}
-	if len(runs) > 0 {
-		key := particleMotionKey()
-		if weighted {
-			key.Features |= 2
-			key.Blend = gfx.BlendAdditive
-		}
-		pipe, ready, failed := r.ready(key)
-		if !ready {
-			c.EndPass()
-			if failed {
-				return false, errBuiltinFailed
-			}
-			return false, nil
-		}
-		c.SetPipeline(pipe)
-		c.SetBindGroup(0, ctx.FrameGroup)
-		c.SetBindGroup(1, t.litGroup)
-		c.SetBindGroup(3, r.looks.sceneGroup(t))
-		for _, run := range runs {
-			c.SetBindGroup(2, run.group)
-			c.SetVertexBuffer(0, r.motion.buf, uint64(run.first)*motionStride)
-			c.Draw(6, run.count, 0, 0)
-		}
-	}
+	emitParticles(-1)
 	c.EndPass()
 	return true, nil
 }

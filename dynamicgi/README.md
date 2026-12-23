@@ -378,6 +378,18 @@ clear axis. The shift stops at a quarter of the distance to the opposite
 blocker. Visibility stays anchored at the grid node. Small obstacles
 between visibility rays remain a limitation.
 
+Filtered interpolation uses each corner's trilinear weight and its
+visibility separately. A curved surface near a cell boundary can see
+only a small part of a bright corner. That corner retains its light
+while it is visible. The shader fades indirect light when the weighted
+mean visibility falls below 10 percent, with a 1 percent floor on the
+total interpolation weight to keep a vanishing corner from dominating.
+This correction reuses the same eight probes and leaves the shadow
+edge and direct lighting in place.
+
+Run `GOD3_GFX_BACKEND=vulkan go test -count=1 -run 'TestVulkan(AutomaticRoom|GIReceiverVisibility|DiagonalPartition)$' -v . ./dynamicgi/cmd/room`
+to check dark spots on the sphere, shadow contrast and light leakage.
+
 ## Automatic geometry and faster lighting transitions
 
 Two independent options tune the work done by the automatic renderer.

@@ -42,46 +42,55 @@ custom particle shaders have no tracked motion.
 
 ### Transparent layers
 
-Built-in temporal AA keeps the opaque scene and up to two ordered
-transparent layers in separate histories. Give each blended PBR mesh,
+Built-in temporal AA keeps the opaque scene and **up to four ordered
+transparent layers** in separate histories. Give each blended PBR mesh,
 glass pane, surface graph or built-in alpha billboard a stable motion ID.
 A tracked fragment behind opaque depth or below 25% opacity leaves the
 underlying velocity alone. Untagged objects and arbitrary vertex shaders
 have no object velocity.
 
-The renderer captures the opaque scene, then takes a second snapshot
-before drawing the last visible tracked mesh if another tracked surface
-precedes it. Billboards use the same split as the sorted colour draws.
-A pair of panes can share a material and an instance batch. Each layer
-stores its own velocity, expected previous depth and current depth.
-The renderer sums optical depth within a layer to find its transmittance.
-It grades the captures with the scene lens and subtracts the transmitted
-background from the graded colour above it. This signed contribution
-includes refraction and the effect of the tone curve.
+The renderer starts with a snapshot of the opaque scene. In each eye’s
+back-to-front draw order, a tracked mesh starts a new layer when another
+tracked surface precedes it. Billboards follow that same order, even when
+a single particle run crosses several panes. Panes may share a material
+and an instance batch.
 
-Each transparent layer reprojects only its own samples. The resolve
-rejects mismatched depths before interpolation, limits history colour to
-the current neighbourhood, then composites over the independently
-filtered opaque image. Removing the last pane exposes the opaque history.
-A camera cut, resize or failed frame resets history. Changing the number
-of layers reseeds the affected transparent histories.
+With five or more layers, the three nearest mesh boundaries stay separate
+and all remaining draws share the rear history. For example, six panes
+produce three individual histories in front of one group containing the
+three farthest panes. All six still contribute colour. Each group stores
+the motion and depth of its last covered fragment and sums optical depth
+to find its transmittance. This follows draw order, so intersecting
+geometry can still share a history. Particle-only scenes, indirect draws
+without individually ordered meshes and order-independent optical
+mixtures use one group over the opaque scene.
 
-The split follows draw order per eye. Intersecting surfaces and additional
-panes within a group share one history. Particle-only scenes, indirect
-draws without individually ordered meshes and order-independent optical
-mixtures use a single transparent group over the opaque scene. External
-upscalers receive the combined velocity and handle their own histories.
+The renderer grades each capture with the scene lens and subtracts the
+transmitted background from the graded colour above it. This signed
+contribution includes refraction and the effect of the tone curve.
+Each layer reprojects its own samples, rejects mismatched depths before
+interpolation and limits history colour to its current neighbourhood.
+A single draw composites all layers over the independently filtered
+opaque image. External upscalers receive the combined velocity and
+handle their own histories.
+
+Removing the last pane exposes the opaque history. A camera cut, resize
+or failed frame resets history. Changing the number of groups reseeds
+the transparent histories. If two panes swap their sorted positions, each
+changed slot starts from the current colour.
 
 The first tracked transparent draw allocates four scene-resolution and
 four output-resolution RGBA16F targets per view in addition to the normal
-velocity and history. A second group adds three scene-resolution and two
-output-resolution targets. The renderer reuses these targets across
-frames. Opaque-only views allocate none of them.
+velocity and history. Each further group adds three scene-resolution and
+two output-resolution targets as needed. The renderer reuses the current
+history destinations for grading before writing their final colours.
+Opaque-only views allocate none of these extra targets.
 
-Run `go test ./render -run '^TestTemporalTransparent' -v` from the
-workspace. The tests read back motion, colour and depth for panes moving
-in opposite directions above a moving wall. They also cover occlusion,
-cuts, particle order and half-resolution rendering.
+Run `go test -run '^TestTemporalTransparent' -v .` in the renderer
+directory. The tests read back four independent motion vectors, depth
+tags and signed colour contributions. They also cover six-pane overflow,
+mixed particles, partial occlusion, camera cuts, half resolution and
+four-sample MSAA on a native GPU.
 
 ### Wind
 

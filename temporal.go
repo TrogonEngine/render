@@ -40,7 +40,6 @@ type temporalTargets struct {
 func temporalKey() gfx.PipelineKey { return fullscreenKey(temporalShader, 0, hdrFormat) }
 
 func (h *temporalTargets) release(r *Renderer) {
-	h.layers.release(r)
 	for _, b := range h.blur {
 		r.Defer(b.group.Resource())
 	}
@@ -50,6 +49,7 @@ func (h *temporalTargets) release(r *Renderer) {
 		r.Defer(s.plain.Resource())
 		r.Defer(s.hud.Resource())
 	}
+	h.layers.release(r)
 	for _, s := range h.frames {
 		r.Defer(s.color.Resource())
 	}
@@ -64,6 +64,9 @@ func (h *temporalTargets) release(r *Renderer) {
 func (h *temporalTargets) finish(frame uint64, complete bool) {
 	if complete && h.encoded && h.next.frame == frame {
 		h.layers.last = h.layers.count
+		for i := range h.layers.count {
+			h.layers.panes[i].previous = h.layers.panes[i].owner
+		}
 		h.last = h.next
 		h.write = 1 - h.write
 	} else {
@@ -212,7 +215,7 @@ func (r *Renderer) resolveTemporal(ctx *gfx.PassContext, t *viewTargets, group *
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
 	if h.layers.count != 0 {
-		if ok, err := r.composeTemporalLayers(ctx, t); !ok {
+		if ok, err := r.combineLayers(ctx, t, layerCompose); !ok {
 			return false, err
 		}
 	}

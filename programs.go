@@ -233,8 +233,8 @@ func builtinPrograms() []builtinProgram {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
 		}, false, nil},
 		{layerShader, "temporal_layers.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
-			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
-		}, false, []string{"COMPOSE", "DUAL", "RESET_LAYER", "MERGE_MOTION"}},
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass, l.postPass}
+		}, false, []string{"COMPOSE", "DUAL", "RESET_LAYER", "MERGE_MOTION", "EXTRA_PAIR"}},
 		{opticalShader, "optical.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
 		}, false, nil},

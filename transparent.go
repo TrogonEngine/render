@@ -95,7 +95,9 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	slices.SortFunc(draws, func(a, b transparentDraw) int {
 		return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.depth, b.depth), cmp.Compare(a.packet, b.packet))
 	})
-	cut := r.cur.taa.layers.divide(r, ctx, draws)
+	layers := &r.cur.taa.layers
+	cuts := layers.divide(r, ctx, draws)
+	capture := 0
 	c := ctx.Cmds
 	c.BeginPass(r.viewPass(ctx))
 	c.SetBindGroup(0, ctx.FrameGroup)
@@ -112,11 +114,12 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			refract = ok && m.refractive
 		}
 		refresh := refract && i > 1 && snapshots < maxTransmissionLayers-1
-		if refresh || i-1 == cut {
+		if refresh || i-1 == cuts[capture] {
 			c.EndPass()
 			ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
-			if i-1 == cut {
-				if err := r.captureTemporalLayer(ctx, &r.cur.taa.layers.rear); err != nil {
+			if i-1 == cuts[capture] {
+				capture++
+				if err := r.captureTemporalLayer(ctx, &layers.panes[capture].below); err != nil {
 					return err
 				}
 			}
@@ -131,7 +134,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			c.SetBindGroup(1, r.cur.transparentGroup)
 			bound = 0
 		}
-		for (!refract || snapshots >= maxTransmissionLayers-1) && i != cut && i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
+		for (!refract || snapshots >= maxTransmissionLayers-1) && i != cuts[capture] && i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
 			count++
 			i++
 		}

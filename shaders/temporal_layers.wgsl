@@ -5,6 +5,16 @@
 #include "post_pass.wgsl"
 #include "fullscreen.wgsl"
 
+// Group 2 reuses the layout of group 1. For three or four layers it
+// contains the same pair of bindings as a two-layer resolve, so both
+// merging velocity and recomposing colour still take a single draw.
+#ifdef EXTRA_PAIR
+@group(2) @binding(1) var extra_front: texture_2d<f32>;
+@group(2) @binding(3) var extra_front_weights: texture_2d<f32>;
+@group(2) @binding(7) var extra_back: texture_2d<f32>;
+@group(2) @binding(8) var extra_back_weights: texture_2d<f32>;
+#endif
+
 @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return fullscreen(i, 0.0);
 }
@@ -21,17 +31,28 @@ fn pane(p:vec2<i32>,q:vec2<i32>) -> vec3<f32> {
     return textureLoad(hdr,p,0).rgb - textureLoad(bloom,p,0).rgb * transmittance;
 }
 
+fn over(background:vec4<f32>,foreground:vec4<f32>,density:f32) -> vec4<f32> {
+    let rgb=foreground.rgb + background.rgb*exp(-density);
+    return vec4<f32>(rgb,select(background.a,foreground.a,foreground.a>0.0));
+}
+
 @fragment fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p=vec2<i32>(pos.xy);
 #ifdef MERGE_MOTION
-    var v=textureLoad(hdr,p,0);
-    var sum=textureLoad(bloom,p,0);
+    // Use the first covered layer's depth tag and previous depth. Only
+    // the shared shutter vector averages the valid displacements.
+    var v=textureLoad(bloom,p,0);
+    var sum=textureLoad(prompt,p,0);
 #ifdef DUAL
-    let rear=textureLoad(air_buffer,p,0);
-    if v.w==0.0 {v=rear;}
+    if v.w==0.0 {v=textureLoad(air_buffer,p,0);}
     sum+=textureLoad(auto_exposure,p,0);
 #endif
-    if v.w==0.0 {return textureLoad(prompt,p,0);}
+#ifdef EXTRA_PAIR
+    if v.w==0.0 {v=textureLoad(extra_front,p,0);}
+    if v.w==0.0 {v=textureLoad(extra_back,p,0);}
+    sum+=textureLoad(extra_front_weights,p,0)+textureLoad(extra_back_weights,p,0);
+#endif
+    if v.w==0.0 {return textureLoad(hdr,p,0);}
     if v.w<0.0 {return vec4<f32>(0.0,0.0,0.0,-1.0);}
     if sum.a>0.0 {return vec4<f32>(sum.xy/sum.a,v.zw);}
     return v;
@@ -39,15 +60,15 @@ fn pane(p:vec2<i32>,q:vec2<i32>) -> vec3<f32> {
     let q=raster(p);
 #ifdef COMPOSE
     var scene=textureLoad(hdr,p,0);
-#ifdef DUAL
-    let rear=textureLoad(air_buffer,p,0);
-    let t=exp(-textureLoad(auto_exposure,q,0).z);
-    scene=vec4<f32>(rear.rgb + scene.rgb*t,select(scene.a,rear.a,rear.a>0.0));
+#ifdef EXTRA_PAIR
+    scene=over(scene,textureLoad(extra_back,p,0),textureLoad(extra_back_weights,q,0).z);
+    scene=over(scene,textureLoad(extra_front,p,0),textureLoad(extra_front_weights,q,0).z);
 #endif
-    let front=textureLoad(bloom,p,0);
-    let transmittance=exp(-textureLoad(prompt,q,0).z);
-    let color=front.rgb + scene.rgb*transmittance;
-    return vec4<f32>(clamp(color,vec3<f32>(0.0),vec3<f32>(1.0)),select(scene.a,front.a,front.a>0.0));
+#ifdef DUAL
+    scene=over(scene,textureLoad(air_buffer,p,0),textureLoad(auto_exposure,q,0).z);
+#endif
+    scene=over(scene,textureLoad(bloom,p,0),textureLoad(prompt,q,0).z);
+    return vec4<f32>(clamp(scene.rgb,vec3<f32>(0.0),vec3<f32>(1.0)),scene.a);
 #else
     let v=textureLoad(prompt,q,0);
     let current=vec4<f32>(pane(p,q),abs(v.w));
