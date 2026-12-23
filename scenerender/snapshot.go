@@ -17,6 +17,7 @@ type viewportSnapshot struct {
 	valid, sun, fog, volume bool
 	transient               bool // outstanding placement or view-dependent page selection
 	morphBase               uint32
+	impostors               bool // some meshes may switch to a picture by distance
 }
 
 // Release the potentially large packet when switching worlds or
@@ -60,6 +61,11 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 		for _, e := range p.materials {
 			if e.use.published == c.published {
 				e.use.touch(p)
+			}
+		}
+		for _, i := range p.impostors {
+			if i.use.published == c.published {
+				i.use.touch(p)
 			}
 		}
 		c.published = p.publishing

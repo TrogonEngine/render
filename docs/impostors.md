@@ -28,6 +28,14 @@ cell.ShadowLOD = true // shadows use the impostor too
 
 `Entity`, picking, outlines, tints, rotation, scaling and mirroring work as on a mesh.
 
+## In a scene
+
+Add a `gfx.impostor` component to an entity with a `gfx.mesh_instance`. Its `distance` is where the picture starts to replace the mesh, in metres. The two cross-fade over the next tenth of that distance. `scenerender` bakes the picture on a worker when the entity is first drawn, once per mesh and material, and draws the mesh until it is ready. A reloaded asset makes a new picture. Entities share the picture and may have different tints and distances.
+
+In Studio, select a model part and choose **Make impostor** in the inspector.
+
+The mesh stays in memory. Skinned and morphing meshes always draw in full, and so does a mesh with a transparent material. While the camera moves, a scene with impostors extracts all of its meshes each frame. For thousands of objects, use a `StaticCell` as above.
+
 ## Resolution
 
 | Setting | Default | Meaning |

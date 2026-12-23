@@ -171,6 +171,9 @@ type Plugin struct {
 	materials  map[uuid.UUID]*materialEntry
 	textures   map[assets.GUID]*textureEntry
 	shaders    []*shaderEntry // Config.Shaders, by program name
+	impostors  map[impostorKey]*impostorEntry
+	bake       *impostorBake   // the picture being made, or nil
+	tasks      *core.TaskGroup // nil in tests: bake at once
 
 	// Per-frame state, kept here so a frame allocates nothing. The
 	// world's store and views are borrowed: draw sets them and clears
@@ -186,7 +189,10 @@ type Plugin struct {
 	fogs        world.View[gfx.SceneFog, *gfx.SceneFog]                   //god3:borrowed
 	decals      world.View[gfx.SceneDecal, *gfx.SceneDecal]               //god3:borrowed
 	lenses      world.View[gfx.SceneLens, *gfx.SceneLens]                 //god3:borrowed
+	pictures    world.View[gfx.SceneImpostor, *gfx.SceneImpostor]         //god3:borrowed
 	global      world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
+	eye         mgl32.Vec3                                                // the camera's position, with hasEye
+	hasEye      bool
 	withMesh    []core.ComponentID
 	withLight   []core.ComponentID
 	withCamera  []core.ComponentID
@@ -233,6 +239,7 @@ func New(cfg Config) *Plugin {
 		meshes:     map[uuid.UUID]*meshEntry{},
 		materials:  map[uuid.UUID]*materialEntry{},
 		textures:   map[assets.GUID]*textureEntry{},
+		impostors:  map[impostorKey]*impostorEntry{},
 		withMesh:   []core.ComponentID{gfx.MeshInstanceComponentID, world.GlobalTransformComponentID},
 		withLight:  []core.ComponentID{gfx.SceneLightComponentID, world.GlobalTransformComponentID},
 		withCamera: []core.ComponentID{gfx.CameraComponentID, world.GlobalTransformComponentID},
@@ -270,6 +277,7 @@ func RegisterComponents(app *core.App) error {
 		world.Define[gfx.SceneDecal](gfx.DefaultSceneDecal()),
 		world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
 		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()),
+		world.Define[gfx.SceneImpostor](gfx.DefaultSceneImpostor()),
 	)
 }
 
@@ -318,7 +326,7 @@ func (p *Plugin) Build(app *core.App) error {
 			After:  []string{"world.propagate_edit"},
 			Before: []string{"render.publish"},
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
-				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](),
+				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -339,6 +347,9 @@ func (p *Plugin) Init(app *core.App) error {
 		return err
 	}
 	p.scope = s
+	if p.tasks, err = app.NewTaskGroup("scenerender.impostors", nil); err != nil {
+		return err
+	}
 	if err := p.bindShaders(); err != nil {
 		return err
 	}
@@ -413,6 +424,10 @@ func (p *Plugin) bounds(win platform.Window, ok bool) image.Rectangle {
 func (p *Plugin) Shutdown(*core.App) error {
 	p.snapshot.drop()
 	p.reportVRAM(nil)
+	for _, i := range p.impostors {
+		p.freeImpostor(i)
+	}
+	clear(p.impostors)
 	for _, e := range p.materials {
 		p.freeMaterial(e)
 	}
@@ -557,6 +572,10 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
 	p.streaming = false
 	p.partition.active = false
+	p.hasEye = false
+	if meshes {
+		p.snapshot.impostors = false
+	}
 	p.inst = world.Read[gfx.MeshInstance](ctx, s)
 	p.morphs = world.Read[gfx.MorphWeights](ctx, s)
 	p.lights = world.Read[gfx.SceneLight](ctx, s)
@@ -565,6 +584,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.fogs = world.Read[gfx.SceneFog](ctx, s)
 	p.decals = world.Read[gfx.SceneDecal](ctx, s)
 	p.lenses = world.Read[gfx.SceneLens](ctx, s)
+	p.pictures = world.Read[gfx.SceneImpostor](ctx, s)
 	p.global = world.Read[world.GlobalTransform](ctx, s)
 	if !p.viewRect.Empty() {
 		if p.cfg.Camera == (uuid.UUID{}) {
@@ -586,6 +606,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	s.Each(p.withDecal, p.visitDecal)
 	p.flushColors()
 	p.packet, p.store = nil, nil
+	p.pictures = world.View[gfx.SceneImpostor, *gfx.SceneImpostor]{}
 	p.morphs = world.View[gfx.MorphWeights, *gfx.MorphWeights]{}
 	p.inst, p.lights, p.cameras = world.View[gfx.MeshInstance, *gfx.MeshInstance]{}, world.View[gfx.SceneLight, *gfx.SceneLight]{}, world.View[gfx.Camera, *gfx.Camera]{}
 	p.suns, p.global = world.View[gfx.Sun, *gfx.Sun]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
@@ -605,6 +626,7 @@ func (p *Plugin) drawCamera(e world.Entity) bool {
 		// patch would leave stale assets in the cached draw list.
 		p.snapshot.transient = true
 	}
+	p.eye, p.hasEye = g.Position, true
 	target := gfx.TargetOffscreen
 	if p.cfg.Surface {
 		target = gfx.TargetSurface
@@ -784,6 +806,17 @@ func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 	if !ok {
 		return true // a non-finite transform is not drawn (§15)
 	}
+	picture, fade := p.impostorFor(e, mi, me, g.Position)
+	if fade > 0 {
+		in := gfx.Instance{Entity: p.store.ID(e), Mesh: picture.image.Mesh, Material: picture.image.Material, Transform: m, Color: mi.Color}
+		if fade < 1 {
+			in.Fade = -fade
+		}
+		p.appendInstance(in)
+		if fade == 1 {
+			return true
+		}
+	}
 	// Every submesh, with the instance's material or else the mesh's own.
 	waiting := false
 	morphs := p.weights(e, &me.morphs)
@@ -817,6 +850,7 @@ func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 			Color:     mi.Color,
 			Morphs:    morphs,
 			Palette:   palette,
+			Fade:      fade,
 		}
 		// A rest frame still supplies the previous pose for the next blend.
 		if me.skinned || len(me.morphs.defaults) != 0 {
