@@ -2130,6 +2130,31 @@ func (r *particleSceneBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupPixelGiCompute is the bind group pixel_gi_compute.wgsl declares its bindings in.
+const groupPixelGiCompute = 1
+
+// layoutPixelGiCompute is the layout of the bindings declared in pixel_gi_compute.wgsl.
+func layoutPixelGiCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "pixel_gi_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+	}}
+}
+
+// pixelGiComputeBindings are the resources of the bindings declared in pixel_gi_compute.wgsl.
+type pixelGiComputeBindings struct {
+	PgData  gfx.BufferID  // @binding(0) pg_data: array<u32, 0>
+	PgDepth gfx.TextureID // @binding(1) pg_depth: texture_depth_2d
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *pixelGiComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.PgData, Size: 0},
+		{Binding: 1, Texture: r.PgDepth},
+	}
+}
+
 // groupPoseCompute is the bind group pose_compute.wgsl declares its bindings in.
 const groupPoseCompute = 0
 

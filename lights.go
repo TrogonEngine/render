@@ -156,6 +156,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	t.rtOn = r.rt.on
 	if t.rtOn {
 		f.Soft[1], f.Soft[3], f.Env[3] = 0, 1, 1
+		if t.indirect.on {
+			f.Soft[3] = 2
+		}
 		t.aoOn = true
 	}
 	if t.surface && r.hud.scale > 0 {

@@ -50,7 +50,7 @@ struct Frame {
     lens: vec4<f32>,            // vignette, grain, grain seed, auto exposure on
     exposure: vec4<f32>,        // least and most EV, this frame's share of the way to a brighter and to a darker scene
     focus: vec4<f32>,           // x focus distance, y blur radius at infinity and z the most, in pixels
-    soft: vec4<f32>,            // x sun penumbra per metre (0: hard), y contact shadow length (0: off), z AO on, w ray tracing on
+    soft: vec4<f32>,            // x sun penumbra per metre (0: hard), y contact shadow length (0: off), z AO on, w ray tracing on (2: with per-pixel indirect light)
     cascade_depth: vec4<f32>,   // metres per shadow-depth unit, per cascade
     gi_min: vec4<f32>,          // irradiance volume: xyz box min, w 1 when there is one
     gi_max: vec4<f32>,          // xyz box max

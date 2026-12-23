@@ -36,6 +36,7 @@ const (
 	hzbShader           = "god3.hzb"
 	rtResolveAO         = "god3.rt_resolve_ao"
 	rtResolveRefl       = "god3.rt_resolve_refl"
+	pixelGIResolve      = "god3.pixel_gi_resolve"
 	bloomDownShader     = "god3.bloom_down"
 	bloomUpShader       = "god3.bloom_up"
 	envSkyShader        = "god3.env_sky"
@@ -152,7 +153,7 @@ type layouts struct {
 	skin                                                                       gfx.BindGroupLayoutID
 	morph, skinMorph                                                           gfx.BindGroupLayoutID // created with the first mesh that has targets
 	frame, litPass, material, shadowPass, aoPass, postPass, envPass, bloomPass gfx.BindGroupLayoutID
-	rtCompute, rtResolvePass, cullCompute                                      gfx.BindGroupLayoutID
+	pixelGI, rtCompute, rtResolvePass, cullCompute                             gfx.BindGroupLayoutID
 	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass                gfx.BindGroupLayoutID
 	particleLook, particleScene                                                gfx.BindGroupLayoutID
 }
@@ -165,7 +166,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.skin, layoutSkin()}, {&l.frame, layoutFrame()}, {&l.litPass, layoutLitPass()}, {&l.material, layoutMaterial()},
 		{&l.shadowPass, layoutShadowPass()}, {&l.aoPass, layoutAoPass()}, {&l.postPass, layoutPostPass()},
 		{&l.envPass, layoutEnvPass()}, {&l.bloomPass, layoutBloomPass()},
-		{&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
+		{&l.pixelGI, layoutPixelGiCompute()}, {&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
 		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()},
 		{&l.particleLook, layoutParticleLook()}, {&l.particleScene, layoutParticleScene()},
@@ -179,7 +180,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.particleLook, &l.particleScene} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.particleLook, &l.particleScene} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -269,6 +270,7 @@ func builtinPrograms() []builtinProgram {
 		{bloomUpShader, "bloom.wgsl", "vs_main", "fs_up", bloomGroups, false, nil},
 		{rtResolveAO, "rt_resolve.wgsl", "vs_main", "fs_ao", rtGroups, false, nil},
 		{rtResolveRefl, "rt_resolve.wgsl", "vs_main", "fs_refl", rtGroups, false, nil},
+		{pixelGIResolve, "pixel_gi_resolve.wgsl", "vs_main", "fs_main", rtGroups, false, nil},
 		{envSkyShader, "env.wgsl", "vs_face", "fs_sky", envGroups, false, nil},
 		{envSpecShader, "env.wgsl", "vs_face", "fs_prefilter", envGroups, false, nil},
 		{envIrrShader, "env.wgsl", "vs_face", "fs_irradiance", envGroups, false, nil},

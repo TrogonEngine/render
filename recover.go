@@ -100,7 +100,7 @@ func (p *Plugin) rebuildAfterLoss(app *core.App) error {
 		return fmt.Errorf("render: rebuilding the renderer: %w", err)
 	}
 	// These settings contain no device handles.
-	r.post, r.cfg.ToneCurve = p.r.post, p.r.cfg.ToneCurve
+	r.post, r.cfg.ToneCurve, r.cfg.PixelGI = p.r.post, p.r.cfg.ToneCurve, p.r.cfg.PixelGI
 	p.r = r
 	app.SetResource[gfx.Renderer](r)
 	return nil

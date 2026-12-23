@@ -5,6 +5,7 @@
 #include "lit_pass.wgsl"
 #include "material.wgsl"
 #include "pbr.wgsl"
+#include "pixel_gi_sample.wgsl"
 #include "decal_pass.wgsl"
 
 struct DecalOut {
@@ -149,7 +150,8 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         layer = i32(p.box_min_layer.w);
         intensity = intensity * p.center_intensity.w;
     }
-    var ambient = textureSampleLevel(env_irradiance, clamp_sampler, n, layer, 0.0).rgb * intensity;
+    let sky = textureSampleLevel(env_irradiance, clamp_sampler, n, layer, 0.0).rgb * intensity;
+    var ambient = sky;
     if (frame.gi_min.w > 0.5) {
         let outside = max(max(frame.gi_min.xyz - world, world - frame.gi_max.xyz), vec3<f32>(0.0));
         let inside = clamp(1.0 - length(outside) * 2.0, 0.0, 1.0);
@@ -157,8 +159,15 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
             ambient = mix(ambient, gi_irradiance(world, n), inside);
         }
     }
-    color = color + ambient * diffuse * occ;
-    let reflected = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, rough * frame.env.z).rgb * intensity * occ;
+    var ambient_light = ambient * occ;
+    var openness = 1.0;
+    if (frame.soft.w > 1.5) {
+        let traced = pixel_indirect(in.clip.xy, n);
+        ambient_light = mix(ambient_light, traced.rgb * (occ / max(screen.x, 0.0001)), traced.a);
+        openness = mix(1.0, traced_openness(traced.rgb, sky), traced.a);
+    }
+    color = color + ambient_light * diffuse;
+    let reflected = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, rough * frame.env.z).rgb * (intensity * occ * openness);
     let nv = clamp(dot(n, v), 0.0, 1.0);
     let ab = textureSampleLevel(brdf_lut, clamp_sampler, vec2<f32>(nv, rough), 0.0).rg;
     var layers: Layers;

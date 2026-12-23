@@ -10,6 +10,7 @@
 #include "coverage.wgsl"
 #include "optical_weight.wgsl"
 #include "pbr.wgsl"
+#include "pixel_gi_sample.wgsl"
 #include "character.wgsl"
 #include "fog.wgsl"
 
@@ -321,14 +322,23 @@ fn fs_main(in: LitOut) ->
         intensity = intensity * p.center_intensity.w;
     }
     let irr = textureSampleLevel(env_irradiance, clamp_sampler, indirect_n, layer, 0.0).rgb;
+    var traced = vec4<f32>(0.0);
+    if (frame.soft.w > 1.5 && material.alpha.z >= 0.0) {
+        traced = pixel_indirect(in.clip.xy, n);
+    }
     // @surface_indirect
-    let indirect = mix(irr * intensity, ambient, inside) * diffuse * occ;
+    // Traced light already contains large-scale occlusion.
+    let ambience = mix(irr * intensity, ambient, inside);
+    let indirect = mix(ambience * occ, traced.rgb * occlusion, traced.a) * diffuse;
     color = color + indirect;
     var diffuse_energy = skin_luma(indirect);
 
     // Image-based reflections: split-sum specular, from the instance's room
     // probe (box-projected) or the sky (layer 0).
     var reflected = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, rough * frame.env.z).rgb * intensity * occ;
+    if (traced.a > 0.0) {
+        reflected *= mix(1.0, traced_openness(traced.rgb, irr * intensity), traced.a);
+    }
 #ifdef THIN_GLASS
     // A parallel pane with negligible lateral displacement transmits the
     // framebuffer directly. Sum the two interfaces and internal bounces:
@@ -349,7 +359,7 @@ fn fs_main(in: LitOut) ->
         // A traced mirror reflection (radiance, already lit and occluded;
         // alpha is how much of the pixel's rays hit), faded out as the
         // surface roughens.
-        let rt_refl = textureSampleLevel(rt_reflections, clamp_sampler, target_uv(in.clip.xy), 0.0);
+        let rt_refl = traced_reflection(in.clip.xy);
         if (rt_refl.a > 0.01) {
             let gloss = 1.0 - smoothstep(0.05, 0.75, rough);
             reflected = mix(reflected, rt_refl.rgb / rt_refl.a, rt_refl.a * gloss);
