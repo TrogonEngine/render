@@ -50,26 +50,39 @@ func (p *Pass) createLooks(dev gfx.Device) error {
 		MipFilter: gfx.FilterLinear, Address: gfx.AddressClamp}); err != nil {
 		return err
 	}
-	p.plain, err = p.bind(dev, p.white)
+	// Tiles take the nearest texel, so that pixel art stays sharp and
+	// tiles that touch in the tileset do not bleed.
+	if p.nearest, err = dev.CreateSampler(&gfx.SamplerDesc{Label: "scene2d.tiles", Filter: gfx.FilterNearest,
+		MipFilter: gfx.FilterNearest, Address: gfx.AddressClamp}); err != nil {
+		return err
+	}
+	p.plain, err = p.bind(dev, p.white, p.sampler)
 	return err
 }
 
-func (p *Pass) bind(dev gfx.Device, t gfx.TextureID) (gfx.BindGroupID, error) {
+func (p *Pass) bind(dev gfx.Device, t gfx.TextureID, s gfx.SamplerID) (gfx.BindGroupID, error) {
 	return dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "scene2d.look", Layout: p.looks, Entries: []gfx.BindGroupEntry{
-		{Binding: 0, Texture: t}, {Binding: 1, Sampler: p.sampler}}})
+		{Binding: 0, Texture: t}, {Binding: 1, Sampler: s}}})
 }
 
 // texture returns the group of a look's texture, 0 for none or one the
 // renderer does not know.
 func (p *Pass) texture(t gfx.TextureID) gfx.BindGroupID {
+	return p.groupIn(&p.textures, p.sampler, t)
+}
+
+// groupIn returns the group of texture t with sampler s, kept in groups
+// while the shown scene uses it, or 0 for none or one the renderer does
+// not know.
+func (p *Pass) groupIn(groups *map[gfx.TextureID]lookTexture, s gfx.SamplerID, t gfx.TextureID) gfx.BindGroupID {
 	if t == 0 || p.looks == 0 {
 		return 0
 	}
-	e, ok := p.textures[t]
+	e, ok := (*groups)[t]
 	if ok && e.used {
 		return e.group
 	}
-	// Its first particle in this Show.
+	// Its first use in this Show.
 	if !p.live(t) {
 		if e.group != 0 {
 			p.r.Defer(e.group.Resource())
@@ -77,40 +90,44 @@ func (p *Pass) texture(t gfx.TextureID) gfx.BindGroupID {
 		e = lookTexture{}
 	} else if e.group == 0 && !e.failed {
 		var err error
-		e.group, err = p.bind(p.r.Device(), t)
+		e.group, err = p.bind(p.r.Device(), t, s)
 		e.failed = err != nil
 	}
 	e.used = true
-	if p.textures == nil {
-		p.textures = make(map[gfx.TextureID]lookTexture)
+	if *groups == nil {
+		*groups = make(map[gfx.TextureID]lookTexture)
 	}
-	p.textures[t] = e
+	(*groups)[t] = e
 	return e.group
 }
 
 // dropTextures lets go of the groups of the textures the last Show did not
 // draw, so that a destroyed texture is not held.
-func (p *Pass) dropTextures() {
-	for t, e := range p.textures {
+func (p *Pass) dropTextures() { p.dropIn(p.textures) }
+
+func (p *Pass) dropIn(groups map[gfx.TextureID]lookTexture) {
+	for t, e := range groups {
 		if !e.used {
 			if e.group != 0 {
 				p.r.Defer(e.group.Resource())
 			}
-			delete(p.textures, t)
+			delete(groups, t)
 			continue
 		}
 		e.used = false
-		p.textures[t] = e
+		groups[t] = e
 	}
 }
 
 // releaseTextures lets go of every texture's group.
 func (p *Pass) releaseTextures() {
-	for t, e := range p.textures {
-		if e.group != 0 {
-			p.r.Defer(e.group.Resource())
+	for _, groups := range []map[gfx.TextureID]lookTexture{p.textures, p.tileGroups} {
+		for t, e := range groups {
+			if e.group != 0 {
+				p.r.Defer(e.group.Resource())
+			}
+			delete(groups, t)
 		}
-		delete(p.textures, t)
 	}
 }
 
@@ -125,10 +142,13 @@ func (p *Pass) freeLooks() {
 	if p.sampler != 0 {
 		p.r.Defer(p.sampler.Resource())
 	}
+	if p.nearest != 0 {
+		p.r.Defer(p.nearest.Resource())
+	}
 	if p.looks != 0 {
 		p.r.Defer(p.looks.Resource())
 	}
-	p.plain, p.white, p.sampler, p.looks = 0, 0, 0, 0
+	p.plain, p.white, p.sampler, p.nearest, p.looks = 0, 0, 0, 0, 0
 }
 
 // lookExtra is what a look draws with besides its shader: its texture and

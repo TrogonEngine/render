@@ -308,6 +308,8 @@ func TestDesktopTransparencyCommands(t *testing.T) {
 					p.Instances[i].Transform = mgl32.Translate3D(0, 0, -4)
 					p.Instances[i].Material = mat
 				}
+				// Draws whose pipeline still compiles take the CPU path.
+				waitSettled(t, r.Pipelines())
 				if err := r.Render(p); err != nil {
 					t.Fatal(err)
 				}
@@ -316,6 +318,7 @@ func TestDesktopTransparencyCommands(t *testing.T) {
 				}
 				p.Frame++
 				p.Billboards = []gfx.Billboard{{Position: mgl32.Vec3{0, 0, -4}, HalfSize: mgl32.Vec2{1, 1}, Color: mgl32.Vec4{1, 1, 1, .5}}}
+				waitSettled(t, r.Pipelines())
 				if err := r.Render(p); err != nil {
 					t.Fatal(err)
 				}

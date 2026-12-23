@@ -71,10 +71,11 @@ type look struct {
 	extra  uint32 // its texture and atlas, in Pass.extras; 0: none
 }
 
+// run is a draw: quads, particles of a look, or the tiles of p.draws[first].
 type run struct {
-	particles    bool
-	look         look
-	first, count int
+	particles, tiles bool
+	look             look
+	first, count     int
 }
 
 func (q *particle) append(b []byte, w, h float32, x *lookExtra) []byte {
@@ -91,6 +92,7 @@ func (q *particle) append(b []byte, w, h float32, x *lookExtra) []byte {
 // whatever takes light. Call it each frame, after the camera is set.
 func (p *Pass) Show(s *Scene, l *Lighting, fx ...Effects) {
 	p.quads, p.particles = s.Quads(p.quads[:0]), p.particles[:0]
+	p.placeTiles(s)
 	p.extras = append(p.extras[:0], lookExtra{grid: [4]float32{1, 1, 1, 0}})
 	if l == nil {
 		l = &Lighting{}
@@ -272,10 +274,12 @@ func (p *Pass) place(cam Camera, l *Lighting, effect int, e *Effects) {
 	}
 }
 
-// order merges the sorted quads and particles into draws.
+// order merges the sorted tile draws, quads and particles into draws. On
+// one layer the tiles come first, then the quads, then the particles.
 func (p *Pass) order(particles []particle) {
 	p.runs = p.runs[:0]
-	i := 0
+	i, d := 0, 0 // the next quad and tile draw
+	// quads draws those up to until, one run for each texture and normal map.
 	quads := func(until int) {
 		for i < until {
 			a := p.quads[i].Art
@@ -293,20 +297,35 @@ func (p *Pass) order(particles []particle) {
 			i = end
 		}
 	}
+	// upTo draws the tiles and quads of the layers up to l.
+	upTo := func(l int32) {
+		for {
+			tile := d < len(p.draws) && p.draws[d].scene <= l
+			n := i
+			for n < len(p.quads) && p.quads[n].Layer <= l && (d == len(p.draws) || p.quads[n].Layer < p.draws[d].scene) {
+				n++
+			}
+			if n > i {
+				quads(n)
+				continue
+			}
+			if !tile {
+				return
+			}
+			p.runs = append(p.runs, run{tiles: true, first: d, count: 1})
+			d++
+		}
+	}
 	for j := range particles {
 		q := &particles[j]
-		n := i
-		for n < len(p.quads) && p.quads[n].Layer <= q.layer {
-			n++
-		}
-		quads(n)
+		upTo(q.layer)
 		if k := len(p.runs) - 1; k >= 0 && p.runs[k].particles && p.runs[k].look == q.look {
 			p.runs[k].count++
 		} else {
 			p.runs = append(p.runs, run{particles: true, look: q.look, first: j, count: 1})
 		}
 	}
-	quads(len(p.quads))
+	upTo(math.MaxInt32)
 }
 
 // shader is a registered particle shader.
