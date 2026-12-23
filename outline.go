@@ -319,7 +319,7 @@ func (p outlinePass) Encode(ctx *gfx.PassContext) error {
 	if !ok {
 		return nil
 	}
-	pipe, ok, failed := r.ready(outlineKey(ctx.ColorFormat))
+	pipe, ok, failed := r.readyLater(outlineKey(ctx.ColorFormat))
 	if failed {
 		return errBuiltinFailed
 	}
@@ -363,6 +363,17 @@ func (p outlinePass) Encode(ctx *gfx.PassContext) error {
 	return nil
 }
 
+// readyLater is ready, but builds a missing pipeline in the background. The
+// line appears some frames after the first selection instead of stalling one.
+func (r *Renderer) readyLater(key gfx.PipelineKey) (id gfx.PipelineID, ok, failed bool) {
+	if _, st := r.cache.state(key); st == pipeMissing {
+		r.cache.Request(key)
+		r.incomplete = true
+		return 0, false, false
+	}
+	return r.ready(key)
+}
+
 // drawBatch draws the outlined instances of a batch with the picking
 // shader, which writes the index each instance has in the packet.
 func (p outlinePass) drawBatch(b batch) {
@@ -382,7 +393,11 @@ func (p outlinePass) drawBatch(b batch) {
 			if !ok {
 				return
 			}
-			pipe, ok, _ := r.readyFor(r.pickKey(m, found, b), b.mirrored)
+			key := r.pickKey(m, found, b)
+			if b.mirrored {
+				key = mirrorKey(key)
+			}
+			pipe, ok, _ := r.readyLater(key)
 			if !ok {
 				r.stats.SkippedDraws++
 				return

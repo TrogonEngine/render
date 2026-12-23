@@ -9,7 +9,10 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -22,6 +25,24 @@ import (
 )
 
 const outlineW, outlineH = 96, 64
+
+// syncLog is a log the background pipeline builder may write to as well.
+type syncLog struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *syncLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *syncLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
 
 type outlineFixture struct {
 	t    *testing.T
@@ -41,7 +62,13 @@ func newOutlineFixture(t *testing.T, cfg render.Config) *outlineFixture {
 		t.Fatal(err)
 	}
 	cfg.ShadowSize, cfg.ProbeSize, cfg.TargetBucket = 64, 16, 32
-	cfg.Logger = slog.New(slog.NewTextHandler(new(bytes.Buffer), nil))
+	log := new(syncLog)
+	cfg.Logger = slog.New(slog.NewTextHandler(log, nil))
+	t.Cleanup(func() {
+		if s := log.String(); strings.Contains(s, "compiled inside a frame; prewarm it\" shader=trogon.outline") {
+			t.Error("the outline stalls a frame:", s)
+		}
+	})
 	r, err := render.New(dev, cfg)
 	if err != nil {
 		dev.Close()
@@ -95,9 +122,10 @@ func (f *outlineFixture) draw() *image.NRGBA {
 		if !f.r.Settled(f.k.Revision).Incomplete {
 			break
 		}
-		if i == 10000 {
+		if i == 20000 {
 			f.t.Fatal("the frame never completes")
 		}
+		time.Sleep(time.Millisecond) // pipelines build in the background
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, outlineW, outlineH))
 	if err := f.r.ReadView(0, img.Pix); err != nil {
@@ -374,6 +402,7 @@ func TestOutlineLifetime(t *testing.T) {
 			if !draw() {
 				return
 			}
+			time.Sleep(time.Millisecond)
 		}
 		t.Fatal("the static view keeps drawing")
 	}
