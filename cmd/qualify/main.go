@@ -56,6 +56,10 @@ func nativeSuites(backend string) []suite {
 		tests: []string{
 			"TestPlatformDelivery", prefix + "BuiltinParity", "TestAutomaticGISettleAndUnload",
 			prefix + "ComputeParity", prefix + "GIReceiverVisibility", prefix + "AdaptiveProbeTiming",
+			prefix + "ResidentCamera", prefix + "CameraTransparency", prefix + "MixedTransparency",
+			prefix + "PosePlayback", prefix + "PosePlaybackShadow", prefix + "PosePlaybackGI",
+			prefix + "PosePlaybackMotion", prefix + "PosePlaybackHostTree", prefix + "PoseProcedural",
+			prefix + "PoseProgram", prefix + "PacketGather", prefix + "DeformationStream",
 			prefix + "ReferenceAnimatedMotion", "TestMorphedMeshLooksMoved", "TestThinGlass",
 			"TestLayeredTransmission", "TestRasterTransparentShadow", "TestOverlappingMotion",
 			"TestChannelReflection", "TestAnimatedGraphDecals",
@@ -65,6 +69,7 @@ func nativeSuites(backend string) []suite {
 			"TestTemporalTransparentFourLayers", "TestTemporalTransparentLayerLimit", "TestTemporalTransparentMixedOverflow",
 		},
 		subtests: []string{
+			prefix + "PosePlaybackMotion/Raster", prefix + "PosePlaybackMotion/AutomaticGI",
 			"TestLayeredTransmission/off", "TestLayeredTransmission/msaa4x",
 			"TestMorphedMeshLooksMoved/skinned=false/off", "TestMorphedMeshLooksMoved/skinned=false/msaa4x",
 			"TestMorphedMeshLooksMoved/skinned=true/off", "TestMorphedMeshLooksMoved/skinned=true/msaa4x",
@@ -80,7 +85,10 @@ func nativeSuites(backend string) []suite {
 		root,
 		{pkg: "./wgpu", binary: "wgpu", tests: []string{prefix + "CrossBitCount", "TestWriteTextureRegion"}},
 		{pkg: "./virtualtexture", binary: "virtualtexture", tests: []string{"TestSparseTextureReadback"}},
-		{pkg: "./dynamicgi", binary: "dynamicgi", tests: []string{prefix + "FilteredProbeHistory", prefix + "TexturedPanel", prefix + "ProbeEnvironment"}},
+		{pkg: "./dynamicgi", binary: "dynamicgi", tests: []string{
+			prefix + "FilteredProbeHistory", prefix + "TexturedPanel", prefix + "ProbeEnvironment",
+			prefix + "DeformStreams", prefix + "WindDeformation",
+		}},
 		{
 			pkg: "./dynamicgi/cmd/room", binary: "room",
 			tests:    []string{prefix + "AutomaticRoom", prefix + "MeshLighting", prefix + "DiagonalPartition"},

@@ -105,12 +105,16 @@ func TestResidentAdaptiveCulling(t *testing.T) {
 	}
 }
 
-func TestVulkanCameraTransparency(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+func TestVulkanCameraTransparency(t *testing.T) { checkCameraTransparency(t, gfx.BackendVulkan) }
+func TestDX12CameraTransparency(t *testing.T)   { checkCameraTransparency(t, gfx.BackendDX12) }
+func TestMetalCameraTransparency(t *testing.T)  { checkCameraTransparency(t, gfx.BackendMetal) }
+
+func checkCameraTransparency(t *testing.T, backend gfx.Backend) {
+	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s for transparency readback", backend)
 	}
 	run := func(enabled bool) [][]byte {
-		s := newStage(t, 80, 80, Config{GPUInstances: enabled, AntiAliasing: AAOff, NoBackgroundPrewarm: true})
+		s, device := newParityStage(t, 80, 80, Config{GPUInstances: enabled, AntiAliasing: AAOff, NoBackgroundPrewarm: true})
 		id := s.mesh(testscene.CubeMesh())
 		opaque := s.unlit(mgl32.Vec4{1, 1, 1, 1})
 		mat, err := s.r.CreateMaterial(&gfx.MaterialDesc{Alpha: gfx.AlphaBlend, Features: []string{"UNLIT"}, Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, .5}, Roughness: 1}})
@@ -195,6 +199,16 @@ func TestVulkanCameraTransparency(t *testing.T) {
 		frames = append(frames, s.draw().Pix)
 		p.Views[0].View[12] = 100
 		frames = append(frames, s.draw().Pix)
+		if enabled {
+			stream := &s.r.resident
+			sorts, merges := device.dispatches[stream.sortPipe], device.dispatches[stream.mergePipe]
+			if sorts == 0 || merges == 0 {
+				t.Fatalf("missing transparency submissions: sort=%d merge=%d", sorts, merges)
+			}
+			t.Logf("camera sort=%d merge=%d final stats=%+v", sorts, merges, s.r.GPUInstanceStats())
+		} else if s.r.GPUInstanceStats().Dispatches != 0 {
+			t.Fatal("CPU reference dispatched GPU sorting")
+		}
 		return frames
 	}
 	got, want := run(true), run(false)

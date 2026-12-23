@@ -43,7 +43,7 @@ GOD3_GFX_BACKEND=vulkan go run -tags trogon_rayquery ./dynamicgi/cmd/room -repor
 The demo stops if hardware traversal was requested and the renderer
 fell back to compute. Select the diffuse path independently with
 `-gi gpu`, `-gi cpu`, or `-gi proxy`. The first two support `-bounces 1`
-through `-bounces 8`. The Vulkan test reads back probe coefficients for
+through `-bounces 8`. The native tests read back probe coefficients for
 comparison with the CPU and checks the rendered wall colors and partition.
 The [ray tracing guide](../docs/animated-rays.md) covers application setup
 and fallback behavior.
@@ -395,6 +395,13 @@ matching prefix. For example, on an Apple silicon Mac run
 
 ```sh
 GOD3_GFX_BACKEND=metal go test -count=1 -run '^TestMetal(AutomaticRoom|MeshLighting|GIReceiverVisibility|DiagonalPartition)$' -v . ./dynamicgi/cmd/room
+```
+
+To verify live vertex streams, wind, animated triangles, motion history and
+the fallback for devices that cannot build the probe tree on the GPU, run
+
+```sh
+GOD3_GFX_BACKEND=metal go test -count=1 -run '^TestMetal(DeformationStream|DeformStreams|WindDeformation|PosePlaybackGI|PosePlaybackMotion|PosePlaybackHostTree)$' -v . ./dynamicgi
 ```
 
 ## Automatic geometry and faster lighting transitions

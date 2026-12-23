@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/binary"
+	"errors"
 	"slices"
 	"testing"
 
@@ -258,5 +259,30 @@ func TestDeformationFeatureKeys(t *testing.T) {
 		check(r.skinKey(base), "SKINNED")
 		check(r.morphKey(base, false), "MORPHED")
 		check(r.morphKey(base, true), "SKINNED", "MORPHED")
+	}
+}
+
+func TestJointBufferBindingLimit(t *testing.T) {
+	for _, size := range []uint32{minJoints - 1, minJoints + 3} {
+		for _, binding := range []bool{true, false} {
+			r, d := newRenderer(t, null.Config{}, Config{ShadowSize: 64, ProbeSize: 16})
+			defer closeAll(t, r, d)
+			limit := uint64(size)*jointStride + jointStride - 1
+			if binding {
+				r.limits.MaxStorageBufferBindingSize = limit
+			} else {
+				r.limits.MaxBufferSize = limit
+			}
+			if err := r.ensureJointBuffer(size); err != nil {
+				t.Fatal(err)
+			}
+			original := r.shared.joints
+			if got := d.Bytes(original.Resource()); got != uint64(size)*jointStride || r.shared.jointCap != size {
+				t.Fatalf("joint buffer %d bytes, capacity %d, want %d matrices", got, r.shared.jointCap, size)
+			}
+			if err := r.ensureJointBuffer(size + 1); !errors.Is(err, gfx.ErrUnsupported) || r.shared.joints != original {
+				t.Fatalf("oversized palette replaced buffer or returned wrong error: %v", err)
+			}
+		}
 	}
 }

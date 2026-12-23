@@ -13,7 +13,7 @@ import (
 const (
 	skinStride  = meshVertexStride + 32
 	jointStride = 64
-	minJoints   = 8 * gfx.MaxPaletteJoints // the joint buffer's first size
+	minJoints   = 8 * gfx.MaxPaletteJoints // preferred first allocation
 )
 
 // The rigid path keeps its original vertex bandwidth and bind groups.
@@ -136,10 +136,17 @@ func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
 func (r *Renderer) ensureJointBuffer(n uint32) error {
 	s := &r.shared
 	if n > s.jointCap {
-		capacity := uint32(minJoints)
-		for capacity < n {
-			capacity *= 2
+		// The skin group binds the entire buffer. Power-of-two growth
+		// must not push a valid palette beyond the device's binding limit.
+		limit := r.cullLimit() / jointStride
+		if uint64(n) > limit {
+			return fmt.Errorf("render: %w: skin needs %d joint matrices, device fits %d", gfx.ErrUnsupported, n, limit)
 		}
+		target := uint64(minJoints)
+		for target < uint64(n) {
+			target *= 2
+		}
+		capacity := uint32(min(target, limit))
 		b, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "skin.joints", Size: uint64(capacity) * jointStride, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemInstance})
 		if err != nil {
 			return err

@@ -32,6 +32,7 @@ func TestCheckAdapters(t *testing.T) {
 
 func TestNativeGraphicsCoverage(t *testing.T) {
 	for _, backend := range []string{"Vulkan", "DX12", "Metal"} {
+		prefix := "Test" + backend
 		byPkg := map[string]map[string]int{}
 		for _, s := range nativeSuites(backend) {
 			names := map[string]int{}
@@ -45,18 +46,24 @@ func TestNativeGraphicsCoverage(t *testing.T) {
 		}
 		for pkg, required := range map[string][]string{
 			".": {
-				"Test" + backend + "ComputeParity", "TestAutomaticGISettleAndUnload",
-				"Test" + backend + "ComputeParity/AutomaticGI",
-				"Test" + backend + "ComputeParity/GPUEmitters",
-				"Test" + backend + "ComputeParity/ClusterLists",
-				"Test" + backend + "ComputeParity/Reference",
+				prefix + "ResidentCamera", prefix + "CameraTransparency", prefix + "MixedTransparency",
+				prefix + "PosePlayback", prefix + "PosePlaybackGI", prefix + "PosePlaybackShadow",
+				prefix + "PosePlaybackHostTree", prefix + "PosePlaybackMotion",
+				prefix + "PosePlaybackMotion/Raster", prefix + "PosePlaybackMotion/AutomaticGI",
+				prefix + "PoseProcedural", prefix + "PoseProgram", prefix + "PacketGather",
+				prefix + "DeformationStream",
+				prefix + "ComputeParity", "TestAutomaticGISettleAndUnload",
+				prefix + "ComputeParity/AutomaticGI",
+				prefix + "ComputeParity/GPUEmitters",
+				prefix + "ComputeParity/ClusterLists",
+				prefix + "ComputeParity/Reference",
 				"TestShadowedFogBeams", "TestGlossyReflection", "TestFrostedPanes",
 				"TestSkinDiffusion", "TestCharacterOptics",
 				"TestTemporalTransparentLayers", "TestTemporalTransparentTransitions", "TestTemporalTransparentMixed",
 				"TestTemporalTransparentFourLayers", "TestTemporalTransparentLayerLimit", "TestTemporalTransparentMixedOverflow",
 			},
-			"./dynamicgi":          {"Test" + backend + "ProbeEnvironment"},
-			"./dynamicgi/cmd/room": {"Test" + backend + "AutomaticRoom", "Test" + backend + "MeshLighting", "Test" + backend + "DiagonalPartition"},
+			"./dynamicgi":          {prefix + "ProbeEnvironment", prefix + "DeformStreams", prefix + "WindDeformation"},
+			"./dynamicgi/cmd/room": {prefix + "AutomaticRoom", prefix + "MeshLighting", prefix + "DiagonalPartition"},
 		} {
 			for _, name := range required {
 				if byPkg[pkg][name] != 1 {

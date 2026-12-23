@@ -184,17 +184,32 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 
 const sortTileSize = 1024
 
+// Both camera sort schedules use five storage bindings and a shared tile
+// of vec4<u32> keys. Check the full source binding, including spare
+// capacity, as the shader addresses the packed stream in 32-bit words.
+func (r *Renderer) cameraSortSupported() bool {
+	return r.dev.Caps().Backend.DesktopCompute() &&
+		r.limits.MaxStorageBuffersPerShaderStage >= 5 &&
+		r.limits.MaxComputeWorkgroupStorageSize >= sortTileSize*16 &&
+		r.limits.MaxComputeWorkgroupsPerDimension > 0 &&
+		uint64(r.instCap)*instanceStride <= r.cullLimit() &&
+		uint64(r.instCap)*(instanceStride/4) <= 1<<32 &&
+		r.checkWorkgroup("camera sort", casterLanes, 1) == nil
+}
+
 // Layer zero interleaves with meshes. Other billboard layers can be
 // ordered around the entire GPU draw without reading its depths back.
 func (s *residentInstances) singleBlend(r *Renderer, p *gfx.FramePacket) bool {
 	found := false
 	for _, b := range r.batches {
 		if mat, ok := r.material(b.material); ok && mat.blend && !b.shadowOnly {
-			if mat.refractive || found || b.count < gpuCasterMinBatch || b.count > sortTileSize && r.dev.Caps().Backend != gfx.BackendVulkan {
+			// The vertex binding starts at this batch and the indirect draw
+			// always uses firstInstance zero, even after a multi-tile merge.
+			if mat.refractive || found || b.count < gpuCasterMinBatch || !r.cameraSortSupported() {
 				return false
 			}
-			// WGSL addresses the stream with 32-bit word indices.
-			if (uint64(b.first)+uint64(b.count))*(instanceStride/4) > 1<<32 {
+			if uint64(b.first)+uint64(b.count) > uint64(r.instCap) ||
+				(uint64(b.count)+casterLanes-1)/casterLanes > r.limits.MaxComputeWorkgroupsPerDimension {
 				return false
 			}
 			for i := range p.Billboards {

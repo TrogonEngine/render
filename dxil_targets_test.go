@@ -26,8 +26,9 @@ func TestDXILTargets(t *testing.T) {
 			for _, minor := range []uint8{0, 5} {
 				for _, ep := range m.EntryPoints {
 					opts := dxil.Options{
-						ShaderModel:         backend.ShaderModel{Major: 6, Minor: minor},
-						BoundsCheckPolicies: backend.BoundsCheckPolicies{BindingArray: backend.BoundsCheckUnchecked},
+						SpecialConstantsBinding: &dxil.BindTarget{Register: specialConstantsRegister(m)},
+						ShaderModel:             backend.ShaderModel{Major: 6, Minor: minor},
+						BoundsCheckPolicies:     backend.BoundsCheckPolicies{BindingArray: backend.BoundsCheckUnchecked},
 					}
 					opts.EntryPoint = &backend.EntryPointSelector{Name: ep.Name, Stage: ep.Stage}
 					blob, _, err := dxil.Compile(m, opts)

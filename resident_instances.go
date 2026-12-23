@@ -5,6 +5,8 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
+const adaptiveInstanceThreshold = 1024
+
 // GPUInstanceStats describes camera work before GPU rejection. Reused counts
 // instances retained across view and lighting changes. ReusedViews counts
 // views that skipped either visibility compute or the entire submission.
@@ -34,9 +36,16 @@ type residentInstances struct {
 
 func (s *residentInstances) invalidate() { s.revision = 0; s.visible = false }
 func (s *residentInstances) supported(r *Renderer, size uint64) bool {
-	return (r.cfg.GPUInstances || r.cfg.AdaptiveInstances && r.dev.Caps().Backend == gfx.BackendVulkan) && !r.cfg.NoInstanceCulling && !s.stream.failed &&
-		r.dev.Caps().Backend != gfx.BackendSoftware && r.limits.MaxStorageBuffersPerShaderStage >= 5 &&
-		size <= r.cullLimit() && r.checkWorkgroup("camera culling", casterLanes, 1) == nil
+	backend := r.dev.Caps().Backend
+	if !r.cfg.GPUInstances && !(r.cfg.AdaptiveInstances && backend.DesktopCompute()) {
+		return false
+	}
+	// The camera pass binds one frame uniform and five storage buffers.
+	// cs_reset writes a zero firstInstance and draws bind their batch base.
+	return backend != gfx.BackendSoftware && !r.cfg.NoInstanceCulling && !s.stream.failed &&
+		r.limits.MaxStorageBuffersPerShaderStage >= 5 && r.limits.MaxBindingsPerBindGroup >= 6 &&
+		r.limits.MaxUniformBuffersPerShaderStage >= 1 && r.limits.MaxComputeWorkgroupsPerDimension > 0 &&
+		size <= r.cullLimit() && size/4 <= 1<<32 && r.checkWorkgroup("camera culling", casterLanes, 1) == nil
 }
 
 func (s *residentInstances) begin(r *Renderer, p *gfx.FramePacket, revision uint64) bool {
@@ -44,7 +53,7 @@ func (s *residentInstances) begin(r *Renderer, p *gfx.FramePacket, revision uint
 	// A future camera can see objects that are behind this one. Only retain
 	// the unfiltered input if either visibility or staging can reuse it.
 	persistent := revision != 0 && (len(p.Billboards) == 0 || r.scenes.source != nil)
-	gpu := (r.cfg.GPUInstances || len(p.Instances) >= 1024) && s.supported(r, uint64(len(p.Instances))*instanceStride)
+	gpu := (r.cfg.GPUInstances || len(p.Instances) >= adaptiveInstanceThreshold) && s.supported(r, uint64(len(p.Instances))*instanceStride)
 	s.keepAll = r.builtins && (persistent || gpu && len(p.Instances) >= gpuCasterMinBatch)
 	s.allowLOD = r.builtins && gpu && len(p.Views) > 0 && len(p.Views) <= cameraLODViews
 	s.shadowLights = r.hasShadowLights(p)
@@ -98,7 +107,10 @@ func cameraRadius(radius float32, model *mgl32.Mat4, m *mesh) float32 {
 func (s *residentInstances) prepare(r *Renderer, p *gfx.FramePacket, reuse bool) error {
 	g := &s.stream
 	if !reuse {
-		g.enabled = s.storage && !g.failed && (r.cfg.GPUInstances || r.cfg.AdaptiveInstances && len(r.order) >= 1024 && r.dev.Caps().Backend == gfx.BackendVulkan) && !r.cfg.NoInstanceCulling
+		// Shadow culling may have requested storage independently. Check
+		// camera capabilities against the actual allocation, including padding.
+		g.enabled = s.storage && (r.cfg.GPUInstances || len(r.order) >= adaptiveInstanceThreshold) &&
+			s.supported(r, uint64(r.instCap)*instanceStride)
 		s.sortActive = false
 		s.sortAllowed = g.enabled && !s.sortFailed && r.limits.MaxComputeWorkgroupStorageSize >= 16384 && s.singleBlend(r, p)
 		if err := g.prepare(r, p, r.batches, true); err != nil {
@@ -124,7 +136,7 @@ func (s *residentInstances) sparseCamera(b batch) bool {
 // Sample one candidate from each of 32 strata. A nearly full view is
 // cheaper to draw directly. A wrong prediction changes only the cost.
 func (s *residentInstances) dense(r *Renderer, t *viewTargets) bool {
-	if r.cfg.GPUInstances || s.sortActive || s.stream.stats.Candidates < 1024 {
+	if r.cfg.GPUInstances || s.sortActive || s.stream.stats.Candidates < adaptiveInstanceThreshold {
 		return false
 	}
 	rejected := 0

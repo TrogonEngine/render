@@ -38,7 +38,7 @@ func (v *liveGeometry) host() []byte {
 // It runs on devices without compute and at most once per vertex per revision
 // when portable rays or CPU probe trees also require the result.
 //
-// Optional WGSL defines the same function for Vulkan:
+// Optional WGSL defines the same function for Vulkan, DX12 and Metal:
 //
 // fn deform_vertex(i: u32, p: vec3<f32>, n: vec3<f32>, controls: vec4<f32>) -> DeformedVertex
 //
@@ -104,7 +104,7 @@ func (r *Renderer) NewDeformationStream(m *gfx.MeshData, effect Deformation) (*D
 	for i := range mesh.half {
 		mesh.half[i] += effect.MaxDisplacement
 	}
-	if mesh.storage && effect.WGSL != "" && r.dev.Caps().Backend == gfx.BackendVulkan {
+	if mesh.storage && effect.WGSL != "" && r.dev.Caps().Backend.DesktopCompute() {
 		if err = d.compute.init(r, mesh.vbuf, d.rest, effect); err != nil {
 			d.compute.free(r)
 			if !errors.Is(err, gfx.ErrUnsupported) {

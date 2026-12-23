@@ -11,6 +11,9 @@ import (
 // cycles occupied by the sorted records. Keep the schedule linear in the
 // number of visible instances, even if every instance has a different mesh.
 type mixedPlan struct {
+	// Without indirect firstInstance, every possible material at a sorted
+	// slot needs its own command bound at that slot's vertex offset.
+	zeroBase      bool
 	items         []mixedItem
 	groups        []mixedRank
 	ids, commands []uint32
@@ -81,6 +84,11 @@ func (p *mixedPlan) partition(draws []transparentDraw, meta []byte, start, end i
 		// most one instance of the most common group. Thus each descent
 		// can be charged to a distinct instance of some other group.
 		cycles := n - int(largest) + 1
+		if p.zeroBase {
+			// One cycle per slot. The same 2*n budget now partitions a
+			// range until at most two materials can occupy any slot.
+			cycles = n
+		}
 		if len(p.ids) <= 2*n/cycles {
 			base := len(p.commands)
 			for range cycles {
@@ -129,7 +137,7 @@ func (p *mixedPlan) partition(draws []transparentDraw, meta []byte, start, end i
 // to a distinct record outside the largest group. Both bounds still hold
 // after culling. If neither is cheap enough, use the depth partitioner.
 func (p *mixedPlan) fixed(n, groups, largest int) bool {
-	if groups < 2 {
+	if groups < 2 || p.zeroBase && groups > 2 {
 		return false
 	}
 	parts := (n + casterLanes*256 - 1) / (casterLanes * 256)
@@ -140,6 +148,9 @@ func (p *mixedPlan) fixed(n, groups, largest int) bool {
 	for first := 0; first < n; first += width {
 		size := min(width, n-first)
 		cycles := min(n-largest, size-(size+groups-1)/groups) + 1
+		if p.zeroBase {
+			cycles = size
+		}
 		if cycles > (2*n-total)/groups {
 			return false
 		}

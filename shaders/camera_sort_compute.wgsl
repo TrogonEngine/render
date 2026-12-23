@@ -157,7 +157,7 @@ fn mixed_material(i: u32, count: u32) -> vec2<u32> {
 
 fn mixed_rank(i: u32, job: CasterBlock) -> u32 {
     let meta = mixed_material(i, job.draw.z);
-    return select(meta.y, meta.x, job.draw.x != 0u);
+    return select(meta.y, meta.x, (job.draw.x & 1u) != 0u);
 }
 
 // A fixed material schedule accepts world-space spheres directly.
@@ -165,7 +165,7 @@ fn mixed_rank(i: u32, job: CasterBlock) -> u32 {
 // and packet tie-breaker. Both share the same total order.
 fn mixed_key(i: u32, job: CasterBlock) -> vec4<u32> {
     let raw = sort_bounds[i];
-    if (job.draw.x != 0u) {
+    if ((job.draw.x & 1u) != 0u) {
         let meta = mixed_material(i, job.draw.z);
         if (sort_blocks[1u + meta.x].draw.z == 4u) {
             let item = bitcast<vec4<f32>>(raw);
@@ -218,6 +218,8 @@ fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32,
     let part = id.x + id.y*grid.x;
     if (part >= job.span.w) { return; }
     let segment = sort_blocks[1u + job.span.y + part];
+    let world = (job.draw.x & 1u) != 0u;
+    let zero_base = (job.draw.x & 2u) != 0u;
     let count = job.draw.z;
     let offset = job.draw.y;
     let width = (segment.span.y + 63u) / 64u;
@@ -228,12 +230,12 @@ fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32,
         atomicStore(&sort_args[segment.span.z * 5u + i], 0u);
     }
     var prior = 0u;
-    if (lane > 0u && start < stop) {
+    if (!zero_base && lane > 0u && start < stop) {
         prior = mixed_rank(sort_load(start - 1u, offset).w, job);
     }
     var last = prior;
     var descents = 0u;
-    for (var i = start; i < end; i++) {
+    for (var i = start; !zero_base && i < end; i++) {
         let record = sort_load(i, offset);
         if (record.y == 0xffffffffu) { break; }
         let rank = mixed_rank(record.w, job);
@@ -256,19 +258,21 @@ fn cs_mixed_draw(@builtin(local_invocation_index) lane: u32,
         if (record.y == 0xffffffffu) { break; }
         let key = record.w;
         let material = mixed_material(key, count);
-        let rank = select(material.y, material.x, job.draw.x != 0u);
-        cycle += select(0u, 1u, rank < last);
+        let rank = select(material.y, material.x, world);
+        // Without indirect firstInstance the host binds the slot's byte
+        // offset. Each visible instance activates a single, distinct draw.
+        cycle = select(cycle + select(0u, 1u, rank < last), i - segment.span.x, zero_base);
         let dst = (segment.span.z + cycle * segment.draw.x + rank) * 5u;
-        if (i == segment.span.x || last != rank) {
+        if (zero_base || i == segment.span.x || last != rank) {
             let draw = sort_blocks[1u + material.x].draw;
             atomicStore(&sort_args[dst], draw.x);
             atomicStore(&sort_args[dst + 2u], draw.y);
             // Indexed mesh commands use field 4 for firstInstance.
             // Billboard commands are non-indexed and use field 3.
-            atomicStore(&sort_args[dst + draw.z], i);
+            atomicStore(&sort_args[dst + draw.z], select(i, 0u, zero_base));
         }
         atomicAdd(&sort_args[dst + 1u], 1u);
-        let src = select(sort_bounds[key].w, material.y, job.draw.x != 0u) * 25u;
+        let src = select(sort_bounds[key].w, material.y, world) * 25u;
         for (var w = 0u; w < 25u; w++) {
             sort_output[i*25u+w] = sort_source[src+w];
         }

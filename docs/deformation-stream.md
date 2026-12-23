@@ -55,16 +55,37 @@ outside that bound or with invalid normals keep their original pose.
 
 ## Cost and fallback
 
-On supported Vulkan devices, a changed revision or control value uploads
-32 bytes and dispatches one compute pass. Repeating both values leaves the
-mesh, view and ray caches alone. The renderer keeps the output buffer
-resident and uses it directly for rasterization, GPU probe geometry and
-native ray deformation. Failed submissions leave the previous publication
-in place so the same update can be retried.
+On Vulkan, DirectX 12 and Metal, a changed revision or control value
+uploads 32 bytes and dispatches one compute pass on capable devices.
+Each group covers 64 vertices. The rest and output buffers each need
+48 bytes per vertex and must fit in separate storage bindings. A third
+binding supplies the controls as a uniform. Repeating both values leaves
+the mesh, view and ray caches alone. Failed submissions leave the previous
+publication in place so the same update can be retried.
 
 `stream.GPU()` reports the selected path. Omit WGSL for a CPU-only effect.
-Devices without the necessary compute or storage support use the Go
-function and upload the resulting geometry. Portable rays and host GI
-share a lazy evaluation of the Go function when the output lives on the
-GPU. No vertex readback is required during rendering. Arbitrary material
-shader code is never inspected or translated.
+If the workgroups, dispatch count or bindings exceed the device limits,
+the renderer runs the Go function and uploads the result. The mesh must
+still fit in a vertex buffer.
+
+Automatic GI can consume the output buffer directly. Its triangle pass
+needs seven storage bindings and a 160-byte wind uniform in the same
+group. If that pass or the GPU tree builder is unavailable, automatic GI
+can use host geometry while the GPU still updates the raster mesh and
+traces probes. Portable rays and host GI share a lazy evaluation of the
+Go function once per revision. Rendering requires no vertex readback.
+Native ray queries remain a separate Vulkan feature.
+
+## Checking a backend
+
+Run the cases for the backend available on the host. For example, on
+macOS use
+
+```sh
+GOD3_GFX_BACKEND=metal go test -count=1 -v -run '^TestMetal(DeformationStream|DeformStreams|WindDeformation)$' . ./dynamicgi
+```
+
+For Windows select `dx12` and `TestDX12`. For Linux select `vulkan` and
+`TestVulkan`. The tests report the selected adapter. They compare the
+vertex and triangle buffers with the Go implementations and read back
+probe lighting as an emissive cube moves around a fixed probe.

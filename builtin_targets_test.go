@@ -61,7 +61,13 @@ func builtinTargetSources(t *testing.T) map[string]string {
 			}
 		}
 	}
-	for _, file := range []string{"cull.wgsl", "hzb.wgsl", "page_request.wgsl", "rt.wgsl", "effect_compute.wgsl", "cluster_compute.wgsl", "light_rank_compute.wgsl", "reference.wgsl"} {
+	src[deformationShader+streamEffect(new(int)).WGSL] = "mesh.deformation"
+	for _, file := range []string{
+		"cull.wgsl", "hzb.wgsl", "page_request.wgsl", "rt.wgsl", "effect_compute.wgsl",
+		"cluster_compute.wgsl", "light_rank_compute.wgsl", "reference.wgsl",
+		"camera_lod.wgsl", "camera_sort_compute.wgsl", "caster_compute.wgsl",
+		"pose_compute.wgsl", "motion_snapshot_compute.wgsl",
+	} {
 		text, _ := builtinFile(file)
 		s, err := expand(file, text, nil)
 		if err != nil {
@@ -158,11 +164,25 @@ func TestBuiltinShaderTargets(t *testing.T) {
 	t.Logf("%d distinct SPIR-V modules including %d morph variants, %d entry points compiled to each target", len(sources), morphs, stages)
 }
 
+// DX12 supplies dispatch dimensions and draw offsets as root constants.
+// Our tests use the compiler's default binding map, so reserve the next
+// free CBV after all uniform registers in space zero.
+func specialConstantsRegister(m *ir.Module) uint32 {
+	var next uint32
+	for _, v := range m.GlobalVariables {
+		if v.Space == ir.SpaceUniform && v.Binding != nil && v.Binding.Group == 0 {
+			next = max(next, v.Binding.Binding+1)
+		}
+	}
+	return next
+}
+
 func checkNativeTargets(t *testing.T, m *ir.Module, selector *backend.EntryPointSelector) {
 	t.Helper()
 	bounds := backend.BoundsCheckPolicies{BindingArray: backend.BoundsCheckUnchecked}
 	h, hi, err := hlsl.Compile(m, hlsl.Options{
-		EntryPoint: selector, ShaderModel: backend.ShaderModel{Major: 5, Minor: 1},
+		SpecialConstantsBinding: &hlsl.BindTarget{Register: specialConstantsRegister(m)},
+		EntryPoint:              selector, ShaderModel: backend.ShaderModel{Major: 5, Minor: 1},
 		BoundsCheckPolicies: bounds,
 	})
 	if err != nil || hi.EntryPointNames[selector.Name] == "" || !strings.Contains(h, hi.EntryPointNames[selector.Name]) {

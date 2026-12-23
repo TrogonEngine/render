@@ -73,10 +73,11 @@ type PoseTrack struct {
 // Pass nil, nil to resume packet joints. A new tick or alpha automatically
 // wakes RenderIfChanged even if the scene revision stays the same.
 //
-// Vulkan samples directly into the skinning buffer, including temporal
-// motion history and supported native ray builds. The GPU probe builder
-// skins animated triangles before tracing. Devices without this builder
-// mirror only the palettes used by GI. Software ray traversal mirrors referenced palettes on the CPU.
+// Vulkan, DX12 and Metal can sample into the skinning buffer for temporal
+// motion history and supported native ray builds. Other devices upload
+// CPU-sampled matrices. The GPU probe builder skins animated triangles
+// before tracing. Host tree builders and portable ray traversal mirror
+// only the palettes they need on the CPU.
 func (r *Renderer) SetPosePlayback(c *PoseClip, tracks []PoseTrack) error {
 	if err := r.optionAllowed("pose playback"); err != nil {
 		return err
@@ -200,13 +201,35 @@ func (a *posePlayback) observe(r *Renderer, p *gfx.FramePacket) {
 	}
 }
 
+// pose_compute.wgsl processes 64 lanes per group. The hierarchical program
+// packs whole actors into a shared array of 128 matrices. History copies
+// and ordinary clips use one lane per matrix.
+const (
+	poseLanes = 64
+	poseChain = 128
+)
+
+func (r *Renderer) poseFits(joints, groups uint32) bool {
+	return r.dev.Caps().Backend.DesktopCompute() &&
+		r.limits.MaxStorageBuffersPerShaderStage >= 3 &&
+		r.limits.MaxBindingsPerBindGroup >= 3 &&
+		uint64(joints)*jointStride <= r.cullLimit() &&
+		uint64(groups) <= r.limits.MaxComputeWorkgroupsPerDimension &&
+		r.checkWorkgroup("pose sampling", poseLanes, 1) == nil
+}
+
 func (a *posePlayback) canCompute(r *Renderer, p *gfx.FramePacket, n int) bool {
 	limit := r.cullLimit()
-	return !a.failed && r.dev.Caps().Backend == gfx.BackendVulkan &&
-		r.motionPoseFits(n, len(p.Instances)) && r.limits.MaxStorageBuffersPerShaderStage >= 3 &&
-		uint64(len(a.clip.samples))*jointStride <= limit && uint64(a.controlSize()) <= limit && (!a.clip.program || r.limits.MaxComputeWorkgroupStorageSize >= 128*jointStride) &&
-		uint64(max(minJoints, n))*jointStride <= limit && uint64((n+63)/64) <= r.limits.MaxComputeWorkgroupsPerDimension &&
-		r.checkWorkgroup("pose sampling", 64, 1) == nil
+	if a.failed || !r.motionPoseFits(n, len(p.Instances)) ||
+		uint64(len(a.clip.samples))*jointStride > limit || uint64(a.controlSize()) > limit ||
+		a.clip.program && r.limits.MaxComputeWorkgroupStorageSize < poseChain*jointStride {
+		return false
+	}
+	groups := a.groupsFor(uint32(len(a.tracks)), uint32(n))
+	if r.temporal() {
+		groups = max(groups, jointGroups(uint32(n)))
+	}
+	return r.poseFits(uint32(n), groups)
 }
 
 func (a *posePlayback) prepare(r *Renderer, p *gfx.FramePacket) error {
@@ -516,19 +539,25 @@ func (a *posePlayback) dispatchInto(r *Renderer, c *gfx.CommandList) {
 	}
 }
 
-func (a *posePlayback) poseGroups() uint32 {
+func jointGroups(n uint32) uint32 { return (n + poseLanes - 1) / poseLanes }
+
+func (a *posePlayback) groupsFor(actors, joints uint32) uint32 {
 	if a.clip != nil && a.clip.program {
-		perGroup := 128 / uint32(a.clip.joints)
-		return (a.stats.Actors + perGroup - 1) / perGroup
+		perGroup := poseChain / uint32(a.clip.joints)
+		return (actors + perGroup - 1) / perGroup
 	}
-	return (a.stats.Joints + 63) / 64
+	return jointGroups(joints)
+}
+
+func (a *posePlayback) poseGroups() uint32 {
+	return a.groupsFor(a.stats.Actors, a.stats.Joints)
 }
 
 func (a *posePlayback) compute(c *gfx.CommandList, pipe gfx.PipelineID, group gfx.BindGroupID) {
 	c.BeginCompute()
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, group)
-	groups := (a.stats.Joints + 63) / 64
+	groups := jointGroups(a.stats.Joints)
 	if pipe == a.pipe {
 		groups = a.poseGroups()
 	}

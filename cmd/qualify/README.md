@@ -13,6 +13,17 @@ spot half-angle and checks that changing the inner angle changes the image.
 The textured GI check compares GPU coefficients against the CPU after
 texture reloads, changes in transparency and UV wrapping across both axes.
 
+Animation checks read back joint matrices and deformed triangles. They
+exercise clip playback, shadows, procedural poses, repeated palettes and
+current and previous poses with automatic GI both enabled and disabled.
+The suite also exercises the host tree fallback, live vertex effects
+and wind, including the lighting change as an emissive mesh moves.
+
+Camera checks compare GPU visibility and transparent order with CPU
+results. Mixed meshes and billboards cover the path that binds each
+sorted vertex offset with first instance zero, including on Vulkan
+hardware where the test masks indirect first instance support.
+
 Streaming checks read back the color atlas, detail atlas and page table
 after partial writes. They also exercise depth feedback for geometry and
 virtual materials, animated submesh partitioning and page instances.
