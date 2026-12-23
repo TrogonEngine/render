@@ -280,6 +280,8 @@ controls through the depth probe and hides one behind a cube. Set
 [debugdraw](debugdraw) draws depth-tested lines, boxes, capsules and other wire
 shapes. See [outlines and debug lines](docs/outlines-and-debug-lines.md).
 
+To draw distant objects as pictures, see [impostors](docs/impostors.md).
+
 ## Screens with glass
 
 [screenui](screenui) draws the screens of a game over its frame, with panes of

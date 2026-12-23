@@ -102,7 +102,7 @@ func defaultMaterialDesc() gfx.MaterialDesc {
 
 func (r *Renderer) createDefaultMaterial() error {
 	d := defaultMaterialDesc()
-	m, err := r.makeMaterial(&d)
+	m, err := r.makeMaterial(&d, false)
 	if err != nil {
 		return err
 	}
@@ -160,10 +160,14 @@ func (r *Renderer) PrewarmMaterials() error {
 // queued for the background builder; until they are built, draws with it
 // are left out and the frame is not settled.
 func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
+	return r.createMaterial(d, false)
+}
+
+func (r *Renderer) createMaterial(d *gfx.MaterialDesc, impostor bool) (gfx.MaterialID, error) {
 	if r.closed {
 		return 0, gfx.ErrClosed
 	}
-	m, err := r.makeMaterial(d)
+	m, err := r.makeMaterial(d, impostor)
 	if err != nil {
 		return 0, err
 	}
@@ -178,7 +182,7 @@ func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
 	return id, nil
 }
 
-func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
+func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, error) {
 	shader := d.Shader
 	if shader == "" {
 		shader = LitShader
@@ -307,6 +311,9 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	}
 	if o.Strand {
 		u.UvSets[3] |= 4
+	}
+	if impostor {
+		u.UvSets[3] |= 16
 	}
 	useCoverage := neural.coverage != 0 && d.Alpha != gfx.AlphaOpaque
 	if useCoverage {

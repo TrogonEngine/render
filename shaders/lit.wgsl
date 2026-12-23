@@ -396,7 +396,13 @@ fn fs_main(in: LitOut) ->
         // Bias towards the lit side of the actual surface, independent
         // of the small variations in a normal map.
         let bias_normal = select(-geometric, geometric, dot(geometric, sun_l) >= 0.0);
-        let sun_vis = sun_shadow(in.world, bias_normal, view_dist, spin) * screen.y;
+        // An impostor is a flat picture, and so is its shadow: look for the
+        // sun from outside the object, or one would cut through the other.
+        // The bake measured how much the object shades itself.
+        let picture = (material.uv_sets.w & 16u) != 0u;
+        let lift = select(0.0, length(in.tangent.xyz), picture);
+        let own = select(1.0, occ_tex.a, picture && frame.sun_dir.w >= 0.5);
+        let sun_vis = sun_shadow(in.world + sun_l*lift, bias_normal, view_dist, spin) * screen.y * own;
         let direct = shade_scatter(n, v, sun_l, frame.sun_color.rgb * (sun_vis*sun_focus), diffuse, f0, rough, material.scatter, layers);
         color += direct.rgb;
         diffuse_energy += direct.w;

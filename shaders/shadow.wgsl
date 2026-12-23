@@ -20,17 +20,15 @@ struct ShadowOut {
 
 @vertex
 fn vs_main(
-#ifdef MORPHED
     raw: VSIn,
-#else
-    in: VSIn,
-#endif
 #ifdef TROGON_VERTEX_EXTRA
     @location(13) extra: vec4<u32>,
 #endif
 ) -> ShadowOut {
 #ifdef MORPHED
     let in = morph(raw);
+#else
+    let in = impostor(raw, shadow.view_proj);
 #endif
     var out: ShadowOut;
 #ifdef CABLE

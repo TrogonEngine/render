@@ -41,8 +41,8 @@ struct MotionOut {
     last.morphs = raw.probe; // Motion has no reflection probe.
     var before = morph(last);
 #else
-    let in = raw;
-    var before = raw;
+    let in = impostor(raw, frame.view_proj);
+    var before = in;
 #ifdef STREAM_MOTION
     before.pos = prior_position;
 #endif
