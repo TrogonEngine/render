@@ -216,7 +216,7 @@ func TestSample(t *testing.T) {
 	}
 }
 
-func newRenderer(t *testing.T) *render.Renderer {
+func newRenderer(t testing.TB) *render.Renderer {
 	t.Helper()
 	backend := gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))
 	if backend == "" {

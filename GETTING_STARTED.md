@@ -29,7 +29,7 @@ It opens a window with sprites over a 3D scene. Drag a tile with the left button
 | [`window`](window) | The engine's window, which drives the app's frames |
 | [`wgpu`](wgpu) | The GPU backend, without cgo |
 | [`null`](null) | The backend that draws nothing, for servers and tests |
-| [`scene2d`](scene2d) | Sprites, alone or over a 3D view |
+| [`scene2d`](scene2d) | Sprites and tile maps, alone or over a 3D view |
 | [`worldui`](worldui) | Screens on panels in the 3D scene |
 | [`testscene`](testscene) | Shared reference geometry |
 | [`dynamicgi`](dynamicgi) | Moving lights, diffuse probes and a lighting report |
@@ -296,6 +296,14 @@ and cast shadows with `Height`, and catch light on their edges with `Bevel` and
 front of the scene. `Effects` places the particles and lights of an
 [effect](https://github.com/TrogonEngine/effects) between the sprites' layers.
 A sprite with no `Light` keeps its exact colour.
+
+`Scene.TileMaps` draws tile maps (core's `map2d.Tilemap`, as Studio paints
+them) from their tileset texture, the nearest texel, with no mip blur or
+bleeding between tiles. Each shown layer is one draw of the tiles in view,
+culled in 16 by 16 cell chunks. The pass keeps each map's tiles and builds
+them again only when the map's `Rev` changes. A map's `Layer` puts it under
+the sprites of that layer and over lower ones; `Layers` moves single map
+layers, a foreground over the player for one.
 
 Run `go test -count=1 -v ./scene2d` for the software check. It covers integer
 and fractional scaling, hit testing, draw order, a drag and the overlay on the

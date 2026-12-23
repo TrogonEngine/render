@@ -22,8 +22,8 @@ func TestOrder(t *testing.T) {
 	p.Show(&s, nil, Effects{Packet: &fx, Layer: 1}, Effects{Packet: &fx, Layer: 5})
 	a, disc, lit := look{shader: "prog/a"}, look{shader: particlePrefix}, look{shader: particlePrefix, lit: true}
 	want := []run{
-		{first: 0, count: 2}, {true, disc, 0, 1}, {true, lit, 1, 1}, {true, a, 2, 2},
-		{first: 2, count: 1}, {true, disc, 4, 1}, {true, lit, 5, 1}, {true, a, 6, 2},
+		{first: 0, count: 2}, {particles: true, look: disc, first: 0, count: 1}, {particles: true, look: lit, first: 1, count: 1}, {particles: true, look: a, first: 2, count: 2},
+		{first: 2, count: 1}, {particles: true, look: disc, first: 4, count: 1}, {particles: true, look: lit, first: 5, count: 1}, {particles: true, look: a, first: 6, count: 2},
 	}
 	if len(p.runs) != len(want) {
 		t.Fatalf("%+v", p.runs)
