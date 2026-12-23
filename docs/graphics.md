@@ -20,7 +20,7 @@ Pass the descriptor to `CreateMaterial`. Use `Triplanar` for meshes with stretch
 
 A surface graph accepts up to 128 nodes. Inputs and outputs are one-based. In the runtime form, inputs precede their consumers. Studio and the baker order the authored graph and fold constant expressions. Spatial nodes can sample UVs, position, slope, facing, colour, material maps or masks. Use them to drive RGB, roughness, metallic, wetness, sheen, anisotropy, clearcoat or emission. Opacity and the depth pass retain their ordinary material inputs. The shader cache keys programs by compiled source. Use uniforms for frequently changing values.
 
-For stylized shading, set `ToonSteps` to 5 and try `Outline` at 0.2. The latter darkens grazing angles inside the silhouette. It does not expand the mesh or trace edges between objects.
+For stylized shading, set `ToonSteps` to 5 and try `Outline` at 0.2. The latter darkens grazing angles inside the silhouette. It does not expand the mesh or trace edges between objects. For a line around an object, use [outlines](outlines-and-debug-lines.md).
 
 For projected marks, select decals with `Renderer.SetSurfaceDecals` and assign `gfx.Decal.Region` in normalised UV coordinates. The rectangle is origin followed by extent. All selected materials share the same atlas textures and can vary their material factors. Leave gutters between atlas entries. Built-in PBR and surface graph receivers accept decals after skinning and morph deformation, before lighting.
 

@@ -147,6 +147,46 @@ func (s *gpuMorphActive) Encode(b []byte) {
 	putU32(b[12:], s.Address)
 }
 
+// gpuOutlineView is WGSL struct OutlineView (outline_pass.wgsl:4).
+type gpuOutlineView struct {
+	Rect  mgl32.Vec4
+	Range [4]uint32
+}
+
+// gpuOutlineViewSize is the size of OutlineView in bytes.
+const gpuOutlineViewSize = 32
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuOutlineViewSize bytes; padding is left as it is.
+func (s *gpuOutlineView) Encode(b []byte) {
+	_ = b[gpuOutlineViewSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Rect[i]))
+	}
+	for i := range 4 {
+		putU32(b[16+i*4:], (s.Range[i]))
+	}
+}
+
+// gpuOutlineStyle is WGSL struct OutlineStyle (outline_pass.wgsl:10).
+type gpuOutlineStyle struct {
+	Color mgl32.Vec4
+	Shape mgl32.Vec4
+}
+
+// gpuOutlineStyleSize is the size of OutlineStyle in bytes.
+const gpuOutlineStyleSize = 32
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuOutlineStyleSize bytes; padding is left as it is.
+func (s *gpuOutlineStyle) Encode(b []byte) {
+	_ = b[gpuOutlineStyleSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Color[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Shape[i]))
+	}
+}
+
 // gpuRayPose is WGSL struct RayPose (ray_deform.wgsl:7).
 type gpuRayPose struct {
 	Params       [4]uint32
@@ -1204,6 +1244,14 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "scale", Offset: 0, Size: 12},
 			{Name: "address", Offset: 12, Size: 4},
 		}},
+		{Name: "OutlineView", Size: 32, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "rect", Offset: 0, Size: 16},
+			{Name: "range", Offset: 16, Size: 16},
+		}},
+		{Name: "OutlineStyle", Size: 32, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "color", Offset: 0, Size: 16},
+			{Name: "shape", Offset: 16, Size: 16},
+		}},
 		{Name: "RayPose", Size: 320, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "params", Offset: 0, Size: 16},
 			{Name: "model", Offset: 16, Size: 64},
@@ -2146,6 +2194,43 @@ func (r *occlusionComputeBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 0, Buffer: r.OccHzb, Size: 0},
 		{Binding: 1, Buffer: r.OccInfo, Size: 288},
 		{Binding: 2, Buffer: r.OccVisible, Size: 0},
+	}
+}
+
+// groupOutlinePass is the bind group outline_pass.wgsl declares its bindings in.
+const groupOutlinePass = 1
+
+// layoutOutlinePass is the layout of the bindings declared in outline_pass.wgsl.
+func layoutOutlinePass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "outline_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 32},
+		{Binding: 4, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 5, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+	}}
+}
+
+// outlinePassBindings are the resources of the bindings declared in outline_pass.wgsl.
+type outlinePassBindings struct {
+	OutlineIds    gfx.TextureID // @binding(0) outline_ids: texture_2d<f32>
+	OutlineDepth  gfx.TextureID // @binding(1) outline_depth: texture_depth_2d
+	OutlineScene  gfx.TextureID // @binding(2) outline_scene: texture_depth_2d
+	OutlineView   gfx.BufferID  // @binding(3) outline_view: OutlineView
+	OutlineGroups gfx.BufferID  // @binding(4) outline_groups: array<u32, 0>
+	OutlineStyles gfx.BufferID  // @binding(5) outline_styles: array<OutlineStyle, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *outlinePassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Texture: r.OutlineIds},
+		{Binding: 1, Texture: r.OutlineDepth},
+		{Binding: 2, Texture: r.OutlineScene},
+		{Binding: 3, Buffer: r.OutlineView, Size: 32},
+		{Binding: 4, Buffer: r.OutlineGroups, Size: 0},
+		{Binding: 5, Buffer: r.OutlineStyles, Size: 0},
 	}
 }
 

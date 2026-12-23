@@ -27,6 +27,17 @@ func programLayout(name string) []gfx.VertexBufferLayout {
 	return v
 }
 
+// pickKey is the pipeline that writes the packet indices of a batch.
+func (r *Renderer) pickKey(m *material, msh *mesh, b batch) gfx.PipelineKey {
+	k := m.depthKey(false)
+	k.Shader = pickShader
+	if m.mask || m.blend {
+		k.Shader = pickMaskShader
+	}
+	k.ColorFormat = gfx.FormatRGBA8Unorm
+	return r.meshKey(msh, k, b)
+}
+
 // ReadIDs redraws the prepared batches with independent depth. Only per-instance
 // LOD draws reuse camera commands to match the geometry shown in the view.
 func (r *Renderer) ReadIDs(p *gfx.FramePacket) (*gfx.IDBuffer, error) {
@@ -63,13 +74,7 @@ func (r *Renderer) ReadIDsExcept(p *gfx.FramePacket, exclude map[uuid.UUID]bool)
 		if !ok || b.shadowOnly {
 			continue
 		}
-		k := m.depthKey(false)
-		k.Shader = pickShader
-		if m.mask || m.blend {
-			k.Shader = pickMaskShader
-		}
-		k.ColorFormat = gfx.FormatRGBA8Unorm
-		k = r.meshKey(msh, k, b)
+		k := r.pickKey(m, msh, b)
 		if b.mirrored {
 			k = mirrorKey(k)
 		}

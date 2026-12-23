@@ -31,6 +31,7 @@ It opens a window with sprites over a 3D scene. Drag a tile with the left button
 | [`null`](null) | The backend that draws nothing, for servers and tests |
 | [`scene2d`](scene2d) | Sprites, alone or over a 3D view |
 | [`worldui`](worldui) | Screens on panels in the 3D scene |
+| [`debugdraw`](debugdraw) | Lines and wire shapes in the 3D scene |
 | [`testscene`](testscene) | Shared reference geometry |
 | [`dynamicgi`](dynamicgi) | Moving lights, diffuse probes and a lighting report |
 | [`geometrypages`](geometrypages) | Hierarchical mesh streaming |
@@ -272,6 +273,12 @@ Run `go test -count=1 -v ./worldui` for the software check. It compares every
 pixel with the hit test at several panel sizes, distances and angles, clicks
 controls through the depth probe and hides one behind a cube. Set
 `TROGON_WORLDUI_OUT` to an existing directory to save the PNGs.
+
+## Outlines and debug lines
+
+`Renderer.SetOutlines` draws a line around selected entities, and
+[debugdraw](debugdraw) draws depth-tested lines, boxes, capsules and other wire
+shapes. See [outlines and debug lines](docs/outlines-and-debug-lines.md).
 
 ## Screens with glass
 

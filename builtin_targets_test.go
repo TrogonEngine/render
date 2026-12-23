@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/debugdraw"
 	"github.com/trogonengine/render/internal/builtinshader"
 	"github.com/trogonengine/render/internal/shadertest"
 	"github.com/trogonengine/render/null"
@@ -45,10 +46,15 @@ func builtinTargetSources(t *testing.T) map[string]string {
 	if _, err := r.CreateCableMaterial(gfx.MaterialParams{Roughness: .6}); err != nil {
 		t.Fatal(err)
 	}
+	lines, err := debugdraw.Register(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lines.Close()
 	src := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(r.cache.programs)) {
 		p := r.cache.programs[name]
-		if !p.where.builtin && name != virtualtexture.Shader && name != cableShader && name != neuralShader {
+		if !p.where.builtin && name != virtualtexture.Shader && name != cableShader && name != neuralShader && name != debugdraw.Shader {
 			continue
 		}
 		for mask := uint32(0); mask < 1<<len(p.src.Features); mask++ {
