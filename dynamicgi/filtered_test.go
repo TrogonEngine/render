@@ -12,22 +12,33 @@ import (
 	"github.com/trogonengine/render/wgpu"
 )
 
-// A uniformly emitting box has constant radiance. Its directional SH
-// coefficients should tend to zero as rotated ray sets are averaged.
-func TestVulkanFilteredProbeHistory(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
+func TestVulkanFilteredProbeHistory(t *testing.T) { checkFilteredProbeHistory(t, gfx.BackendVulkan) }
+func TestDX12FilteredProbeHistory(t *testing.T)   { checkFilteredProbeHistory(t, gfx.BackendDX12) }
+func TestMetalFilteredProbeHistory(t *testing.T)  { checkFilteredProbeHistory(t, gfx.BackendMetal) }
+
+func openProbeDevice(t *testing.T, backend gfx.Backend) *wgpu.Device {
+	t.Helper()
+	if os.Getenv("GOD3_GFX_BACKEND") != string(backend) {
+		t.Skipf("select GOD3_GFX_BACKEND=%s for probe readback", backend)
 	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan})
+	dev, err := wgpu.Open(wgpu.Config{Backend: backend, NoFallback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := dev.Close(); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
+	caps := dev.Caps()
+	t.Log(caps.String())
+	return dev
+}
 
+// A uniformly emitting box has constant radiance. Its directional SH
+// coefficients should tend to zero as rotated ray sets are averaged.
+func checkFilteredProbeHistory(t *testing.T, backend gfx.Backend) {
+	dev := openProbeDevice(t, backend)
 	const count = 3
 	v := gfx.IrradianceVolume{Min: vec{-.25, 0, 0}, Max: vec{.25, 0, 0}, Res: [3]int{count, 1, 1}}
 	// A small ray set leaves a measurable directional error in one sweep.
@@ -66,9 +77,9 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 		p.Instances[0].Transform = mgl32.Translate3D(center[0], center[1], center[2])
 		src.Materials[2].Params.Emissive = emission
 		var initial [count]float32
-		for sweep := 1; sweep <= 4; sweep++ {
+		for sweep := 1; sweep <= DefaultSweeps; sweep++ {
 			left, fence, err := s.ComputeFiltered(dev, out, &p, src, count, false)
-			if err != nil || left != (4-sweep)*count || fence == 0 {
+			if err != nil || left != (DefaultSweeps-sweep)*count || fence == 0 {
 				t.Fatalf("sweep %d pending=%d fence=%d error=%v", sweep, left, fence, err)
 			}
 			if err := dev.ReadBuffer(out, 0, data); err != nil {
@@ -84,7 +95,7 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 						t.Fatalf("probe %d axis %d reach +%g -%g, want +%g -%g", k, axis, pos, neg, 1+d, 1-d)
 					}
 				}
-				if n, phase := word(k+count, 3), word(k+count, 7); n != float32(sweep) || phase != float32(sweep%4) {
+				if n, phase := word(k+count, 3), word(k+count, 7); n != float32(sweep) || phase != float32(sweep%DefaultSweeps) {
 					t.Fatalf("probe %d sweep %d has %g samples, phase %g", k, sweep, n, phase)
 				}
 				var residual float32
@@ -120,7 +131,7 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 	// that end first. Read the GPU data, including the retained history.
 	before := bytes.Clone(data)
 	p.Lights = []gfx.Light{{Position: v.Max, Range: 4, Color: vec{1, 1, 1}, Intensity: 3}}
-	if left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false); err != nil || left != 4*count-1 || fence == 0 {
+	if left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false); err != nil || left != DefaultSweeps*count-1 || fence == 0 {
 		t.Fatalf("priority dispatch: pending=%d fence=%d error=%v", left, fence, err)
 	}
 	if err := dev.ReadBuffer(out, 0, data); err != nil {
@@ -139,9 +150,9 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 			}
 		}
 	}
-	for i := 1; i <= 4*count; i++ {
+	for i := 1; i <= DefaultSweeps*count; i++ {
 		left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false)
-		if err != nil || left != max(0, 4*count-i-1) || (fence == 0) != (i == 4*count) {
+		if err != nil || left != max(0, DefaultSweeps*count-i-1) || (fence == 0) != (i == DefaultSweeps*count) {
 			t.Fatalf("priority sweep %d pending=%d fence=%d error=%v", i, left, fence, err)
 		}
 	}
@@ -160,11 +171,23 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		var normals [4]uint32
+		if angle == 0 {
+			// The centre of each face is a shared triangle edge. A gap
+			// here lets an axis-aligned visibility ray escape the box.
+			for axis, want := range (vec{halfWidth, .02, halfWidth}) {
+				for _, offset := range [...]int{0, 4} {
+					if got := word(count+1, axis+offset); abs(got-want) > .0001 {
+						t.Fatalf("axis ray missed a shared edge on side %d: got %g, want %g", axis+offset, got, want)
+					}
+				}
+			}
+		}
 		for i := range normals {
 			packed := word(count+1, 8+i)
 			if angle == 0 {
 				if packed != 0 {
-					t.Fatalf("stale plane %d after removing rotation", i)
+					t.Fatalf("stale plane %d (%08x) after removing rotation, reach +[%g %g %g] -[%g %g %g]", i, math.Float32bits(packed),
+						word(count+1, 0), word(count+1, 1), word(count+1, 2), word(count+1, 4), word(count+1, 5), word(count+1, 6))
 				}
 				continue
 			}
@@ -181,6 +204,32 @@ func TestVulkanFilteredProbeHistory(t *testing.T) {
 				if normals[i] == normals[j] {
 					t.Fatalf("planes %d and %d have identical normals", i, j)
 				}
+			}
+		}
+	}
+
+	// Queue a full sweep without intermediate reads. A synchronous read
+	// must return both the lighting and the visibility of the last room.
+	// Changing both catches a stale second half of the staging buffer.
+	for pass := range 4 {
+		z := float32(pass+1) / 8
+		p.Instances[0].Transform = mgl32.Translate3D(0, 0, z)
+		emission := vec{}
+		emission[pass%2] = 1
+		src.Materials[2].Params.Emissive = emission
+		for i := range DefaultSweeps * count {
+			left, fence, err := s.ComputeFiltered(dev, out, &p, src, 1, false)
+			if err != nil || fence == 0 || left != DefaultSweeps*count-i-1 {
+				t.Fatalf("room %d step %d pending=%d fence=%d error=%v", pass, i, left, fence, err)
+			}
+		}
+		if err := dev.ReadBuffer(out, 0, data); err != nil {
+			t.Fatal(err)
+		}
+		for k := range count {
+			dc, reach := word(k, 4*(pass%2)), word(k+count, 2)
+			if mgl32.Abs(dc-float32(math.Sqrt(4*math.Pi))) > .001 || mgl32.Abs(reach-(1+z)) > .0001 {
+				t.Fatalf("room %d probe %d read DC=%g and +Z reach=%g, want reach=%g", pass, k, dc, reach, 1+z)
 			}
 		}
 	}

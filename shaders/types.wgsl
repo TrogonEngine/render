@@ -50,14 +50,14 @@ struct Frame {
     lens: vec4<f32>,            // vignette, grain, grain seed, auto exposure on
     exposure: vec4<f32>,        // least and most EV, this frame's share of the way to a brighter and to a darker scene
     focus: vec4<f32>,           // x focus distance, y blur radius at infinity and z the most, in pixels
-    soft: vec4<f32>,            // x sun penumbra per metre (0: hard), y contact shadow length (0: off), z AO on, w ray tracing on
+    soft: vec4<f32>,            // x sun penumbra per metre (0: hard), y contact shadow length (0: off), z AO on, w ray tracing on (2: with per-pixel indirect light)
     cascade_depth: vec4<f32>,   // metres per shadow-depth unit, per cascade
     gi_min: vec4<f32>,          // irradiance volume: xyz box min, w 1 when there is one
     gi_max: vec4<f32>,          // xyz box max
     gi_res: vec4<u32>,          // probes along x, y, z
     cascades: array<mat4x4<f32>, 4>,
-    // Shadow slots of point and spot lights: a spot takes one, a point
-    // light six (cube faces +X, -X, +Y, -Y, +Z, -Z).
+    // Spots use one slot or five local faces (+X, -X, +Y, -Y, +Z)
+    // for wide cones. Point lights use six world faces, ending with -Z.
     slots: array<mat4x4<f32>, 12>,
     slot_params: array<vec4<f32>, 12>, // x a, y b (distance = b / (depth + a)), z uv per unit of x/d, w light radius
     probes: array<Probe, 8>,
@@ -85,7 +85,7 @@ struct Frame {
     previous_clip: mat4x4<f32>, // current clip to previous clip, including world origin changes
     shutter: vec4<f32>, // open fraction, max streak pixels, protected depth, sample pairs
     defocus: vec4<f32>, // focal depth, radius at infinity in output pixels
-    grade: vec4<f32>, // reserved, contrast, vibrance
+    grade: vec4<f32>, // tone curve (0 ACES, 1 AgX), contrast, vibrance, skin diffusion
     air_filter: vec4<f32>,
     temporal_clip: mat4x4<f32>, // current stable clip space to prior stable clip space
     temporal_jitter: vec4<f32>, // XY current, ZW previous raster shift in NDC
@@ -102,7 +102,7 @@ struct Frame {
     pixel_lights: u32,
     optical_blend: u32,
     fog_lamp_count: u32,
-    fog_lamps: array<Light,4>,
+    fog_lamps: array<Light,16>,
     ray_light_count: u32, // includes the off-camera tail of the light buffer
     climate: vec4<f32>, // wetness, snow, puddles, seconds
     immersion: vec4<f32>, // extinction and submerged fraction
@@ -110,7 +110,8 @@ struct Frame {
     display: vec4<f32>, // white / peak, peak / 80, UI / 80
     optics: vec4<f32>, // distortion, glare, metering, curves enabled
     tone_curve: array<vec4<f32>,17>,
-    water_light: vec4<f32>, // caustic gain
+    fog_slots: array<vec4<u32>,4>, // four one-based shadow addresses per uniform row
+    water_light: vec4<f32>, // caustic gain, rain intensity, puddle reflection gain
 };
 
 // A material's parameters: bind group 2.
@@ -124,7 +125,10 @@ struct Material {
     transmission: vec4<f32>, // RGB absorption per metre, w slab thickness
     surface: vec4<f32>,      // wetness, anisotropy, sheen, coating
     subsurface: vec4<f32>,   // RGB diffusion distances, w maximum
-    uv_sets: vec4<u32>,        // x: the textures that sample UV set 1 (gfx.TextureSet bits), y: virtual root tile width, or zero
+    uv_sets: vec4<u32>,        // x: UV1, y: virtual root, z: two-sided, w: packed coat (1), glass (2), strand (4), iris recess in upper 16 bits
+    dielectric: vec4<f32>,     // RGB normal-incidence reflectance, transmission fraction
+    fibre: vec4<f32>,          // normalized sheen tint and roughness
+    coating: vec4<f32>,        // tangent rotation cos/sin, coat roughness, custom dielectric flag
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children
@@ -220,6 +224,9 @@ struct BlitPass {
 #ifdef SURFACE_DECALS
 // World-to-box rows, linear tint, angle ramp, receiver flag and channel bits.
 struct SurfaceBox {
+    region: vec4<f32>,
+    factors: vec4<f32>,
+    glow: vec4<f32>,
     inv0: vec4<f32>,
     inv1: vec4<f32>,
     inv2: vec4<f32>,

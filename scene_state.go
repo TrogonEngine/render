@@ -79,6 +79,9 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 			}
 		}
 	}
+	if syncArray(&q.GIProxies, p.GIProxies) {
+		s.version++
+	}
 	if syncArray(&q.Lights, p.Lights) {
 		s.version++
 	}

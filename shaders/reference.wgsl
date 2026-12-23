@@ -25,7 +25,7 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
     let limit=rt_out[3];
     let pixel=id.xy+vec2<u32>(0u,rt_out[4]);
     if (id.x>=width || id.y>=rt_out[5] || pixel.y>=height){return;}
-    let at=8u+(id.y*width+id.x)*28u;
+    let at=8u+(id.y*width+id.x)*31u;
     let size=vec2<f32>(f32(width),f32(height));
     let center=ref_direction((vec2<f32>(pixel)+0.5)/size);
     let eye=frame.camera_pos.xyz;
@@ -49,6 +49,10 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
         var n=hit_normal(first);
         if(dot(n,center)>0.0){n=-n;}
         let mat=rt_instances[first.inst];
+        // Primitive index is relative to this pose, independent of BVH placement.
+        rt_out[at+28u]=first.tri-mat.offsets.y;
+        rt_out[at+29u]=bitcast<u32>(first.uv.x);
+        rt_out[at+30u]=bitcast<u32>(first.uv.y);
         let base=mat.albedo.rgb*surface_color(first).rgb*ray_map(first,7u,1u);
         let rough=mat.albedo.w*ray_map(first,9u,2u).g;
         ref_write(at+9u,n);

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
-
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
@@ -47,6 +46,8 @@ func TestOrder(t *testing.T) {
 // over from an effect, and leaves unlit sprites exact.
 func TestLight(t *testing.T) {
 	r := newRenderer(t)
+	caps := r.Caps()
+	t.Log(caps.String())
 	p, err := Register(r)
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +110,33 @@ func TestLight(t *testing.T) {
 			t.Errorf("at %v: %d from a light, %d from an effect", at, a, b)
 		}
 	}
+	lamp.Occluders = []Polygon{{Points: []mgl32.Vec2{{8, 11}, {12, 11}, {10, 12}}, Height: 6}}
+	if got := draw(lamp).NRGBAAt(10, 7).R; got != 0 || img.NRGBAAt(10, 7).R == 0 {
+		t.Fatalf("polygon cast %d, original %d", got, img.NRGBAAt(10, 7).R)
+	}
+	// Only the last light, last post and final polygon affect these pixels.
+	large := *lamp
+	sprites := s.Sprites
+	for range 22 {
+		large.Lights = append([]gfx.Light{{Range: 20, Intensity: 1}}, large.Lights...)
+		large.Occluders = append([]Polygon{{Height: 1, Points: []mgl32.Vec2{{61, 29}, {62, 29}, {62, 30}}}}, large.Occluders...)
+		s.Sprites = append([]Sprite{{Rect: Rect{55, 27, 2, 2}, Layer: -1, Color: color.NRGBA{A: 255}, Height: 1}}, s.Sprites...)
+	}
+	many := draw(&large)
+	if many.NRGBAAt(12, 16).R != near || many.NRGBAAt(28, 16).R != 0 || many.NRGBAAt(10, 7).R != 0 {
+		t.Fatal("truncated late light, box or polygon")
+	}
+	s.Sprites = sprites
+	lamp.Occluders = nil
+	normal, err := r.UploadTexture(&gfx.TextureData{Width: 1, Height: 1, Format: gfx.FormatRGBA8Unorm, Mips: [][]byte{{255, 128, 128, 255}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Sprites[0].Art.Normal = normal
+	if got := draw(lamp).NRGBAAt(14, 16).R; got > 5 {
+		t.Errorf("normal facing away %d", got)
+	}
+	s.Sprites[0].Art.Normal = 0
 	// A lit particle takes the light on the side that faces it; y is up in
 	// its shader; additive ones never darken.
 	if err := p.AddParticleShader("half", "fn surface(p: Particle) -> Surface {\n    return painted(vec4<f32>(p.color.rgb, step(0.0, p.uv.y)));\n}"); err != nil {

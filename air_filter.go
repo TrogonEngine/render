@@ -10,7 +10,7 @@ import (
 // Air history belongs to a view slot. Only the volume is accumulated.
 // Scene colour and moving objects are composited afterwards.
 type airHistory struct {
-	lamps                                 [4]gpuLight
+	lamps                                 [MaxVolumetricLights]gpuLight
 	camera                                lensHistory
 	fog, light, shafts, clouds, sun, haze mgl32.Vec4
 	layer, direction                      mgl32.Vec4

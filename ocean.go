@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
+	"slices"
+	"sync"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
@@ -13,6 +16,13 @@ import (
 // of intervals along each axis, rounded up to even. Defaults are 128
 // intervals, a 2500 metre radius and wave amplitude 1.
 type OceanConfig struct {
+	// Workers allows concurrent evaluation of independent rows. Values
+	// above one require thread-safe Bed and Waterline callbacks. All GPU
+	// operations run on the calling thread.
+	Workers int
+	// ReflectionSize enables planar reflections of instances marked ReflectInWater.
+	// Width in pixels, 64 to 4096. Zero keeps the sky-only reflection.
+	ReflectionSize               uint32
 	RayTracing                   bool // include the moving wave surface in ray queries
 	Grid                         int
 	Radius, Amplitude, WindAngle float32 // wind angle in radians in XZ
@@ -22,12 +32,21 @@ type OceanConfig struct {
 // XZ coordinate of the packet origin, keeping swells stable across rebases.
 // Bed returns terrain Y at packet coordinates x,z. Nil means deep water.
 type OceanFrame struct {
+	// Impacts are one-shot visual disturbances on an enabled ripple patch.
+	Impacts []WaterImpact
+	// Calm attenuates locally wind-driven waves and capillary detail from
+	// zero (normal wind) to one (sheltered). Swell and wakes keep their phase.
+	Calm    float32
 	Channel []WaterNode
 	Wakes   []Wake
 	Center  mgl32.Vec3
 	Origin  [2]float64
 	Seconds float64
 	Bed     func(x, z float32) float32
+	// Waterline is the signed distance in metres to a hull or piling,
+	// positive on the water side. Unlike Bed it does not attenuate the
+	// swell or change the height sampled by a floating object.
+	Waterline func(x, z float32) float32
 }
 
 const waveCount = 8
@@ -38,6 +57,7 @@ type swell struct{ x, z, k, speed, height, phase, lagSin, lagCos float64 }
 // Ocean owns a reusable raster mesh and material. Update it once per frame
 // on the render thread, before Render. RayTracing opts into refitting the wave mesh.
 type Ocean struct {
+	workers       int
 	r             *Renderer
 	mesh          gfx.MeshID
 	mat           gfx.MaterialID
@@ -45,6 +65,8 @@ type Ocean struct {
 	wind          [2]float64
 	chop          float64
 	axis          []float32
+	center        mgl32.Vec3
+	uploaded      bool
 	data, scratch []byte
 	live          liveGeometry
 	waves         [waveCount]swell
@@ -66,6 +88,9 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 	if cfg.Amplitude == 0 {
 		cfg.Amplitude = 1
 	}
+	if cfg.ReflectionSize != 0 && (cfg.ReflectionSize < 64 || cfg.ReflectionSize > 4096) {
+		return nil, fmt.Errorf("render: invalid ocean reflection size")
+	}
 	if cfg.Grid < 16 || cfg.Grid > 512 || !(cfg.Radius >= 64 && cfg.Radius <= 100000 && cfg.Amplitude > 0 && cfg.Amplitude <= 10 && math.Abs(float64(cfg.WindAngle)) < 1e6) {
 		return nil, fmt.Errorf("render: invalid ocean grid or wave parameters")
 	}
@@ -81,7 +106,7 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 	}
 	n := (cfg.Grid + 1) / 2
 	width := n*2 + 1
-	o := &Ocean{r: r, axis: make([]float32, width), columns: make([][waveCount]wavePhase, width), data: make([]byte, width*width*meshVertexStride)}
+	o := &Ocean{r: r, workers: max(1, min(cfg.Workers, runtime.GOMAXPROCS(0), width/8)), axis: make([]float32, width), columns: make([][waveCount]wavePhase, width), data: make([]byte, width*width*meshVertexStride)}
 	o.wind = [2]float64{math.Cos(float64(cfg.WindAngle)), math.Sin(float64(cfg.WindAngle))}
 	// Cap the sum of horizontal steepness to keep even storm settings
 	// from folding the surface over itself.
@@ -129,14 +154,31 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 	if err != nil {
 		return nil, errors.Join(err, r.DestroyMesh(o.mesh))
 	}
+	var mirror *oceanMirror
+	var target gfx.TextureID
+	var planar float32
+	if cfg.ReflectionSize > 0 {
+		mirror, err = r.newOceanMirror(cfg.ReflectionSize)
+		if err != nil {
+			return nil, errors.Join(err, r.DestroyMesh(o.mesh), r.DestroyTexture(o.detail))
+		}
+		target, planar = mirror.color, mirrorScale
+	}
+	// Ocean packs wind, wave amplitude and the planar projection scale
+	// in the four base-colour channels of its custom material.
 	o.mat, err = r.CreateMaterial(&gfx.MaterialDesc{
 		Shader: oceanShader, Label: "ocean", NoCastShadows: true,
-		Textures: gfx.MaterialTextures{Normal: o.detail},
-		Params:   gfx.MaterialParams{BaseColor: mgl32.Vec4{float32(o.wind[0]), float32(o.wind[1]), min(cfg.Amplitude, 2), 1}},
+		Textures: gfx.MaterialTextures{Normal: o.detail, BaseColor: target},
+		Params:   gfx.MaterialParams{BaseColor: mgl32.Vec4{float32(o.wind[0]), float32(o.wind[1]), min(cfg.Amplitude, 2), planar}, Roughness: 1},
 	})
 	if err != nil {
+		if mirror != nil {
+			mirror.free(r)
+		}
 		return nil, errors.Join(err, r.DestroyMesh(o.mesh), r.DestroyTexture(o.detail))
 	}
+	mat, _ := r.material(o.mat)
+	mat.mirror = mirror
 	return o, nil
 }
 
@@ -151,7 +193,15 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 	if err := f.validate(); err != nil {
 		return err
 	}
+	if err := m.ripples.validate(f); err != nil {
+		return err
+	}
 	c := f.Center
+	if mat, ok := o.r.material(o.mat); ok && mat.mirror != nil {
+		if err := mat.mirror.levels(o.r, mat, f); err != nil {
+			return err
+		}
+	}
 	// Separate wave phase into X and Z components. The grid needs
 	// only two sin/cos evaluations per axis sample per wave.
 	for i, w := range o.waves {
@@ -169,15 +219,103 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 			o.scratch = make([]byte, len(o.data))
 		}
 	}
-	k := 0
-	for _, z := range o.axis {
+	if o.workers <= 1 {
+		o.rows(f, 0, len(o.axis))
+	} else {
+		var group sync.WaitGroup
+		for n := 1; n < o.workers; n++ {
+			group.Go(func() { o.rows(f, n*len(o.axis)/o.workers, (n+1)*len(o.axis)/o.workers) })
+		}
+		o.rows(f, 0, len(o.axis)/o.workers)
+		group.Wait()
+	}
+	if err := o.r.dev.WriteBuffer(m.vbuf, 0, o.scratch); err != nil {
+		return err
+	}
+	if m.ripples != nil {
+		if err := m.ripples.advance(o.r, f); err != nil {
+			return err
+		}
+	}
+	o.data, o.scratch = o.scratch, o.data
+	o.center, o.uploaded = c, true
+	o.live.data = o.data
+	o.live.publish(o.r, o.mesh, m.vbuf, true)
+	// Project the absolute centre in double precision. The detail layers
+	// repeat every 256 metres and seconds, keeping fragment UVs small.
+	cx, cz := float64(c[0])+f.Origin[0], float64(c[2])+f.Origin[1]
+	wrap := func(v float64) float32 { return float32(math.Remainder(v, 256)) }
+	color := mgl32.Vec4{wrap(cx*o.wind[0] + cz*o.wind[1]), wrap(cz*o.wind[0] - cx*o.wind[1]), wrap(f.Seconds), 1 - .76*f.Calm}
+	p.Instances = append(p.Instances, gfx.Instance{Mesh: o.mesh, Material: o.mat, Transform: mgl32.Translate3D(c[0], c[1], c[2]), Color: color})
+	return nil
+}
+
+// Keep the five water samples for a normal together. An impact affects
+// a ring, a moving hull affects a wedge with a finite length. The sum of
+// the wedge length and half-width bounds either axis for every heading.
+const surfaceStep = .05
+
+func wakeExtent(w Wake) float32 {
+	reach := 1.4 * w.Age
+	if speed := w.Velocity.Len(); speed > .1 {
+		reach = 1.35 * (speed*w.Age + 2*w.Radius)
+	}
+	return reach + 4*w.Radius + surfaceStep
+}
+
+type wakeRow struct {
+	items       [maxWakes]Wake
+	count       int
+	left, right float32
+}
+
+func (row *wakeRow) selectWakes(wakes []Wake, extents *[maxWakes]float32, z float32) {
+	row.count, row.left, row.right = 0, math.MaxFloat32, -math.MaxFloat32
+	for i, w := range wakes {
+		r := extents[i]
+		if mgl32.Abs(w.Position[1]-z) > r || w.Amplitude == 0 {
+			continue
+		}
+		row.left = min(row.left, w.Position[0]-r)
+		row.right = max(row.right, w.Position[0]+r)
+		row.items[row.count] = w
+		row.count++
+	}
+}
+
+func (o *Ocean) rows(f OceanFrame, start, end int) {
+	c := f.Center
+	k := start * len(o.axis) * meshVertexStride
+	// Workers keep private scratch. Preserve input order where wakes
+	// overlap so floating-point results are independent of worker count.
+	var extents [maxWakes]float32
+	for i, w := range f.Wakes {
+		extents[i] = wakeExtent(w)
+	}
+	var active wakeRow
+	local := f
+	waves := o.waves
+	for i := range waves {
+		// A lull loses the short chop first. Never increase the
+		// steepness or the horizontal bound used by HeightAt.
+		waves[i].height *= 1 - float64(f.Calm)*min(.85, max(0, (waves[i].k-.38)*1.25))
+	}
+	for _, z := range o.axis[start:end] {
+		active.selectWakes(f.Wakes, &extents, c[2]+z)
 		var row [waveCount]wavePhase
 		for i, w := range o.waves {
 			row[i].sin, row[i].cos = math.Sincos(float64(z) * w.z * w.k)
 		}
 		for col, x := range o.axis {
 			px, pz := c[0]+x, c[2]+z
-			level := f.Surface(px, pz)
+			level, churn := c[1], float32(0)
+			local.Wakes = nil
+			if px >= active.left && px <= active.right {
+				local.Wakes = active.items[:active.count]
+			}
+			if len(local.Wakes)+len(local.Channel) > 0 {
+				level, churn = local.surface(px, pz)
+			}
 			depth := float32(60)
 			if f.Bed != nil {
 				depth = level - f.Bed(px, pz)
@@ -186,7 +324,7 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 			r2 := float64(x*x + z*z)
 			amount := float64(min(1, max(.025, .14+depth*.53))) * max(0, 1-r2/110000)
 			if amount > 0 {
-				for i, w := range o.waves {
+				for i, w := range waves {
 					a, b := o.columns[col][i], row[i]
 					s, co := a.sin*b.cos+a.cos*b.sin, a.cos*b.cos-a.sin*b.sin
 					h := w.height * amount * max(0, 1-r2*w.k*w.k/6300)
@@ -213,34 +351,77 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 				sx *= factor * factor * factor
 				sz *= factor * factor * factor
 			}
-			if len(f.Wakes)+len(f.Channel) > 0 {
+			if len(local.Wakes)+len(local.Channel) > 0 {
 				y += float64(level - c[1])
-				sx += float64((f.Surface(px+.05, pz) - f.Surface(px-.05, pz)) * 10)
-				sz += float64((f.Surface(px, pz+.05) - f.Surface(px, pz-.05)) * 10)
+				sx += float64((local.Surface(px+surfaceStep, pz) - local.Surface(px-surfaceStep, pz)) / (2 * surfaceStep))
+				sz += float64((local.Surface(px, pz+surfaceStep) - local.Surface(px, pz-surfaceStep)) / (2 * surfaceStep))
 				depth -= level - c[1]
+				// Combine independent wakes by energy, then limit the
+				// contribution so overlapping pulses leave gaps in the foam.
+				trail += min(.31, 2.4*math.Sqrt(float64(churn)))
 			}
 			// Cross the displaced surface tangents. Their XZ determinant
 			// measures local compression, including intersecting crests.
 			det := (1-xx)*(1-zz) - xz*xz
 			nx, nz := -(1-zz)*sx-xz*sz, -(1-xx)*sz-xz*sx
-			v := [12]float32{x + float32(dx), float32(y), z + float32(dz), float32(nx), float32(det), float32(nz), depth, float32(1 - det), float32(trail), x, z, 1}
+			// Evaluate contact after horizontal displacement so the wash
+			// stays against the hull as individual wave crests pass it.
+			edge := float32(3)
+			if f.Waterline != nil {
+				edge = min(edge, max(-3, f.Waterline(px+float32(dx), pz+float32(dz))))
+			}
+			v := [12]float32{x + float32(dx), float32(y), z + float32(dz), float32(nx), float32(det), float32(nz), depth, level - c[1], float32(trail), x, z, edge}
 			putFloats(o.scratch[k:], v[:])
 			k += meshVertexStride
 		}
 	}
-	if err := o.r.dev.WriteBuffer(m.vbuf, 0, o.scratch); err != nil {
-		return err
+}
+
+// HeightAt samples the last CPU ocean in packet space. Floating objects
+// follow shoaling, channels and wakes. Optional GPU ripple detail is visual.
+// Returns false outside the mesh or before the first Append.
+func (o *Ocean) HeightAt(x, z float32) (float32, bool) {
+	if !o.uploaded || o.r == nil || o.r.closed {
+		return 0, false
 	}
-	o.data, o.scratch = o.scratch, o.data
-	o.live.data = o.data
-	o.live.publish(o.r, o.mesh, m.vbuf, true)
-	// Project the absolute centre in double precision. The detail layers
-	// repeat every 256 metres and seconds, keeping fragment UVs small.
-	cx, cz := float64(c[0])+f.Origin[0], float64(c[2])+f.Origin[1]
-	wrap := func(v float64) float32 { return float32(math.Remainder(v, 256)) }
-	color := mgl32.Vec4{wrap(cx*o.wind[0] + cz*o.wind[1]), wrap(cz*o.wind[0] - cx*o.wind[1]), wrap(f.Seconds), 1}
-	p.Instances = append(p.Instances, gfx.Instance{Mesh: o.mesh, Material: o.mat, Transform: mgl32.Translate3D(c[0], c[1], c[2]), Color: color})
-	return nil
+	x, z = x-o.center[0], z-o.center[2]
+	// Horizontal displacement is bounded by the sum of wave amplitudes.
+	var bound float32
+	for _, w := range o.waves {
+		bound += float32(w.height * o.chop)
+	}
+	cells := func(p float32) (int, int) {
+		lo, _ := slices.BinarySearch(o.axis, p-bound)
+		hi, _ := slices.BinarySearch(o.axis, p+bound)
+		return max(0, lo-1), min(len(o.axis)-1, hi)
+	}
+	w := len(o.axis)
+	point := func(i int) mgl32.Vec3 { return readStreamVec(o.data[i*meshVertexStride:]) }
+	triangle := func(a, b, c mgl32.Vec3) (float32, bool) {
+		ab, ac := b.Sub(a), c.Sub(a)
+		px, pz := x-a[0], z-a[2]
+		det := ab[2]*ac[0] - ab[0]*ac[2]
+		u, v := pz*ac[0]-px*ac[2], px*ab[2]-pz*ab[0]
+		if !(det > 0 && u >= 0 && v >= 0 && u+v <= det) {
+			return 0, false
+		}
+		return o.center[1] + a[1] + (u*ab[1]+v*ac[1])/det, true
+	}
+	x0, x1 := cells(x)
+	z0, z1 := cells(z)
+	for j := z0; j < z1; j++ {
+		for i := x0; i < x1; i++ {
+			k := j*w + i
+			a, c := point(k), point(k+w+1)
+			if y, ok := triangle(a, point(k+w), c); ok {
+				return y, true
+			}
+			if y, ok := triangle(a, c, point(k+1)); ok {
+				return y, true
+			}
+		}
+	}
+	return 0, false
 }
 
 func (o *Ocean) Close() error {

@@ -38,14 +38,17 @@ func (r *uploadRetry) fail() bool {
 // logged keeps a broken asset to one log line.
 
 type meshEntry struct {
-	blocks [][2][]uvBlock
-	stream *streamedMesh
-	use    uploadUse
-	retry  uploadRetry
-	h      assets.Handle
-	rev    uint32
-	id     gfx.MeshID
-	logged bool
+	motion  motionBounds
+	skinned bool
+	joints  int
+	blocks  [][2][]uvBlock
+	stream  *streamedMesh
+	use     uploadUse
+	retry   uploadRetry
+	h       assets.Handle
+	rev     uint32
+	id      gfx.MeshID
+	logged  bool
 	// mats is each submesh's default material, from the mesh asset; the
 	// zero GUID is the renderer's default material.
 	mats   []uuid.UUID
@@ -274,6 +277,16 @@ func (p *Plugin) updateMesh(g uuid.UUID, e *meshEntry) bool {
 		}
 		return false
 	}
+	joints := 0
+	if p.cfg.Skin != nil && p.cfg.Pose != nil {
+		data.Skin = p.cfg.Skin(g)
+		for _, inf := range data.Skin {
+			for _, index := range inf.Joints {
+				// The vertex shader fetches all four matrices before weighting.
+				joints = max(joints, int(index)+1)
+			}
+		}
+	}
 	stream := p.pageMesh(&data)
 	var id gfx.MeshID
 	if stream == nil {
@@ -287,8 +300,12 @@ func (p *Plugin) updateMesh(g uuid.UUID, e *meshEntry) bool {
 	}
 	p.freeMesh(e)
 	e.stream, e.blocks = stream, nil
+	e.skinned, e.joints = len(data.Skin) > 0, joints
 	e.id, e.logged, e.rev, e.retry = id, false, rev, uploadRetry{}
 	e.morphs.load(m)
+	if p.cfg.MotionRadius == 0 {
+		e.motion = meshBounds(&data, joints)
+	}
 	e.mats = e.mats[:0]
 	for _, s := range m.Submeshes {
 		e.mats = append(e.mats, uuid.UUID(m.Materials[s.Material]))
@@ -351,6 +368,14 @@ func (p *Plugin) updateMaterial(g uuid.UUID, e *materialEntry) bool {
 	// would be allocated on every call, and this runs every frame.
 	data, colorRev := p.virtualBase(m)
 	base := m.Textures[assets.SlotBaseColor].Texture
+	var detail detailMaps
+	if colorRev != 0 {
+		var ok bool
+		detail, ok = p.virtualDetail(m, data.Width)
+		if !ok {
+			colorRev = 0
+		}
+	}
 	if changed || e.wanted[assets.SlotBaseColor] != base {
 		e.fallback = 0
 	}
@@ -359,9 +384,13 @@ func (p *Plugin) updateMaterial(g uuid.UUID, e *materialEntry) bool {
 	}
 	// Keep the source CPU-only until its dimensions and format are known.
 	pendingBase := p.virtual && !base.IsZero() && p.textures[base] != nil && p.textures[base].pagesOnly && p.loading(p.textures[base].h)
-	if colorRev != 0 || pendingBase {
+	if colorRev != 0 || pendingBase || detail.pending {
 		plain := *m
 		plain.Textures[assets.SlotBaseColor].Texture = assets.GUID{}
+		if colorRev != 0 || detail.pending {
+			plain.Textures[assets.SlotNormal].Texture = assets.GUID{}
+			plain.Textures[assets.SlotMetallicRoughness].Texture = assets.GUID{}
+		}
 		p.desc = plain.MaterialDesc(p.textureID)
 		// The virtual binding supplies the atlas after material extraction.
 		// Keep its authored UV selector while suppressing the full-size upload.
@@ -371,7 +400,7 @@ func (p *Plugin) updateMaterial(g uuid.UUID, e *materialEntry) bool {
 	} else {
 		p.desc = m.MaterialDesc(p.textureID)
 	}
-	sameColor := colorRev == 0 && e.pages == nil || e.pages != nil && e.pages.guid == base && e.pages.rev == colorRev
+	sameColor := colorRev == 0 && e.pages == nil || e.pages != nil && e.pages.guid == base && e.pages.rev == colorRev && e.pages.detail == detail.key
 	for i, ref := range m.Textures {
 		e.wanted[i] = ref.Texture
 	}
@@ -385,7 +414,7 @@ func (p *Plugin) updateMaterial(g uuid.UUID, e *materialEntry) bool {
 	var err error
 	var pages *streamedColor
 	if colorRev != 0 {
-		pages, err = p.bindColor(base, &data, colorRev)
+		pages, err = p.bindMaps(base, &data, colorRev, detail)
 		if err == nil {
 			id = pages.binding.Material()
 		} else if err == virtualtexture.ErrAtlasBudget {

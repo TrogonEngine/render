@@ -235,10 +235,9 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
                 let cone = lights[k].cone.xy;
                 let s = clamp((dot(-dir, spot.xyz) - cone.x) * cone.y, 0.0, 1.0);
                 atten = atten * s * s;
-            } else if (slot >= 0.0) {
-                slot = slot + f32(cube_face(-d));
             }
             if (atten > 0.0 && slot >= 0.0) {
+                slot = slot + f32(local_shadow_face(-d, spot, lights[k].cone.x));
                 atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
             }
             sum = sum + lights[k].color_shadow.rgb * max(atten, 0.0);
@@ -291,10 +290,21 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
     }
 #ifdef PARTICLE_MOTION
     if (alpha<0.25) {discard;}
-    if (in.prior_clip.w<=0.0) {return vec4<f32>(0.0,0.0,0.0,-1.0);}
+    let tag=clamp(sqrt(in.clip.z),0.0001,0.999);
+#ifdef WEIGHTED_MOTION
+    let coverage=clamp(alpha,0.0,1.0);
+    let density=-log(max(1.0-coverage,0.00001));
+    if in.prior_clip.w<=0.0 {return vec4<f32>(0.0,0.0,density,0.0);}
+#else
+    if in.prior_clip.w<=0.0 {return vec4<f32>(0.0,0.0,0.0,-tag);}
+#endif
     let prior_ndc = in.prior_clip.xyz/in.prior_clip.w;
     let now = in.clip.xy*frame.viewport.zw*vec2<f32>(2.0,-2.0)+vec2<f32>(-1.0,1.0)-frame.temporal_jitter.xy;
-    return vec4<f32>(prior_ndc.xy-now,prior_ndc.z,clamp(sqrt(in.clip.z),0.0001,0.999));
+#ifdef WEIGHTED_MOTION
+    return vec4<f32>((prior_ndc.xy-now)*coverage,density,coverage);
+#else
+    return vec4<f32>(prior_ndc.xy-now,prior_ndc.z,tag);
+#endif
 #else
     if (frame.fog.x > 0.0) {
         // What an additive particle is laid over has its fog already.

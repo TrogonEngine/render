@@ -2,6 +2,7 @@ package geometrypages
 
 import (
 	"errors"
+	"math"
 	"os"
 	"testing"
 
@@ -263,5 +264,106 @@ func TestGeometryHeadroom(t *testing.T) {
 	st, err = s.Append(camera(0, 0), 3*patchBytes)
 	if err != nil || st.Denied != 0 || st.Drawn != 2 || st.UploadedBytes != 0 {
 		t.Fatal("charged twice", st, err)
+	}
+}
+
+func TestIdleDetailReclamation(t *testing.T) {
+	s := start(t, device(t, null.New(null.Config{})), fixture())
+	if st, err := s.Append(camera(-3, 0), 4*patchBytes); err != nil || st.Resident != 5 {
+		t.Fatal(st, err)
+	}
+	// The visible parent and its sibling are still required while the
+	// opposite side waits for detail.
+	for i := range 2 {
+		p := camera(3, 0)
+		if st, err := s.Append(p, 0); err != nil || st.Drawn != 2 {
+			t.Fatal(st, err)
+		}
+		if n, err := s.TrimUnused(2); err != nil || n != i*2 || s.nodes[1].mesh != p.Instances[0].Mesh || s.nodes[2].mesh != p.Instances[1].Mesh {
+			t.Fatalf("trim %d: %d, %v", i, n, err)
+		}
+	}
+	if st, err := s.Append(camera(0, 100), 0); err != nil || st.Drawn != 1 {
+		t.Fatal(st, err)
+	}
+	if n, err := s.TrimUnused(1); err != nil || n != 2 || len(s.live) != 1 || s.nodes[0].mesh == 0 {
+		t.Fatal(n, err, s.live)
+	}
+	if st, err := s.Append(camera(-3, 0), 4*patchBytes); err != nil || st.Resident != 5 || st.Pending != 0 {
+		t.Fatal(st, err)
+	}
+}
+
+// A device may accept the hierarchy, then reject the frame's request
+// when the viewport or the number of placements changes.
+type rejectedFeedback struct {
+	*null.Device
+	attempts int
+}
+
+func (d *rejectedFeedback) Caps() gfx.Caps {
+	c := d.Device.Caps()
+	c.Backend = gfx.BackendMetal
+	return c
+}
+
+func (d *rejectedFeedback) SubmitFeedback(*gfx.CommandList, gfx.BufferID, uint64) (gfx.SubmissionIndex, func([]byte) (bool, error), error) {
+	d.attempts++
+	return 0, nil, gfx.ErrUnsupported
+}
+
+func TestFeedbackFallback(t *testing.T) {
+	d := &rejectedFeedback{Device: null.New(null.Config{})}
+	r := device(t, d)
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fixture()
+	cfg.GPURequests, cfg.Slots = true, len(cfg.Pages)
+	s := start(t, r, cfg)
+	p := camera(0, 0)
+	if st, err := s.Append(p, 0); err != nil || !st.FeedbackPending || st.Drawn != 1 {
+		t.Fatal(st, err)
+	}
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		p = camera(0, 0)
+		st, err := s.Append(p, 7*patchBytes)
+		if err != nil || st.FeedbackPending || st.Pending != 0 || st.Drawn != 4 || d.attempts != 1 || s.feedback != nil {
+			t.Fatal(st, err, d.attempts)
+		}
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPlacementMotionRadii(t *testing.T) {
+	cfg := fixture()
+	cfg.MotionRadius = 10
+	s := start(t, device(t, null.New(null.Config{})), cfg)
+	instances := []gfx.Instance{{Transform: mgl32.Ident4()}, {Transform: mgl32.Translate3D(2000, 0, 0)}}
+	for _, radii := range [][]float32{{}, {1}, {0, -1}, {float32(math.NaN()), 0}, {0, float32(math.Inf(1))}} {
+		p := camera(0, 100)
+		if _, err := s.AppendBoundedInstances(p, instances, radii, 0); err == nil || len(p.Instances) != 0 || s.frame != 0 {
+			t.Fatal("accepted invalid radii or advanced the stream", radii, err)
+		}
+	}
+	// An offscreen copy with a large pose must not inflate the visible one.
+	radii := []float32{0, 10}
+	st, err := s.AppendBoundedInstances(camera(0, 100), instances, radii, patchBytes)
+	if err != nil || st.Drawn != 2 || st.Pending != 0 || st.UploadedBytes != 0 {
+		t.Fatal("unexpected refinement for a distant rest pose", st, err)
+	}
+	radii[0], radii[1] = 10, 0
+	st, err = s.AppendBoundedInstances(camera(0, 100), instances, radii, 0)
+	if err != nil || st.Pending == 0 || st.Drawn != 2 {
+		t.Fatal("missed the visible placement's motion", st, err)
+	}
+	st, err = s.AppendInstances(camera(0, 100), instances, 0)
+	if err != nil || st.Pending == 0 || s.models[1].MotionRadius != cfg.MotionRadius {
+		t.Fatal("configured radius did not resume", st, err)
 	}
 }

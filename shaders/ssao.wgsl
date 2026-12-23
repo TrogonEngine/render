@@ -57,7 +57,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(1.0);
     }
     let p = reconstruct(px, depth);
-    var ao = 1.0;
+    var ao = vec3<f32>(1.0,0.5,0.5);
     if (frame.soft.z > 0.5) {
         ao = occlusion(px, p);
     }
@@ -65,7 +65,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (frame.soft.y > 0.0) {
         contact = contact_shadow(px, p);
     }
-    return vec4<f32>(ao, contact, 0.0, 1.0);
+    return vec4<f32>(ao.x, contact, ao.yz);
 }
 
 const CONTACT_STEPS: i32 = 12;
@@ -116,11 +116,53 @@ fn contact_shadow(px: vec2<i32>, p: vec3<f32>) -> f32 {
     return mix(center,0.2*(center+rim),smoothstep(0.35,1.0,pixels));
 }
 
-fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
+// Integrate cosine-weighted visibility between the two horizons of
+// each view-aligned slice. The BA channels encode the bent view XY.
+fn horizon_ao(px:vec2<i32>,p:vec3<f32>,n:vec3<f32>)->vec3<f32>{
+    let v=normalize(-p);
+    let r=frame.ao_settings.x;
+    let pixels=clamp(0.5*r*frame.proj[1].y*frame.viewport.y/max(0.001,-p.z),2.0,128.0);
+    let phase = select(0.0,frame.temporal_jitter.y*min(frame.output_size.y,frame.viewport.y)*0.5,game_filters());
+    let spin=fract(dot(vec2<f32>(px),vec2<f32>(0.75487767,0.56984029))+phase);
+    var visibility=0.0;
+    var bent=n;
+    for(var k=0;k<3;k++){
+        let angle=3.14159265*(f32(k)+spin)/3.0;
+        let axis=vec2<f32>(cos(angle),sin(angle));
+        let tangent=normalize(cross(cross(v,vec3<f32>(axis,0.0)),v));
+        let proj_n=vec2<f32>(dot(n,tangent),dot(n,v));
+        let theta=atan2(proj_n.x,max(0.00001,proj_n.y));
+        var piece=0.0;
+        for(var side=0;side<2;side++){
+            let sign_side=2.0*f32(side)-1.0;
+            let end_angle=clamp(1.57079633+sign_side*theta,0.0,3.14159265);
+            var horizon=cos(end_angle);
+            for(var j=1;j<=5;j++){
+                let t=f32(j)*0.2;
+                let offset=axis*vec2<f32>(1,-1)*sign_side*max(1.0,pixels*t*t);
+                let q=px+vec2<i32>(round(offset));
+                if frame.ao_settings.w<0.5 && (any(q<vec2<i32>(0))||any(q>=vec2<i32>(frame.viewport.xy))){continue;}
+                let delta=view_pos(q)-p;
+                let len=length(delta);
+                if len<0.00001 || len>=r {continue;}
+                let c=(dot(delta,v)-frame.ao_settings.z)/len;
+                horizon=max(horizon,mix(c,cos(end_angle),smoothstep(r*0.45,r,len)));
+            }
+            let h=sign_side*acos(clamp(horizon,-1.0,1.0));
+            piece+=0.25*(cos(theta)+2.0*h*sin(theta)-cos(2.0*h-theta));
+            bent-=tangent*(sign_side*max(0.0,horizon-cos(end_angle))/3.0);
+        }
+        visibility+=length(proj_n)*piece;
+    }
+    let ao=clamp(1.0-(1.0-visibility/3.0)*frame.ao_settings.y,0.0,1.0);
+    return vec3<f32>(ao,normalize(bent).xy*0.5+0.5);
+}
+
+fn occlusion(px: vec2<i32>, p: vec3<f32>) -> vec3<f32> {
     // Prefer the closer depth at a silhouette. A clamped neighbour can
     // reconstruct a slightly different position even at the same pixel.
     // Test pixel coordinates before choosing the normal at the boundary.
-    if (frame.viewport.x < 2.0 || frame.viewport.y < 2.0) { return 1.0; }
+    if (frame.viewport.x < 2.0 || frame.viewport.y < 2.0) { return vec3<f32>(1.0,0.5,0.5); }
     let r = view_pos(px + vec2<i32>(1, 0)) - p;
     let l = p - view_pos(px - vec2<i32>(1, 0));
     let d = view_pos(px + vec2<i32>(0, 1)) - p;
@@ -134,11 +176,12 @@ fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
         dy = u;
     }
     let normal = cross(dy, dx);
-    if (dot(normal,normal) <= 0.0) { return 1.0; }
+    if (dot(normal,normal) <= 0.0) { return vec3<f32>(1.0,0.5,0.5); }
     var n = normalize(normal);
     if (dot(n, -p) < 0.0) {
         n = -n;
     }
+    if frame.soft.z>1.5 {return horizon_ao(px,p,n);}
     // The four reference taps each see a full hemisphere kernel.
     // Game filters combine all 16 rotation phases and need only 8 samples.
     var kernel = array<vec3<f32>, 12>(
@@ -192,5 +235,5 @@ fn occlusion(px: vec2<i32>, p: vec3<f32>) -> f32 {
         occluded += range * smoothstep(0.0, 0.08, penetration);
     }
     let ao = 1.0 - occluded / f32(taps);
-    return clamp(1.0 - (1.0 - ao * ao) * frame.ao_settings.y, 0.0, 1.0);
+    return vec3<f32>(clamp(1.0 - (1.0 - ao * ao) * frame.ao_settings.y, 0.0, 1.0),0.5,0.5);
 }

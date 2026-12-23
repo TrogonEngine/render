@@ -27,17 +27,27 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	r := p.r
 	r.transparent = r.transparent[:0]
 	r.cur.mixed.consumedQuads = false
+	if err := r.beginTemporalLayers(ctx); err != nil {
+		return err
+	}
 	if err := r.prepareTransmission(ctx); err != nil {
 		return err
 	}
 	if r.frame.OpticalBlend != 0 {
 		return r.drawOptical(ctx)
 	}
-	if ok, err := r.cur.mixed.replay(r, ctx); ok || err != nil {
-		return err
-	}
-	if ok, err := r.resident.mixed.encodeWorld(r, ctx); err != nil || ok {
-		return err
+	// In the ordered pass a slab can also refract a thinner surface
+	// or a billboard drawn behind it. Keep those draws in CPU order.
+	// Cables read the snapshot but never need a refresh between draws.
+	multiple := len(r.blended) > 1 || len(ctx.Packet.Billboards) > 0 || len(r.blended) == 1 && r.blended[0].count > 1
+	layered := multiple && r.cur.transparentGroup != r.cur.litGroup && r.hasRefractivePanes(1)
+	if !layered && !r.cur.taa.layers.split {
+		if ok, err := r.cur.mixed.replay(r, ctx); ok || err != nil {
+			return err
+		}
+		if ok, err := r.resident.mixed.encodeWorld(r, ctx); err != nil || ok {
+			return err
+		}
 	}
 	draws := r.transparent
 	for group, b := range r.blended {
@@ -77,22 +87,54 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	r.transparent = draws
-	if ok, err := r.resident.mixed.encode(r, ctx, draws); err != nil || ok {
-		return err
+	if !layered && !r.cur.taa.layers.split {
+		if ok, err := r.resident.mixed.encode(r, ctx, draws); err != nil || ok {
+			return err
+		}
 	}
 	slices.SortFunc(draws, func(a, b transparentDraw) int {
 		return cmp.Or(cmp.Compare(a.layer, b.layer), cmp.Compare(a.depth, b.depth), cmp.Compare(a.packet, b.packet))
 	})
+	layers := &r.cur.taa.layers
+	cuts := layers.divide(r, ctx, draws)
+	capture := 0
 	c := ctx.Cmds
 	c.BeginPass(r.viewPass(ctx))
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, r.cur.transparentGroup)
 	var bound gfx.PipelineID
+	snapshots := 0
 	for i := 0; i < len(draws); {
 		d := draws[i]
 		count := uint32(1)
 		i++
-		for i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
+		refract := false
+		if layered && d.group >= 0 {
+			m, ok := r.material(r.blended[d.group].material)
+			refract = ok && m.refractive
+		}
+		refresh := refract && i > 1 && snapshots < maxTransmissionLayers-1
+		if refresh || i-1 == cuts[capture] {
+			c.EndPass()
+			ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
+			if i-1 == cuts[capture] {
+				capture++
+				if err := r.captureTemporalLayer(ctx, &layers.panes[capture].below); err != nil {
+					return err
+				}
+			}
+			if refresh {
+				if err := r.prepareTransmission(ctx); err != nil {
+					return err
+				}
+				snapshots++
+			}
+			c.BeginPass(r.viewPass(ctx))
+			c.SetBindGroup(0, ctx.FrameGroup)
+			c.SetBindGroup(1, r.cur.transparentGroup)
+			bound = 0
+		}
+		for (!refract || snapshots >= maxTransmissionLayers-1) && i != cuts[capture] && i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
 			count++
 			i++
 		}
@@ -142,17 +184,32 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 
 const sortTileSize = 1024
 
+// Both camera sort schedules use five storage bindings and a shared tile
+// of vec4<u32> keys. Check the full source binding, including spare
+// capacity, as the shader addresses the packed stream in 32-bit words.
+func (r *Renderer) cameraSortSupported() bool {
+	return r.dev.Caps().Backend.DesktopCompute() &&
+		r.limits.MaxStorageBuffersPerShaderStage >= 5 &&
+		r.limits.MaxComputeWorkgroupStorageSize >= sortTileSize*16 &&
+		r.limits.MaxComputeWorkgroupsPerDimension > 0 &&
+		uint64(r.instCap)*instanceStride <= r.cullLimit() &&
+		uint64(r.instCap)*(instanceStride/4) <= 1<<32 &&
+		r.checkWorkgroup("camera sort", casterLanes, 1) == nil
+}
+
 // Layer zero interleaves with meshes. Other billboard layers can be
 // ordered around the entire GPU draw without reading its depths back.
 func (s *residentInstances) singleBlend(r *Renderer, p *gfx.FramePacket) bool {
 	found := false
 	for _, b := range r.batches {
 		if mat, ok := r.material(b.material); ok && mat.blend && !b.shadowOnly {
-			if found || b.count < gpuCasterMinBatch || b.count > sortTileSize && r.dev.Caps().Backend != gfx.BackendVulkan {
+			// The vertex binding starts at this batch and the indirect draw
+			// always uses firstInstance zero, even after a multi-tile merge.
+			if mat.refractive || found || b.count < gpuCasterMinBatch || !r.cameraSortSupported() {
 				return false
 			}
-			// WGSL addresses the stream with 32-bit word indices.
-			if (uint64(b.first)+uint64(b.count))*(instanceStride/4) > 1<<32 {
+			if uint64(b.first)+uint64(b.count) > uint64(r.instCap) ||
+				(uint64(b.count)+casterLanes-1)/casterLanes > r.limits.MaxComputeWorkgroupsPerDimension {
 				return false
 			}
 			for i := range p.Billboards {

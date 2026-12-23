@@ -1,7 +1,6 @@
 package dynamicgi
 
 import (
-	"math"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -127,8 +126,8 @@ func TestSheetShadowTransmission(t *testing.T) {
 	p, src := sheetScene()
 	// The receiver is at z=0, the probe below both sheets. The lamp is
 	// beyond both sheets and the blue sun has the same incident direction.
-	p.Sun = gfx.DirectionalLight{Direction: vec{0, 0, -1}, Color: vec{0, 0, math.Pi}}
-	p.Lights = []gfx.Light{{Position: vec{.25, .25, 3}, Color: vec{1, 0, 0}, Intensity: 9 * math.Pi, Range: 6}}
+	p.Sun = gfx.DirectionalLight{Direction: vec{0, 0, -1}, Color: vec{0, 0, 1}}
+	p.Lights = []gfx.Light{{Position: vec{.25, .25, 3}, Color: vec{1, 0, 0}, Intensity: 9, Range: 6}}
 	const red = (1. - 1./16) * (1. - 1./16)
 	p.Instances = append(p.Instances, probeSheet(3, 1), probeSheet(3, 2))
 	mat := &gfx.MaterialDesc{Alpha: gfx.AlphaBlend, Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, .5}}, Textures: gfx.MaterialTextures{BaseColor: 1}}

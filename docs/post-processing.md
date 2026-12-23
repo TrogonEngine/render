@@ -38,6 +38,17 @@ The renderer copies the list. It sorts by increasing priority with input order b
 - `r.PostProcessAt(eye)` returns the interpolated look for a point. The renderer uses the camera position of each view. All pixels in that view share the same look.
 - The renderer plugin keeps the settings through device recovery. Use the Studio Camera panel to edit and save a camera and its volume stack.
 
+## Tone curve
+
+`render.Config.ToneCurve` maps scene light to the display. It applies to every view. Change it between frames with `r.SetToneCurve`.
+
+| Curve | Result |
+| --- | --- |
+| `render.ToneACES` | The default. Strong contrast, but very bright saturated colours can shift hue because each channel is compressed alone |
+| `render.ToneAgX` | Softer contrast. Bright saturated colours fade towards white. Midtones are darker than with ACES, so raise the exposure or contrast to taste |
+
+Compare the two with `go run ./cmd/looks -tone agx -out captures`.
+
 ## Controls and rendering order
 
 | Control | Range | Result |
@@ -50,7 +61,7 @@ The renderer copies the list. It sorts by increasing priority with input order b
 | Sharpen | 0 to 1 | Four extra samples with a bounded detail term |
 | Aberration | 0 to 12 | Two extra samples to shift red and blue radially, measured in native output pixels at the corners |
 
-The [shader](../shaders/grade.wgsl) runs in the existing tone mapper, after ACES and optional FXAA. It applies edge enhancement, radial separation, colour gains, contrast and saturation before grain and HUD composition. Extra taps clamp to the active viewport when the [scene scale changes](dynamic-resolution.md). The filter requires no new render targets. The shared frame uniform grows by 64 bytes. A zero look retains the original sampling path.
+The [shader](../shaders/grade.wgsl) runs in the existing tone mapper, after the tone curve and optional FXAA. It applies edge enhancement, radial separation, colour gains, contrast and saturation before grain and HUD composition. Extra taps clamp to the active viewport when the [scene scale changes](dynamic-resolution.md). The filter requires no new render targets. The shared frame uniform grows by 64 bytes. A zero look retains the original sampling path.
 
 ## Verify
 

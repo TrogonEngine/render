@@ -26,6 +26,7 @@ type probeDevice struct {
 }
 
 func (*probeDevice) Caps() (c gfx.Caps) {
+	c.Limits = gfx.BaselineLimits()
 	c.Limits.MaxBufferSize, c.Limits.MaxStorageBufferBindingSize = 1<<24, 1<<24
 	return c
 }
@@ -137,7 +138,7 @@ func TestProbeRefitRetries(t *testing.T) {
 	c.refit([]int{2}, []int{1, 4})
 	dispatch(false)
 	want := []probeWrite{
-		{c.input[0], 0, 144},
+		{c.input[0], 0, 208},
 		{c.input[1], 48, 3 * 48},
 		{c.input[2], 80, 80},
 		{c.input[2], 4 * 80, 2 * 80},

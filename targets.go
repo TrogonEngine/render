@@ -11,7 +11,7 @@ import (
 // shadowLayers is the number of layers of the shadow atlas: the sun's
 // cascades, then the shadowed spot lights.
 func (r *Renderer) shadowLayers() uint32 {
-	return uint32(r.cfg.Cascades) + MaxShadowSlots
+	return uint32(r.cfg.Cascades + r.cfg.LocalShadowLayers)
 }
 
 // Render targets are sized in buckets (§15.11, edge case 129: a resize
@@ -140,6 +140,8 @@ type viewTargets struct {
 	refraction       gfx.TextureID
 	refractGroup     gfx.BindGroupID
 	transparentGroup gfx.BindGroupID // borrowed from litGroup or refractGroup
+	waterLights      *lightBuffers
+	waterGroup       gfx.BindGroupID
 	litGroup         gfx.BindGroupID // shadow map, environment, BRDF, AO
 	aoGroup          gfx.BindGroupID // scene depth
 	hudGroup         gfx.BindGroupID
@@ -158,7 +160,8 @@ type viewTargets struct {
 	rtTrace   [2]rayTraceGroup
 	rtResolve gfx.BindGroupID
 
-	rtOn bool
+	rtOn     bool
+	indirect pixelGITargets
 
 	occ occlusionTargets // the depth pyramid and last frame's visible meshlets
 
@@ -523,7 +526,7 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	if len(t.shadowU) == 0 {
 		n := r.shadowLayers()
 		if r.cfg.VirtualShadows {
-			n = uint32(r.cfg.Cascades) + maxShadowPages
+			n = uint32(r.cfg.Cascades + 4*r.cfg.LocalShadowLayers)
 		}
 		if r.cfg.VirtualSunShadows {
 			n = uint32(sunPageStart + 4*r.cfg.Cascades)
@@ -582,6 +585,12 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	}
 	t.effects.free(r)
 	t.receivers.release(r)
+	r.Defer(t.waterGroup.Resource())
+	t.waterGroup = 0
+	if t.waterLights != nil {
+		t.waterLights.free(r)
+		t.waterLights = nil
+	}
 	t.taa.release(r)
 	t.edges.release(r)
 	t.volume.release(r)
@@ -608,6 +617,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	}
 	t.bloom, t.bloomDownU, t.bloomUpU = t.bloom[:0], t.bloomDownU[:0], t.bloomUpU[:0]
 	t.bloomDown, t.bloomUp, t.bloomN = t.bloomDown[:0], t.bloomUp[:0], 0
+	t.indirect.free(r)
 	if t.rtOut != 0 {
 		r.Defer(t.rtOut.Resource())
 		t.rtOut = 0

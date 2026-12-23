@@ -126,7 +126,7 @@ func TestVirtualShadowRetryAndViews(t *testing.T) {
 	if r.views[0].lb.shadowTable == r.views[1].lb.shadowTable {
 		t.Fatal("views share mutable mappings")
 	}
-	if r.shadowLayers() != 2+MaxShadowSlots {
+	if r.shadowLayers() != uint32(2+MaxShadowSlots) {
 		t.Fatal("sun must retain independent cascades")
 	}
 	d.failSubmit = true
@@ -223,5 +223,63 @@ func TestVirtualShadowLowGPUCulling(t *testing.T) {
 	}
 	if clears != 1 {
 		t.Fatalf("expected one page clear, got %d", clears)
+	}
+}
+
+func TestLocalShadowLayers(t *testing.T) {
+	for _, cfg := range []Config{
+		{LocalShadowLayers: -1},
+		{LocalShadowLayers: MaxShadowSlots + 1},
+		{VirtualShadows: true, ShadowSize: 1, LocalShadowLayers: MaxShadowSlots + 1},
+		{VirtualShadows: true, LocalShadowLayers: MaxVirtualShadowLayers + 1},
+	} {
+		d := null.New(null.Config{})
+		defer d.Close()
+		if _, err := New(d, cfg); err == nil {
+			t.Fatalf("accepted %d layers with virtual=%v size=%d", cfg.LocalShadowLayers, cfg.VirtualShadows, cfg.ShadowSize)
+		}
+	}
+	for _, budget := range []int{1, 13, MaxVirtualShadowLayers} {
+		r, d := newRenderer(t, null.Config{}, Config{VirtualShadows: true, ShadowSize: 64, LocalShadowLayers: budget, Cascades: 4})
+		if got := r.shadowLayers(); got != uint32(4+budget) {
+			t.Fatal(budget, got)
+		}
+		p := pagedSpotScene(t, r, budget*4+1)
+		for i := range 2 {
+			if err := r.Render(p); err != nil {
+				t.Fatal(err)
+			}
+			s := r.VirtualShadowStats()
+			if s.Pages != budget*4 || s.OverflowLights != 1 || s.CoarseFaces != s.Pages {
+				t.Fatal(budget, s)
+			}
+			if i == 1 && r.ShadowCacheStats().Reused != s.Pages {
+				t.Fatal("unchanged pages were discarded", budget, r.ShadowCacheStats())
+			}
+		}
+		closeAll(t, r, d)
+	}
+}
+
+func TestFixedShadowLayerBudget(t *testing.T) {
+	for _, budget := range []int{1, 7, MaxShadowSlots} {
+		r, d := newRenderer(t, null.Config{}, Config{ShadowSize: 64, LocalShadowLayers: budget})
+		p := pagedSpotScene(t, r, budget+1)
+		for _, preset := range []string{"Default", "Low", "Default"} {
+			if err := r.SetPreset(preset); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Render(p); err != nil {
+				t.Fatal(err)
+			}
+			want := budget
+			if preset == "Low" {
+				want = min(want, 4)
+			}
+			if stats := r.Stats().Lights; int(stats.Shadowed) != want || int(stats.ShadowOverflow) != budget+1-want {
+				t.Fatal(preset, budget, stats)
+			}
+		}
+		closeAll(t, r, d)
 	}
 }

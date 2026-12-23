@@ -7,25 +7,26 @@ import (
 	"hash/crc32"
 	"io"
 	"math"
+	"math/bits"
 
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
-// The table precedes all payloads. Vertex and index counts determine
-// offsets without a seek during baking. All fields are little endian.
+// The table precedes all payloads. Byte lengths include sparse morph
+// records so pages remain independently readable. All fields are little endian.
 const (
 	archiveHeader = 24
-	entryBytes    = 44
+	entryBytes    = 48
 	maxPages      = 1 << 20
 	maxPageBytes  = 64 << 20
 )
 
 type archiveEntry struct {
-	offset            int64
-	vertices, indices int
-	format            gfx.MeshFormat
-	checksum          uint32
-	skinned           bool
+	offset                  int64
+	vertices, indices, size int
+	format                  gfx.MeshFormat
+	checksum                uint32
+	skinned                 bool
 }
 
 // Archive holds the page directory and a borrow of the source. The owner
@@ -51,6 +52,30 @@ func encodeMesh(m *gfx.MeshData, dst []byte) []byte {
 		for j, w := range inf.Weights {
 			binary.LittleEndian.PutUint16(b[i*24+j*2:], inf.Joints[j])
 			binary.LittleEndian.PutUint32(b[i*24+8+j*4:], math.Float32bits(w))
+		}
+	}
+	// The low 29 bits hold the sparse vertex count. The high bits mark
+	// the three optional delta channels. Keep empty targets in sequence.
+	put := binary.LittleEndian.AppendUint32
+	data = put(data, uint32(len(m.Morphs)))
+	for _, t := range m.Morphs {
+		channels := [3][][3]float32{t.Position, t.Normal, t.Tangent}
+		header := uint32(len(t.Vertices))
+		for j, c := range channels {
+			if len(c) > 0 {
+				header |= 1 << (29 + j)
+			}
+		}
+		data = put(data, header)
+		for _, v := range t.Vertices {
+			data = put(data, v)
+		}
+		for _, c := range channels {
+			for _, d := range c {
+				for _, x := range d {
+					data = put(data, math.Float32bits(x))
+				}
+			}
 		}
 	}
 	return data
@@ -79,7 +104,7 @@ func Bake(w io.Writer, src *gfx.MeshData, pageBytes int) error {
 	put(index[8:], uint32(len(h.Pages)))
 	put(index[12:], uint32(pageBytes))
 	put(index[16:], uint32(len(slots)))
-	scratch := make([]byte, pageBytes)
+	scratch := make([]byte, pageBytes+4)
 	for i, p := range h.Pages {
 		m := h.meshes[i]
 		b := index[archiveHeader+i*entryBytes:]
@@ -97,7 +122,9 @@ func Bake(w io.Writer, src *gfx.MeshData, pageBytes int) error {
 		put(b[28:], format)
 		put(b[32:], uint32(len(m.Vertices)/m.Format.Floats()))
 		put(b[36:], uint32(len(m.Indices)))
-		put(b[40:], crc32.ChecksumIEEE(encodeMesh(m, scratch)))
+		payload := encodeMesh(m, scratch)
+		put(b[40:], crc32.ChecksumIEEE(payload))
+		put(b[44:], uint32(len(payload)))
 	}
 	put(index[20:], crc32.ChecksumIEEE(index))
 	write := func(data []byte) error {
@@ -178,8 +205,12 @@ func OpenArchive(src io.ReaderAt, size int64, materials []gfx.MaterialID) (*Arch
 			return nil, bad
 		}
 		f := gfx.MeshFormat(format)
-		a.entries[i] = archiveEntry{offset, int(nv), int(ni), f, get(b[40:]), skinned}
-		offset += int64(int(nv)*fileStride+int(ni)) * 4
+		payload := get(b[44:])
+		if payload%4 != 0 || payload > 2*limit || uint64(payload)/4 < uint64(nv)*uint64(fileStride)+uint64(ni)+1 {
+			return nil, bad
+		}
+		a.entries[i] = archiveEntry{offset, int(nv), int(ni), int(payload), f, get(b[40:]), skinned}
+		offset += int64(payload)
 		if offset > size {
 			return nil, bad
 		}
@@ -202,7 +233,7 @@ func (a *Archive) Load(i int) (*gfx.MeshData, error) {
 	if e.skinned {
 		size += 24 * e.vertices
 	}
-	raw := make([]byte, size)
+	raw := make([]byte, e.size)
 	if _, err := a.source.ReadAt(raw, e.offset); err != nil {
 		return nil, err
 	}
@@ -238,7 +269,68 @@ func (a *Archive) Load(i int) (*gfx.MeshData, error) {
 			}
 		}
 	}
+	if !decodeMorphs(m, e.vertices, raw[size:], a.PageBytes) {
+		return nil, fmt.Errorf("geometrypages: invalid morph data on page %d", i)
+	}
 	return m, nil
+}
+
+// Bound every allocation by both the remaining payload and the page budget.
+func decodeMorphs(m *gfx.MeshData, n int, data []byte, limit int) bool {
+	get := binary.LittleEndian.Uint32
+	count := get(data)
+	data = data[4:]
+	available := (limit/4-len(m.Indices))/n - uploadStride(m)
+	if uint64(count)*4 > uint64(len(data)) || uint64(count)*7 > uint64(available) {
+		return false
+	}
+	if count == 0 {
+		return len(data) == 0
+	}
+	m.Morphs = make([]gfx.MorphTarget, count)
+	for i := range m.Morphs {
+		if len(data) < 4 {
+			return false
+		}
+		header := get(data)
+		data = data[4:]
+		size := int(header & ((1 << 29) - 1))
+		flags := header >> 29
+		if size > n || size > len(data)/4/(1+3*bits.OnesCount32(flags)) {
+			return false
+		}
+		if size == 0 {
+			continue
+		}
+		t := &m.Morphs[i]
+		t.Vertices = make([]uint32, size)
+		for j := range t.Vertices {
+			index := get(data)
+			if index >= uint32(n) || j > 0 && index <= t.Vertices[j-1] {
+				return false
+			}
+			t.Vertices[j] = index
+			data = data[4:]
+		}
+		for j, channel := range [3]*[][3]float32{&t.Position, &t.Normal, &t.Tangent} {
+			if flags&(1<<j) == 0 {
+				continue
+			}
+			values := make([][3]float32, size)
+			for k := range values {
+				for axis := range 3 {
+					x := math.Float32frombits(get(data))
+					if !finite(x) {
+						return false
+					}
+					values[k][axis] = x
+					data = data[4:]
+				}
+			}
+			*channel = values
+		}
+	}
+	return len(data) == 0 && n*uploadStride(m)+len(m.Indices) <= limit/4
 }
 
 // Config selects residency, screen error and the maximum number of detail

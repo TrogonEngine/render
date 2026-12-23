@@ -3,30 +3,22 @@ package dynamicgi
 import (
 	"encoding/binary"
 	"math"
-	"os"
+	"slices"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
-	"github.com/trogonengine/render/wgpu"
 )
+
+func TestVulkanTexturedPanel(t *testing.T) { checkTexturedPanel(t, gfx.BackendVulkan) }
+func TestDX12TexturedPanel(t *testing.T)   { checkTexturedPanel(t, gfx.BackendDX12) }
+func TestMetalTexturedPanel(t *testing.T)  { checkTexturedPanel(t, gfx.BackendMetal) }
 
 // A blue panel covers part of a white emissive room. At a single bounce,
 // seeing the room behind the panel requires transmission, not a second hit
 // charged against the diffuse bounce budget.
-func TestVulkanTexturedPanel(t *testing.T) {
-	if os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("set GOD3_GFX_BACKEND=vulkan")
-	}
-	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.BackendVulkan})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := dev.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
+func checkTexturedPanel(t *testing.T, backend gfx.Backend) {
+	dev := openProbeDevice(t, backend)
 
 	p, src := room()
 	src.Meshes[2] = &gfx.MeshData{
@@ -119,6 +111,19 @@ func TestVulkanTexturedPanel(t *testing.T) {
 	src.Textures[3] = sheetMap(1, 1, 0, 0, 255, 255)
 	check("three bounces after metallic reload", true)
 	check("converged after reload", false)
+	// Cross both seams at negative and positive UVs with distinct,
+	// non-square dimensions. Compare each GPU coefficient with the CPU.
+	panel := *src.Meshes[2]
+	panel.Vertices = slices.Clone(panel.Vertices)
+	for i := 6; i < len(panel.Vertices); i += 12 {
+		panel.Vertices[i] = 3*panel.Vertices[i] - 1.25
+		panel.Vertices[i+1] = 2*panel.Vertices[i+1] - .5
+	}
+	src.Meshes[2] = &panel
+	src.Textures[2] = sheetMap(3, 2,
+		255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+		0, 0, 0, 255, 255, 255, 0, 255, 255, 255, 255, 255)
+	check("wrapped emissive texture", true)
 	if !(open > cutout+.1 && cutout > solid+.1 && solid+.1 < blend && blend+.1 < faded && faded < open && moved > faded+.03) {
 		t.Fatalf("red irradiance: open %g cutout %g solid %g blend %g faded %g moved %g", open, cutout, solid, blend, faded, moved)
 	}

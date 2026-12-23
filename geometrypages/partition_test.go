@@ -150,7 +150,7 @@ func TestPartitionValidation(t *testing.T) {
 		func(m *gfx.MeshData) { m.Indices = m.Indices[:5] },
 		func(m *gfx.MeshData) { m.Submeshes = []gfx.IndexRange{{First: math.MaxUint32, Count: 6}} },
 		func(m *gfx.MeshData) { m.Skin = []gfx.Influence{{}} },
-		func(m *gfx.MeshData) { m.Morphs = []gfx.MorphTarget{{}} },
+		func(m *gfx.MeshData) { m.Morphs = []gfx.MorphTarget{{Vertices: []uint32{99}}} },
 	} {
 		m := patch(-1, 1)
 		modify(m)

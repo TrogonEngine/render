@@ -12,6 +12,7 @@ import (
 	"github.com/go-gl/mathgl/mgl32"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/photometry"
 )
 
 // clusterAt is the shader's cluster_of: the cluster of a pixel at a view
@@ -119,7 +120,7 @@ func TestClustersCoverLights(t *testing.T) {
 		c := clusterAt(px, py, w, h, d)
 		for i, l := range lights {
 			to := world.Sub(l.Position)
-			_, outer := spotCone(&l)
+			_, outer := photometry.SpotCone(&l)
 			if l.Type == gfx.LightSpot && to.Normalize().Dot(l.Direction.Normalize()) <= float32(math.Cos(float64(outer))) {
 				continue // beside its cone
 			}
@@ -397,4 +398,32 @@ func TestClusterUploadReuse(t *testing.T) {
 	frame(0)
 	l.Intensity = 3
 	frame(0, 1, 2, 3)
+}
+
+func (bin *lightBin) hitCount() int {
+	count := 0
+	for words := bin.occupied; words != 0; words &= words - 1 {
+		count += bits.OnesCount64(bin.hits[bits.TrailingZeros64(words)])
+	}
+	return count
+}
+
+func TestMovingLightStorage(t *testing.T) {
+	var b lightBin
+	small := clusterSpan{}
+	full := clusterSpan{x1: clusterTilesX - 1, y1: clusterTilesY - 1, z1: clusterSlices - 1}
+	if n := testing.AllocsPerRun(50, func() {
+		b.span = small
+		b.intersect(nil)
+		if b.hitCount() != 1 {
+			t.Fatal("stale coverage")
+		}
+		b.span = full
+		b.intersect(nil)
+		if b.hitCount() != clusterCount {
+			t.Fatal("incomplete coverage")
+		}
+	}); n != 0 {
+		t.Fatalf("moving light allocated %.1f times", n)
+	}
 }

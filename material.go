@@ -3,10 +3,10 @@ package render
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/go-gl/mathgl/mgl32"
-
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/bc"
@@ -16,29 +16,36 @@ import (
 // material is a material's GPU side: its uniform and group-2 bind group,
 // and the pipeline keys it draws with.
 type material struct {
-	cutoff                   float32
-	maps                     materialBindings // borrowed by pre-lighting projections
-	uniform                  gfx.BufferID
-	group                    gfx.BindGroupID
-	blend, glass, refractive bool
-	mask                     bool // alpha-tested: the masked depth and shadow programs
-	wind                     gfx.WindBend
-	margin                   float32
-	rigid                    bool       // declared safe to cull against the original mesh bounds
-	noCast                   bool       // left out of shadow maps
-	base                     mgl32.Vec4 // base colour, for ray-traced reflections
-	rayMaps                  gfx.MaterialTextures
-	virtualBase, clampBase   bool
-	emission                 mgl32.Vec4      // RGB emission and metallic weight for ray hits
-	rough                    float32         // roughness, for ray-traced reflections
-	lit                      gfx.PipelineKey // opaque pass
-	capture                  gfx.PipelineKey // room-probe capture
+	mirror                      *oceanMirror
+	coatingFactors, coatingGlow mgl32.Vec4
+	cutoff                      float32
+	maps                        materialBindings // borrowed by pre-lighting projections
+	uniform                     gfx.BufferID
+	group                       gfx.BindGroupID
+	blend, glass, refractive    bool
+	mask                        bool // alpha-tested: the masked depth and shadow programs
+	wind                        gfx.WindBend
+	margin                      float32
+	rigid                       bool       // declared safe to cull against the original mesh bounds
+	noCast                      bool       // left out of shadow maps
+	base                        mgl32.Vec4 // base colour, for ray-traced reflections
+	rayMaps                     gfx.MaterialTextures
+	virtualBase, clampBase      bool
+	emission                    mgl32.Vec4      // RGB emission and metallic weight for ray hits
+	rough                       float32         // roughness, for ray-traced reflections
+	lit                         gfx.PipelineKey // opaque pass
+	capture                     gfx.PipelineKey // room-probe capture
 }
 
 func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }
 
 func (m *material) free(r *Renderer) {
+	r.decals.surface.drop(r, m.uniform)
 	r.Defer(m.group.Resource())
+	if m.mirror != nil {
+		m.mirror.free(r)
+		m.mirror = nil
+	}
 	r.Defer(m.uniform.Resource())
 	m.group, m.uniform = 0, 0
 }
@@ -49,9 +56,24 @@ func (m *material) depthKey(fading bool) gfx.PipelineKey {
 	return k
 }
 
+func (m *material) casterKey(clip bool) gfx.PipelineKey {
+	if m.lit.Shader == cableShader {
+		k := shadowKey(true)
+		k.Features = 1 // CABLE in shadowMask
+		return k
+	}
+	return shadowKey(m.mask || m.blend || clip)
+}
+
+// A cable's coverage follows its geometry. Unlike an alpha texture, it
+// cannot change without an instance update or a new mesh or material.
+func (m *material) texturedShadow() bool {
+	return m.mask || m.blend && m.lit.Shader != cableShader
+}
+
 // keys returns every pipeline key the material can draw with.
 func (m *material) keys() []gfx.PipelineKey {
-	return []gfx.PipelineKey{m.lit, m.capture, m.depthKey(false), shadowKey(m.mask)}
+	return []gfx.PipelineKey{m.lit, m.capture, m.depthKey(false), m.casterKey(false)}
 }
 
 // defaultMaterialDesc is material 0: white, dielectric, roughness 0.6,
@@ -145,6 +167,19 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	if shader == "" {
 		shader = LitShader
 	}
+	if d.Surface != nil {
+		if shader != LitShader {
+			return material{}, fmt.Errorf("render: surface graph requires PBR")
+		}
+		if d.Alpha == gfx.AlphaMask && (d.Surface.Triplanar || d.Surface.Stochastic || d.Surface.Parallax > 0 || d.Surface.UVScale != 0 && d.Surface.UVScale != 1) {
+			return material{}, fmt.Errorf("render: cutout projection must match shadow UVs")
+		}
+		var err error
+		shader, err = r.surfaceShader(d.Surface)
+		if err != nil {
+			return material{}, err
+		}
+	}
 	names := slices.Clone(d.Features)
 	// The renderer adds the features the textures and alpha mode imply,
 	// when the program has them.
@@ -188,12 +223,28 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		p.GlassIOR != 0 && (d.Alpha != gfx.AlphaBlend || !(p.GlassIOR >= 1 && p.GlassIOR <= 3)) {
 		return material{}, fmt.Errorf("render: invalid alpha mode, clearcoat or glass IOR for material %q", d.Label)
 	}
+	if (shader == LitShader || d.Surface != nil) && features&LitThinGlass != 0 {
+		if features&(LitUnlit|LitAlphaMask) != 0 || d.Alpha != gfx.AlphaBlend || p.GlassIOR < 1 ||
+			p.Thickness != 0 || p.Absorption != (mgl32.Vec3{}) || p.Clearcoat != 0 {
+			return material{}, fmt.Errorf("render: thin glass %q needs lit alpha blend and a glass IOR without slab thickness, absorption or clearcoat", d.Label)
+		}
+	}
 	bend := d.Wind
 	margin := bend.Sway + bend.Bend + bend.Flutter
 	if !(bend.Sway >= 0 && bend.Bend >= 0 && bend.Flutter >= 0 && margin <= 10000) {
 		return material{}, fmt.Errorf("render: invalid wind displacement for material %q", d.Label)
 	}
+	o := p.Optics
+	if o.Strand || o.IrisDepth != 0 {
+		if (shader != LitShader && d.Surface == nil) || features&LitUnlit != 0 || p.GlassIOR != 0 {
+			return material{}, fmt.Errorf("render: material %q needs lit PBR without glass for strand or iris optics", d.Label)
+		}
+	}
+	sin, cos := math.Sincos(float64(o.AnisotropyRotation))
 	u := gpuMaterial{
+		Dielectric:   o.DielectricF0.Vec4(orOne(o.Transmission)),
+		Fibre:        o.SheenTint.Vec4(o.SheenRoughness),
+		Coating:      mgl32.Vec4{float32(cos), float32(sin), o.CoatRoughness, 0},
 		Transmission: p.Absorption.Vec4(p.Thickness),
 		Surface:      mgl32.Vec4{p.Wetness, p.Anisotropy, p.Sheen, p.Clearcoat},
 		Subsurface:   p.Subsurface.Vec4(max(p.Subsurface[0], p.Subsurface[1], p.Subsurface[2])),
@@ -204,6 +255,28 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		Params:       mgl32.Vec4{p.Metallic, p.Roughness, orOne(p.NormalScale), orOne(p.Occlusion)},
 		Alpha:        mgl32.Vec4{p.AlphaCutoff, 0, 0, p.GlassIOR},
 		UvSets:       [4]uint32{uint32(d.Textures.UV1)},
+	}
+	if o.UseDielectricF0 {
+		u.Coating[3] = 1
+	} else {
+		u.Dielectric[0], u.Dielectric[1], u.Dielectric[2] = .04, .04, .04
+	}
+	if d.DoubleSided {
+		u.UvSets[2] = 1
+	}
+	if o.PackedCoat {
+		u.UvSets[3] |= 1
+	}
+	if o.PackedGlass {
+		u.UvSets[3] |= 2
+	}
+	if o.Strand {
+		u.UvSets[3] |= 4
+	}
+	// The high half of the mode word stores the iris recess in UV units.
+	// These are uniform branches so skinned and morphed meshes reuse PBR.
+	if o.IrisDepth > 0 {
+		u.UvSets[3] |= max(1, uint32(o.IrisDepth*65535+0.5)) << 16
 	}
 	// A BC5 normal has no Z channel, including after software decode.
 	if d.NormalXY {
@@ -229,10 +302,12 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	}
 	var data [gpuMaterialSize]byte
 	u.Encode(data[:])
-	m := material{cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
+	m := material{coatingFactors: u.Params, coatingGlow: p.Emissive.Vec4(u.Alpha[1]), cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || d.Surface != nil || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
 	if d.Alpha == gfx.AlphaBlend {
-		m.blend, m.noCast, m.lit.Blend = true, true, gfx.BlendAlpha
+		m.blend, m.lit.Blend = true, gfx.BlendAlpha
+		// Solid cables blend the pixel footprint of a physical wire.
+		m.noCast = d.NoCastShadows || shader != cableShader && !r.cfg.TransparentShadows
 		m.glass = p.GlassIOR > 0
 		m.refractive = m.glass && p.Thickness > 0
 	}

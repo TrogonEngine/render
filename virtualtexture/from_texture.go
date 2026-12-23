@@ -22,9 +22,13 @@ func FromRepeatingTexture(t *gfx.TextureData, tile, side int) (*Cache, error) {
 }
 
 func fromTexture(t *gfx.TextureData, tile, side int, repeat bool) (*Cache, error) {
+	return FromMaterial(t, nil, nil, tile, side, repeat)
+}
+
+func textureSource(t *gfx.TextureData, tile int, repeat, srgb bool) (Source, error) {
 	if t == nil || tile < 1 || tile > 2048 || t.Width != t.Height || t.Width == 0 || t.Width%uint32(tile) != 0 || len(t.Mips) == 0 ||
-		!(t.Format == gfx.FormatRGBA8UnormSRGB || t.Format.IsCompressed() && t.Format.IsSRGB()) {
-		return nil, fmt.Errorf("virtualtexture: expected a square tiled sRGB color map")
+		t.Format.IsSRGB() != srgb || !(t.Format == gfx.FormatRGBA8UnormSRGB || t.Format == gfx.FormatRGBA8Unorm || t.Format.IsCompressed()) {
+		return nil, fmt.Errorf("virtualtexture: expected a square tiled map with matching color space")
 	}
 	for i, m := range t.Mips {
 		if uint64(len(m)) != gfx.LevelBytes(t.Format, t.Width, t.Height, uint32(i)) {
@@ -32,7 +36,7 @@ func fromTexture(t *gfx.TextureData, tile, side int, repeat bool) (*Cache, error
 		}
 	}
 	data := *t
-	cache, err := New(Config{Tile: tile, Side: side, Pages: int(t.Width) / tile, Read: func(p Page, dst *image.NRGBA) error {
+	return func(p Page, dst *image.NRGBA) error {
 		level := min(p.Mip, len(data.Mips)-1)
 		size := int(data.Width) >> level
 		scale := 1 << (p.Mip - level)
@@ -56,9 +60,67 @@ func fromTexture(t *gfx.TextureData, tile, side int, repeat bool) (*Cache, error
 			}
 		}
 		return nil
-	}})
-	if err == nil {
-		cache.repeat = repeat
+	}, nil
+}
+
+// FromMaterial shares page addresses, borders and evictions across sRGB
+// colour and linear normal XY, roughness G and metallic B maps.
+func FromMaterial(t, normal, mr *gfx.TextureData, tile, side int, repeat bool) (*Cache, error) {
+	base, err := textureSource(t, tile, repeat, true)
+	if err != nil {
+		return nil, err
 	}
-	return cache, err
+	cfg := Config{Tile: tile, Side: side, Pages: int(t.Width) / tile, Read: base}
+	if normal == nil && mr == nil {
+		c, err := New(cfg)
+		if err == nil {
+			c.repeat = repeat
+		}
+		return c, err
+	}
+	var sources [2]Source
+	for i, src := range []*gfx.TextureData{normal, mr} {
+		if src == nil {
+			continue
+		}
+		if src.Width != t.Width {
+			return nil, fmt.Errorf("virtualtexture: mismatched detail size")
+		}
+		sources[i], err = textureSource(src, tile, repeat, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	packed := image.NewNRGBA(image.Rect(-1, -1, tile+1, tile+1))
+	tmp := image.NewNRGBA(packed.Rect)
+	cfg.Read = func(p Page, dst *image.NRGBA) error {
+		if err := base(p, dst); err != nil {
+			return err
+		}
+		for i := 0; i < len(packed.Pix); i += 4 {
+			copy(packed.Pix[i:], []byte{128, 128, 255, 255})
+		}
+		for k, read := range sources {
+			if read == nil {
+				continue
+			}
+			if err := read(p, tmp); err != nil {
+				return err
+			}
+			for i := 0; i < len(tmp.Pix); i += 4 {
+				j := i + 2*k
+				packed.Pix[j], packed.Pix[j+1] = tmp.Pix[i+k], tmp.Pix[i+k+1]
+			}
+		}
+		return nil
+	}
+	c, err := New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	c.repeat = repeat
+	c.detailScratch = packed
+	c.detail = texture("virtual.detail", int(c.atlas.Width), gfx.FormatRGBA8Unorm)
+	c.store(0)
+	return c, nil
 }

@@ -1,6 +1,6 @@
-// ltc_edge is the vector form factor of the arc from a to b, unit vectors:
-// cross(a, b) times a rational fit of acos(x) / sin(acos(x)) / 2pi.
-fn ltc_edge(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+// Only the Z component of the arc's form factor contributes to the integral.
+// For unit vectors a and b, th approximates acos(dot(a,b)) / sin(acos(dot(a,b))) / 2pi.
+fn ltc_edge(a: vec3<f32>, b: vec3<f32>) -> f32 {
     let x = dot(a, b);
     let y = abs(x);
     let p = 0.8543985 + (0.4965155 + 0.0145206 * y) * y;
@@ -9,80 +9,20 @@ fn ltc_edge(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
     if (x <= 0.0) {
         th = 0.5 * inverseSqrt(max(1.0 - x * x, 1e-7)) - th;
     }
-    return cross(a, b) * th;
+    return (a.x * b.y - a.y * b.x) * th;
 }
 
-// area_form_factor is the integral of the clamped cosine over the polygon
-// of count corners (around the light's front, relative to the shaded
-// point, in the frame of its normal and view) after minv; front says the
-// point is in front of the light. A polygon across the horizon is clipped
-// to it first.
-fn area_form_factor(minv: mat3x3<f32>, corners: array<vec3<f32>, 8>, count: u32, front: bool) -> f32 {
-    var p: array<vec3<f32>, 9>;
-    var lo = 1e30;
-    var hi = -1e30;
-    for (var i = 0u; i < count; i = i + 1u) {
-        p[i] = minv * corners[i];
-        lo = min(lo, p[i].z);
-        hi = max(hi, p[i].z);
-    }
-    if (hi <= 0.0) {
-        return 0.0;
-    }
-    var n = count;
-    if (lo < 0.0) {
-        // Sutherland-Hodgman against z = 0.
-        var c: array<vec3<f32>, 9>;
-        n = 0u;
-        for (var i = 0u; i < count; i = i + 1u) {
-            let a = p[i];
-            let b = p[(i + 1u) % count];
-            if (a.z >= 0.0) {
-                c[n] = a;
-                n = n + 1u;
-            }
-            if ((a.z >= 0.0) != (b.z >= 0.0)) {
-                c[n] = mix(a, b, a.z / (a.z - b.z));
-                n = n + 1u;
-            }
-        }
-        p = c;
-    }
-    var f = vec3<f32>(0.0);
-    var a = normalize(p[0]);
-    let first = a;
-    for (var i = 1u; i <= n; i = i + 1u) {
-        var b = first;
-        if (i < n) {
-            b = normalize(p[i]);
-        }
-        f = f + ltc_edge(a, b);
-        a = b;
-    }
-    // Corners around the light's front turn the other way seen from it.
-    return max(select(f.z, -f.z, front), 0.0);
+// The camera and reflected hits share the receiver frame. Generate corners
+// as we need them so each pixel keeps no arrays of polygon vertices.
+struct AreaShape {
+    center: vec3<f32>,
+    right: vec3<f32>,
+    up: vec3<f32>,
+    local: mat3x3<f32>,
+    disc: bool,
 }
 
-// Both the camera and mirror need the same clipped polygon, in the
-// local frame of the receiver. Discs use an equal-area octagon.
-fn area_corners(to: vec3<f32>, right: vec3<f32>, up: vec3<f32>, kind: u32, n: vec3<f32>, v: vec3<f32>) -> array<vec3<f32>, 8> {
-    var corners: array<vec3<f32>, 8>;
-    var count = 4u;
-    let c = -to;
-    if (kind >= 4u) {
-        // An octagon of the disc's area: its corners sqrt(pi / (2 sqrt 2))
-        // of the radius out.
-        count = 8u;
-        for (var i = 0u; i < 8u; i = i + 1u) {
-            let t = f32(i) * 0.7853982;
-            corners[i] = c + (right * cos(t) + up * sin(t)) * 1.0539074;
-        }
-    } else {
-        corners[0] = c - right - up;
-        corners[1] = c + right - up;
-        corners[2] = c + right + up;
-        corners[3] = c - right + up;
-    }
+fn area_shape(to: vec3<f32>, right: vec3<f32>, up: vec3<f32>, kind: u32, n: vec3<f32>, v: vec3<f32>) -> AreaShape {
     // The frame of the normal and the view.
     let nv = dot(n, v);
     var t1 = v - n * nv;
@@ -91,8 +31,71 @@ fn area_corners(to: vec3<f32>, right: vec3<f32>, up: vec3<f32>, kind: u32, n: ve
     }
     t1 = normalize(t1);
     let frame_t = transpose(mat3x3<f32>(t1, cross(n, t1), n));
-    for (var i = 0u; i < count; i = i + 1u) {
-        corners[i] = frame_t * corners[i];
+    return AreaShape(-to, right, up, frame_t, kind >= 4u);
+}
+
+fn area_corner(s: AreaShape, i: u32) -> vec3<f32> {
+    if (s.disc) {
+        // Equal-area octagon with radius sqrt(pi / (2 sqrt 2)).
+        let t = f32(i) * 0.7853982;
+        return s.local * (s.center + (s.right * cos(t) + s.up * sin(t)) * 1.0539074);
     }
-    return corners;
+    let right = select(-s.right, s.right, i == 1u || i == 2u);
+    let up = select(-s.up, s.up, i >= 2u);
+    return s.local * (s.center + right + up);
+}
+
+// Integrate the clamped cosine over the light after applying minv. Clip
+// at the transformed horizon. The winding reverses on the light's front.
+fn area_form_factor(minv: mat3x3<f32>, shape: AreaShape, front: bool) -> f32 {
+    let count = select(4u, 8u, shape.disc);
+    // Rectangles entirely above the horizon need neither clipping nor
+    // dynamic indexing. Keep the four edges in their original order.
+    if (count == 4u) {
+        let a = minv * area_corner(shape, 0u);
+        let b = minv * area_corner(shape, 1u);
+        let c = minv * area_corner(shape, 2u);
+        let d = minv * area_corner(shape, 3u);
+        let z = vec4<f32>(a.z, b.z, c.z, d.z);
+        if (all(z <= vec4<f32>(0.0))) { return 0.0; }
+        if (all(z >= vec4<f32>(0.0))) {
+            let na = normalize(a);
+            let nb = normalize(b);
+            let nc = normalize(c);
+            let nd = normalize(d);
+            let f = ltc_edge(na, nb) + ltc_edge(nb, nc) + ltc_edge(nc, nd) + ltc_edge(nd, na);
+            return max(select(f, -f, front), 0.0);
+        }
+    }
+
+    // Stream the clipped polygon into the integral. The two horizon
+    // intersections become adjacent even when several corners are hidden.
+    var first = vec3<f32>(0.0);
+    var prev = first;
+    var started = false;
+    var visible = false;
+    var sum = 0.0;
+    let origin = minv * area_corner(shape, 0u);
+    var a = origin;
+    for (var i = 1u; i <= count; i = i + 1u) {
+        var b = origin;
+        if (i < count) { b = minv * area_corner(shape, i); }
+        visible = visible || a.z > 0.0;
+        if (a.z >= 0.0) {
+            let unit = normalize(a);
+            if (started) { sum += ltc_edge(prev, unit); }
+            else { first = unit; started = true; }
+            prev = unit;
+        }
+        if ((a.z >= 0.0) != (b.z >= 0.0)) {
+            let hit = normalize(mix(a, b, a.z / (a.z - b.z)));
+            if (started) { sum += ltc_edge(prev, hit); }
+            else { first = hit; started = true; }
+            prev = hit;
+        }
+        a = b;
+    }
+    if (!visible) { return 0.0; }
+    sum += ltc_edge(prev, first);
+    return max(select(sum, -sum, front), 0.0);
 }

@@ -80,3 +80,22 @@ func TestCoastalAtmosphere(t *testing.T) {
 		t.Fatal("local mist toggle changed daylight")
 	}
 }
+
+func TestProceduralNight(t *testing.T) {
+	var f gpuFrame
+	e := gfx.Environment{Sky: gfx.Sky{Zenith: mgl32.Vec3{.01, .02, .05}}, Daylight: gfx.Daylight{SunRadius: .02, Night: 1.34, StarAngle: 1.87}}
+	fillDaylight(&f, &e)
+	if f.Horizon[3] != 1 || f.Zenith != e.Sky.Zenith.Vec4(1.87) {
+		t.Fatal("moon and stars", f.Horizon, f.Zenith)
+	}
+	e.Daylight.Night = .37
+	fillDaylight(&f, &e)
+	if f.Horizon[3] != .37 {
+		t.Fatal("lost twilight blend")
+	}
+	e.Sky = gfx.Sky{}
+	fillDaylight(&f, &e)
+	if f.Horizon[3] != 0 || f.Zenith[3] != 0 || f.Daylight[3] != 0 {
+		t.Fatal("stale night on a nonprocedural sky")
+	}
+}

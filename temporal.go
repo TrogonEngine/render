@@ -8,6 +8,7 @@ import (
 // The two native-resolution surfaces alternate after successful submissions.
 // Each holds display-linear colour and the square root of reverse-Z in alpha.
 type temporalFrame struct {
+	sources                 temporalPassBindings
 	color                   gfx.TextureID
 	input, plain, hud, pair gfx.BindGroupID
 }
@@ -22,10 +23,13 @@ type temporalCamera struct {
 }
 
 type temporalTargets struct {
+	layers         temporalLayers
 	adapterFrame   TemporalDispatch
 	generated      gfx.TextureID
 	generatedFrame uint64
 	velocity       gfx.TextureID
+	base, sums     gfx.TextureID
+	merge          gfx.BindGroupID
 	blur           [2]motionLens
 	frames         [2]temporalFrame
 	last, next     temporalCamera
@@ -45,9 +49,13 @@ func (h *temporalTargets) release(r *Renderer) {
 		r.Defer(s.plain.Resource())
 		r.Defer(s.hud.Resource())
 	}
+	h.layers.release(r)
 	for _, s := range h.frames {
 		r.Defer(s.color.Resource())
 	}
+	r.Defer(h.merge.Resource())
+	r.Defer(h.base.Resource())
+	r.Defer(h.sums.Resource())
 	r.Defer(h.velocity.Resource())
 	r.Defer(h.generated.Resource())
 	*h = temporalTargets{}
@@ -55,9 +63,14 @@ func (h *temporalTargets) release(r *Renderer) {
 
 func (h *temporalTargets) finish(frame uint64, complete bool) {
 	if complete && h.encoded && h.next.frame == frame {
+		h.layers.last = h.layers.count
+		for i := range h.layers.count {
+			h.layers.panes[i].previous = h.layers.panes[i].owner
+		}
 		h.last = h.next
 		h.write = 1 - h.write
 	} else {
+		h.layers.last = 0
 		h.last = temporalCamera{}
 	}
 	h.encoded = false
@@ -65,8 +78,10 @@ func (h *temporalTargets) finish(frame uint64, complete bool) {
 
 // Eight centred, zero-mean subpixel offsets in output pixels. Stratifying
 // both axes keeps the cycle balanced even on horizontal or vertical edges.
-var temporalOffsets = [8]mgl32.Vec2{
-	{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7},
+func temporalOffsets() [8]mgl32.Vec2 {
+	return [8]mgl32.Vec2{
+		{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7},
+	}
 }
 
 func (h *temporalTargets) fill(f *gpuFrame, v *gfx.View, frame uint64, multisampled bool) {
@@ -92,7 +107,8 @@ func (h *temporalTargets) fill(f *gpuFrame, v *gfx.View, frame uint64, multisamp
 	f.PriorWind, f.PriorWindPhase = c.wind, c.phase
 	f.PriorWindPaths, f.PriorWindFlows = c.paths, c.flows
 	f.TemporalWeight = min(.9, float32(c.age+1)/float32(c.age+2))
-	offset := temporalOffsets[c.age%uint64(len(temporalOffsets))]
+	offsets := temporalOffsets()
+	offset := offsets[c.age%uint64(len(offsets))]
 	// Cover one complete input pixel even at half resolution.
 	grid := f.OutputSize
 	if f.TemporalUpscale != 0 {
@@ -138,21 +154,31 @@ func (r *Renderer) resolveTemporal(ctx *gfx.PassContext, t *viewTargets, group *
 		s.color = id
 	}
 	dst := &h.frames[h.write]
-	if dst.input == 0 {
-		velocity := h.velocity
-		if velocity == 0 {
-			velocity = r.shared.white
+	target := dst.color
+	b := temporalPassBindings{TaaMotion: h.velocity, TaaScene: t.edges.color, TaaDepth: t.depth, TaaPrevious: h.frames[1-h.write].color}
+	if b.TaaMotion == 0 {
+		b.TaaMotion = r.shared.white
+	}
+	if r.fidelity != nil {
+		b.TaaScene = r.fidelity.views[ctx.ViewIndex].images[0]
+	}
+	// Removing the last pane exposes the previous opaque history immediately.
+	if h.layers.last != 0 {
+		b.TaaPrevious = h.layers.opaque[1-h.write]
+	}
+	if h.layers.count != 0 {
+		if ok, err := r.resolveTransparentLayers(ctx, t); !ok {
+			return false, err
 		}
-		scene := t.edges.color
-		if r.fidelity != nil {
-			scene = r.fidelity.views[ctx.ViewIndex].images[0]
-		}
-		b := temporalPassBindings{TaaMotion: velocity, TaaScene: scene, TaaDepth: t.depth, TaaPrevious: h.frames[1-h.write].color}
+		b.TaaScene, b.TaaMotion, target = dst.color, h.layers.solid, h.layers.opaque[h.write]
+	}
+	if dst.input == 0 || dst.sources != b {
 		id, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "taa.input", Layout: r.lay.temporalPass, Entries: b.entries()})
 		if err != nil {
 			return false, err
 		}
-		dst.input = id
+		r.Defer(dst.input.Resource())
+		dst.input, dst.sources = id, b
 	}
 	// On a cut, seed history but present the normal spatial AA result.
 	if r.frame.TemporalWeight > 0 || r.adapter.Upscale != nil {
@@ -182,12 +208,17 @@ func (r *Renderer) resolveTemporal(ctx *gfx.PassContext, t *viewTargets, group *
 			return true, nil
 		}
 	}
-	c.BeginPass(gfx.RenderPassDesc{Label: "aa.temporal", Color: gfx.ColorAttachment{Target: dst.color}, Width: ctx.Width, Height: ctx.Height})
+	c.BeginPass(gfx.RenderPassDesc{Label: "aa.temporal", Color: gfx.ColorAttachment{Target: target}, Width: ctx.Width, Height: ctx.Height})
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(groupTemporalPass, dst.input)
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
+	if h.layers.count != 0 {
+		if ok, err := r.combineLayers(ctx, t, layerCompose); !ok {
+			return false, err
+		}
+	}
 	h.encoded = true
 	return true, nil
 }

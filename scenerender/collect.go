@@ -90,7 +90,7 @@ func (p *Plugin) sweep(published uint64) {
 				continue
 			}
 			if t := p.textures[guid]; t != nil {
-				if slot == int(assets.SlotBaseColor) && e.pages != nil && e.pages.guid == guid {
+				if e.pages != nil && e.pages.owns(assets.TextureSlot(slot), guid) {
 					t.paged = true
 				} else {
 					t.used = true

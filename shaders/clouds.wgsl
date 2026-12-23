@@ -47,7 +47,7 @@ fn cloud_bank(dir: vec3<f32>, scene: f32, jitter: f32) -> vec4<f32> {
             let q = vec3<f32>(p.x,h*1.16,p.z);
             let lit = field.y-fog_noise3(q+light*0.36);
             let shade = clamp(0.24+h*0.72+lit*1.80+field.z*0.90-0.24*cover,0.0,1.0);
-            let sky = vec3<f32>(0.105,0.18,0.26)*(0.70+0.76*h);
+            let sky = mix(vec3<f32>(0.105,0.18,0.26),vec3<f32>(0.009,0.016,0.039),frame.horizon.w)*(0.70+0.76*h);
             let color = sky+sun*(shade+forward*0.40*(1.0-cover));
             let through = exp(-layer.z*cover*stride);
             scatter += trans*(1.0-through)*color;

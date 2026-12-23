@@ -12,7 +12,7 @@ import (
 )
 
 // ReferenceSettings configures a bounded offline capture. Previous is
-// optional. Match rigid parts by MotionID, never by transient draw order.
+// optional. Match parts by MotionID, never by transient draw order.
 type ReferenceSettings struct {
 	ResetHistory     bool
 	Samples, Bounces int
@@ -82,7 +82,8 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 		return nil, err
 	}
 	reader, ok := r.dev.(gfx.BufferReader)
-	if !ok || r.dev.Caps().Backend != gfx.BackendVulkan || r.cfg.DisableRayTracing {
+	if !ok || !r.dev.Caps().Backend.DesktopCompute() || r.cfg.DisableRayTracing ||
+		r.limits.MaxStorageBuffersPerShaderStage < 8 {
 		return nil, gfx.ErrUnsupported
 	}
 	if p == nil || len(p.Views) != 1 || p.Views[0].Target != gfx.TargetOffscreen || p.Views[0].Proj[15] != 0 || len(p.Instances) == 0 || c.Samples < 1 || c.Samples > 1024 || c.Bounces < 1 || c.Bounces > 12 {
@@ -92,6 +93,20 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	if v.Width == 0 || v.Height == 0 || uint64(v.Width)*uint64(v.Height) > 1<<26 {
 		return nil, fmt.Errorf("render: invalid reference dimensions")
 	}
+	if err := r.checkWorkgroup("reference", 8, 8); err != nil {
+		return nil, err
+	}
+	const stride = 31 * 4
+	width, height := int(v.Width), int(v.Height)
+	groups := r.limits.MaxComputeWorkgroupsPerDimension
+	rowBytes := uint64(width) * stride
+	if (uint64(v.Width)+7)/8 > groups || r.cullLimit() < 32+rowBytes {
+		return nil, gfx.ErrUnsupported
+	}
+	// Limit each strip to eight rows of 8x8 groups and the available storage.
+	work := uint64(width) * uint64(c.Samples*c.Bounces)
+	rows := int(min(uint64(height), 8*min(groups, 8), (r.cullLimit()-32)/rowBytes, max(1, 262144/work)))
+	size := 32 + width*rows*stride
 	packet := *p
 	if c.ResetHistory {
 		packet.Views = []gfx.View{v}
@@ -125,13 +140,6 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	pipe, err := r.referencePipeline(s.native.active)
 	if err != nil {
 		return nil, err
-	}
-	const stride = 112
-	width, height := int(v.Width), int(v.Height)
-	rows := min(height, 64, max(1, 262144/(width*c.Samples*c.Bounces)))
-	size := 32 + width*rows*stride
-	if uint64(size) > r.cullLimit() {
-		return nil, gfx.ErrUnsupported
 	}
 	buf, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "reference", Size: uint64(size), Usage: gfx.BufferStorage | gfx.BufferCopyDst | gfx.BufferCopySrc, Tag: gfx.MemRenderTarget})
 	if err != nil {
@@ -188,6 +196,7 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 			}
 		}
 	}
+	motion := r.previousSurfaces(c.Previous, result.Instances, v)
 	raw := make([]byte, size)
 	for y := 0; y < height; y += rows {
 		if err := ctx.Err(); err != nil {
@@ -232,6 +241,9 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 					return nil, fmt.Errorf("render: invalid reference hit %d", k)
 				}
 				dst.Object = uint32(s.instOrder[s.tlas.order[k-1]]) + 1
+				if motion != nil {
+					dst.Motion = motion[dst.Object-1].vector(dst.Position, word(28), scalar(29), scalar(30), width, height, y*width+i)
+				}
 			}
 		}
 	}
@@ -249,40 +261,99 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 			}
 		}
 	}
-	result.motion(c.Previous, v)
+
 	return result, nil
 }
-func (f *ReferenceFrame) motion(previous *gfx.FramePacket, view gfx.View) {
-	if previous == nil || len(previous.Views) == 0 || view.Lens.Cut {
-		return
+
+// A reference hit identifies a point on a triangle. Interpolate the same
+// corners after evaluating the previous pose, before perspective division.
+type previousSurface struct {
+	transform mgl32.Mat4
+	corners   []uint32
+	vertices  []mgl32.Vec4
+}
+
+func (r *Renderer) previousSurfaces(prev *gfx.FramePacket, current []gfx.Instance, v gfx.View) []previousSurface {
+	if prev == nil || len(prev.Views) == 0 || v.Lens.Cut {
+		return nil
 	}
-	v := previous.Views[0]
-	vp := v.Proj.Mul4(v.View)
-	old := make(map[uint64]mgl32.Mat4)
-	for _, a := range previous.Instances {
-		if a.MotionID != 0 {
-			old[a.MotionID] = a.Transform
+	vp := prev.Views[0].Proj.Mul4(prev.Views[0].View)
+	ids := make(map[uint64]int)
+	for i, in := range prev.Instances {
+		if in.MotionID == 0 {
+			continue
 		}
-	}
-	transform := make([]mgl32.Mat4, len(f.Instances))
-	for j, a := range f.Instances {
-		if a.MotionID != 0 {
-			if m, ok := old[a.MotionID]; ok {
-				transform[j] = vp.Mul4(m).Mul4(a.Transform.Inv())
-			}
+		if _, exists := ids[in.MotionID]; exists {
+			ids[in.MotionID] = -1
 		} else {
-			transform[j] = vp
+			ids[in.MotionID] = i
 		}
 	}
-	for i := range f.Pixels {
-		px := &f.Pixels[i]
-		if px.Object == 0 {
+	out := make([]previousSurface, len(current))
+	// Use isolated packing counters so an offline read never changes live statistics.
+	packer := Renderer{limits: r.limits}
+	for i, in := range current {
+		if in.MotionID == 0 {
+			out[i].transform = vp
 			continue
 		}
-		clip := transform[px.Object-1].Mul4x1(px.Position.Vec4(1))
-		if clip[3] <= 0 {
+		index, found := ids[in.MotionID]
+		if !found || index < 0 {
 			continue
 		}
-		px.Motion = mgl32.Vec2{(clip[0]/clip[3]+1)*.5*float32(f.Width) - float32(i%f.Width) - .5, (1-clip[1]/clip[3])*.5*float32(f.Height) - float32(i/f.Width) - .5}
+		old := prev.Instances[index]
+		if old.Mesh != in.Mesh || old.Submesh != in.Submesh {
+			continue
+		}
+		rt := r.rt.meshes[in.Mesh]
+		if rt == nil || rt.deform == nil {
+			out[i].transform = vp.Mul4(old.Transform).Mul4(in.Transform.Inv())
+			continue
+		}
+		m, ok := r.meshes.Get(meshHandle(in.Mesh))
+		if !ok || int(in.Submesh) >= len(rt.parts) {
+			continue
+		}
+		var pose rayPoseInput
+		if len(rt.deform.skin) > 0 {
+			if old.Palette == 0 || uint64(old.Palette) > uint64(len(prev.Palettes)) {
+				continue
+			}
+			pal := prev.Palettes[old.Palette-1]
+			if pal.Count < m.joints || uint64(pal.First)+uint64(pal.Count) > uint64(len(prev.Joints)) {
+				continue
+			}
+			pose.joints = prev.Joints[pal.First:][:m.joints]
+		}
+		if m.morphs != nil && old.Morphs.Count != 0 {
+			w := old.Morphs
+			if uint64(w.First)+uint64(w.Count) > uint64(len(prev.Morphs)) {
+				continue
+			}
+			var weights morphs
+			packer.packWeightSet(&weights, prev.Morphs[w.First:][:w.Count], m.morphs.targets)
+			pose.active = weights.data
+		}
+		var posed rtPoses
+		if !posed.deformVertices(rt.deform, pose) {
+			continue
+		}
+		out[i] = previousSurface{vp.Mul4(old.Transform), rt.parts[in.Submesh].corners, posed.vertices}
 	}
+	return out
+}
+
+func (s previousSurface) vector(pos mgl32.Vec3, triangle uint32, u, v float32, width, height, index int) mgl32.Vec2 {
+	if len(s.vertices) > 0 {
+		if uint64(triangle)*3+2 >= uint64(len(s.corners)) {
+			return mgl32.Vec2{}
+		}
+		t := s.corners[triangle*3:]
+		pos = s.vertices[t[0]].Vec3().Mul(1 - u - v).Add(s.vertices[t[1]].Vec3().Mul(u)).Add(s.vertices[t[2]].Vec3().Mul(v))
+	}
+	clip := s.transform.Mul4x1(pos.Vec4(1))
+	if clip[3] <= 0 || !finite(clip[:]...) {
+		return mgl32.Vec2{}
+	}
+	return mgl32.Vec2{(clip[0]/clip[3]+1)*.5*float32(width) - float32(index%width) - .5, (1-clip[1]/clip[3])*.5*float32(height) - float32(index/width) - .5}
 }

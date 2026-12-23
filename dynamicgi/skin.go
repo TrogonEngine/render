@@ -39,6 +39,18 @@ type skinGeometry struct {
 // Check the static stream before allocating it. The fallback can fit a
 // scene whose ordinary triangle storage fits but whose skin stream cannot.
 func checkSkinSize(limits gfx.Limits, count, models uint64) error {
+	// Probe tracing uses seven storage bindings. Deforming its triangles
+	// also needs a wind uniform. Fail before staging a replacement tree so
+	// automatic GI can retry with host vertices on a smaller device.
+	if min(limits.MaxBindGroups, limits.MaxBindGroupsPlusVertexBuffers, limits.MaxUniformBuffersPerShaderStage) == 0 ||
+		limits.MaxBindingsPerBindGroup < 8 || limits.MaxStorageBuffersPerShaderStage < 7 ||
+		limits.MaxUniformBufferBindingSize < 160 || limits.MaxNonSamplerBindings != 0 && limits.MaxNonSamplerBindings < 8 {
+		return fmt.Errorf("%w: dynamicgi skin bindings", gfx.ErrUnsupported)
+	}
+	if min(limits.MaxComputeWorkgroupSizeX, limits.MaxComputeInvocationsPerWorkgroup) < 64 ||
+		min(limits.MaxComputeWorkgroupSizeY, limits.MaxComputeWorkgroupSizeZ) == 0 {
+		return fmt.Errorf("%w: dynamicgi skin workgroup", gfx.ErrUnsupported)
+	}
 	size := max(count*skinStride, models*64)
 	groups := (count + 63) / 64
 	if size > min(limits.MaxStorageBufferBindingSize, limits.MaxBufferSize) || groups > limits.MaxComputeWorkgroupsPerDimension || count > math.MaxUint32 {
@@ -199,7 +211,7 @@ func (k *skinPass) encode(cmd *gfx.CommandList, c *compute, src *Skinning, scene
 		activeBytes = uint64(scene.skinModels) * activeStride
 	}
 	jointBytes := uint64(min(len(scene.joints), gfx.MaxFrameJoints)) * 64
-	if max(activeBytes, jointBytes) > min(lim.MaxStorageBufferBindingSize, lim.MaxBufferSize, uint64(math.MaxInt)) || lim.MaxStorageBuffersPerShaderStage < 7 {
+	if max(activeBytes, jointBytes) > min(lim.MaxStorageBufferBindingSize, lim.MaxBufferSize, uint64(math.MaxInt)) {
 		return fmt.Errorf("%w: dynamicgi deformation buffers exceed device limits", gfx.ErrUnsupported)
 	}
 	if k.pipe == 0 {

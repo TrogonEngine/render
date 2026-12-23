@@ -248,7 +248,7 @@ func TestPipelineCache(t *testing.T) {
 	if err := pc.Prewarm(LitKey(gfx.FormatBGRA8Unorm, LitUnlit)); err != nil {
 		t.Fatalf("same variant, other format: %v", err)
 	}
-	if _, err := pc.Get(LitKey(gfx.FormatRGBA8Unorm, 1<<3)); err == nil {
+	if _, err := pc.Get(LitKey(gfx.FormatRGBA8Unorm, 1<<len(litFeatures()))); err == nil {
 		t.Fatal("undefined feature bit accepted")
 	}
 	if _, err := pc.Get(gfx.PipelineKey{Shader: "missing"}); !errors.Is(err, gfx.ErrUnknownShader) {

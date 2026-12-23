@@ -55,7 +55,7 @@ type coverageKey struct {
 	part      *rtPart
 	texture   gfx.TextureID
 	threshold float32
-	maps      [3]gfx.TextureID // base, emission, metallic/roughness
+	maps      [5]gfx.TextureID // base, emission, metallic/roughness, normal, occlusion
 	uv1       gfx.TextureSet
 	root      gfx.BufferID
 	clampBase bool
@@ -96,7 +96,7 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 				key.texture = m.maps.BaseColorTex
 				s.inst[i].Offsets[2] = math.Float32bits(m.base[3] * in.Color[3])
 			}
-			key.maps = [3]gfx.TextureID{m.rayMaps.BaseColor, m.rayMaps.Emissive, m.rayMaps.MetallicRoughness}
+			key.maps = [5]gfx.TextureID{m.rayMaps.BaseColor, m.rayMaps.Emissive, m.rayMaps.MetallicRoughness, m.rayMaps.Normal, m.rayMaps.Occlusion}
 			if m.virtualBase {
 				key.root, key.clampBase = m.uniform, m.clampBase
 			}
@@ -104,7 +104,7 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 				key.uv1 = m.rayMaps.UV1
 				key.part = part
 			}
-			if len(part.uv) > 0 && key.maps != ([3]gfx.TextureID{}) {
+			if len(part.uv) > 0 && key.maps != ([5]gfx.TextureID{}) {
 				key.part = part
 			}
 		}
@@ -146,7 +146,7 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool {
 	// Preflight before allocating. Count each texture and UV stream once,
 	// even when materials have different thresholds or share a submesh.
-	size := uint64(4) + uint64(len(c.active))*40
+	size := uint64(4) + uint64(len(c.active))*48
 	images := make(map[gfx.TextureID]uint32)
 	coords := make(map[*rtPart]uint32)
 	for k := range c.active {
@@ -196,7 +196,7 @@ func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool 
 		if k.clampBase {
 			flags |= 1 << 31
 		}
-		for _, v := range [...]uint32{math.Float32bits(k.threshold), coords[k.part], images[k.texture], a.width, a.height, extra, flags, 0, 0, 0} {
+		for _, v := range [...]uint32{math.Float32bits(k.threshold), coords[k.part], images[k.texture], a.width, a.height, extra, flags, 0, 0, 0, 0, 0} {
 			c.data = binary.LittleEndian.AppendUint32(c.data, v)
 		}
 	}

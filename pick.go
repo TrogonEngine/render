@@ -69,7 +69,7 @@ func (r *Renderer) ReadIDsExcept(p *gfx.FramePacket, exclude map[uuid.UUID]bool)
 			k.Shader = pickMaskShader
 		}
 		k.ColorFormat = gfx.FormatRGBA8Unorm
-		k = msh.key(k, b)
+		k = r.meshKey(msh, k, b)
 		if b.mirrored {
 			k = mirrorKey(k)
 		}

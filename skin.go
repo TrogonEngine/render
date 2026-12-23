@@ -13,7 +13,7 @@ import (
 const (
 	skinStride  = meshVertexStride + 32
 	jointStride = 64
-	minJoints   = 8 * gfx.MaxPaletteJoints // the joint buffer's first size
+	minJoints   = 8 * gfx.MaxPaletteJoints // preferred first allocation
 )
 
 // The rigid path keeps its original vertex bandwidth and bind groups.
@@ -42,39 +42,21 @@ func skinLayout(program string) []gfx.VertexBufferLayout {
 	return v
 }
 
-func skinKey(k gfx.PipelineKey) gfx.PipelineKey {
-	switch k.Shader {
-	case LitShader:
-		k.Features |= 1 << 3
-		k.Shader = LitShader + ".skin"
-	case shadowShader:
-		k.Features |= 1
-		k.Shader = shadowShader + ".skin"
-	case shadowMask:
-		k.Features |= 1
-		k.Shader = shadowMask + ".skin"
-	case pickShader, pickMaskShader, motionShader:
-		k.Features |= 1
-		k.Shader += ".skin"
-	case depthShader:
-		k.Features |= 1
-		k.Shader = depthShader + ".skin"
-	case depthMaskShader:
-		k.Features |= 1
-		k.Shader = depthMaskShader + ".skin"
-	default:
-		return k
+func (r *Renderer) skinKey(k gfx.PipelineKey) gfx.PipelineKey {
+	if p, ok := r.variants[k.Shader]; ok {
+		k.Features |= p.bit
+		k.Shader = p.skin
 	}
 	return k
 }
 
-// key is the key that draws batch b of mesh m as k draws a rigid one.
-func (m *mesh) key(k gfx.PipelineKey, b batch) gfx.PipelineKey {
+// meshKey is the key that draws batch b of mesh m as k draws a rigid one.
+func (r *Renderer) meshKey(m *mesh, k gfx.PipelineKey, b batch) gfx.PipelineKey {
 	switch {
 	case b.morphed:
-		k = morphKey(k, m.joints != 0)
+		k = r.morphKey(k, m.joints != 0)
 	case m.joints != 0:
-		k = skinKey(k)
+		k = r.skinKey(k)
 	}
 	return m.layout(k)
 }
@@ -154,10 +136,17 @@ func (r *Renderer) uploadJoints(p *gfx.FramePacket) error {
 func (r *Renderer) ensureJointBuffer(n uint32) error {
 	s := &r.shared
 	if n > s.jointCap {
-		capacity := uint32(minJoints)
-		for capacity < n {
-			capacity *= 2
+		// The skin group binds the entire buffer. Power-of-two growth
+		// must not push a valid palette beyond the device's binding limit.
+		limit := r.cullLimit() / jointStride
+		if uint64(n) > limit {
+			return fmt.Errorf("render: %w: skin needs %d joint matrices, device fits %d", gfx.ErrUnsupported, n, limit)
 		}
+		target := uint64(minJoints)
+		for target < uint64(n) {
+			target *= 2
+		}
+		capacity := uint32(min(target, limit))
 		b, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "skin.joints", Size: uint64(capacity) * jointStride, Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemInstance})
 		if err != nil {
 			return err

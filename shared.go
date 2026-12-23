@@ -54,6 +54,7 @@ type shared struct {
 	envIBL      *ibl.Map // immutable baked map in cube zero, or nil for procedural
 	envReady    bool     // cube zero and BRDF agree with the cached environment
 	envSky      gfx.Sky  // the sky captured
+	envFrame    uint64   // last submitted procedural cube
 }
 
 func (r *Renderer) createShared() error {
@@ -72,7 +73,7 @@ func (r *Renderer) createShared() error {
 		dst  *gfx.SamplerID
 		desc gfx.SamplerDesc
 	}{
-		{&s.matSampler, gfx.SamplerDesc{Label: "material", Filter: gfx.FilterLinear, MipFilter: gfx.FilterLinear, Address: gfx.AddressRepeat}},
+		{&s.matSampler, gfx.SamplerDesc{Label: "material", Anisotropy: r.cfg.MaterialAnisotropy, Filter: gfx.FilterLinear, MipFilter: gfx.FilterLinear, Address: gfx.AddressRepeat}},
 		{&s.clampSampler, gfx.SamplerDesc{Label: "clamp", Filter: gfx.FilterLinear, MipFilter: gfx.FilterLinear, Address: gfx.AddressClamp}},
 		// Reverse-Z: a receiver is lit when its depth is at least the
 		// caster's (see pbr.wgsl).
@@ -110,7 +111,10 @@ func (r *Renderer) createShared() error {
 	if err = dev.WriteTexture(s.brdf, 0, 0, s.defaultBRDF); err != nil {
 		return err
 	}
-	ltc := ltcCells()
+	ltc, err := appendProjectors(ltcCells(), r.cfg.Projectors)
+	if err != nil {
+		return err
+	}
 	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: uint64(len(ltc)),
 		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemProbe}); err != nil {
 		return err

@@ -3,7 +3,6 @@ package render
 import (
 	"errors"
 	"math"
-	"os"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -157,18 +156,13 @@ func TestPoseProgramUpdates(t *testing.T) {
 	}
 }
 
-func TestVulkanPoseProgram(t *testing.T) {
-	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
-		t.Skip("requires Vulkan")
-	}
-	s := newStage(t, 96, 64, Config{AntiAliasing: AATemporal, DynamicGI: GIConfig{Enabled: true, Rays: 8, ProbeBudget: 1}, NoBackgroundPrewarm: true})
+func TestVulkanPoseProgram(t *testing.T) { checkPoseProgram(t, gfx.BackendVulkan) }
+func TestDX12PoseProgram(t *testing.T)   { checkPoseProgram(t, gfx.BackendDX12) }
+func TestMetalPoseProgram(t *testing.T)  { checkPoseProgram(t, gfx.BackendMetal) }
+
+func checkPoseProgram(t *testing.T, backend gfx.Backend) {
+	s, d := newPoseStage(t, backend, 96, 64, Config{AntiAliasing: AATemporal, DynamicGI: GIConfig{Enabled: true, Rays: 8, ProbeBudget: 1}, NoBackgroundPrewarm: true})
 	r, p := s.r, s.p
-	dev := r.dev
-	r.dev = readableJoints{dev}
-	if err := r.ensureJointBuffer(1024); err != nil {
-		t.Fatal(err)
-	}
-	r.dev = dev
 	id := s.mesh(motionTriangle(true))
 	// Exercise all quadrants and both ends of the shader's reduction range.
 	angles := []float32{-131072, -8192, -4.5, -math.Pi / 2, math.Pi / 4, math.Pi, 5.3, 8192, 8193, 131072}
@@ -195,7 +189,6 @@ func TestVulkanPoseProgram(t *testing.T) {
 		if err := r.SetPosePlayback(c, tracks); err != nil {
 			t.Fatal(err)
 		}
-		got := make([]mgl32.Mat4, len(p.Joints))
 		ref := posePlayback{clip: c, tracks: tracks}
 		for frame, tick := range []uint64{255, 256, 256, 1<<32 + 3} {
 			if frame == 2 {
@@ -213,15 +206,8 @@ func TestVulkanPoseProgram(t *testing.T) {
 			if !stats.GPU || stats.GIJoints != 0 || stats.GITriangles != 1 || stats.Dispatches != 3 || stats.GIPoseDispatches != 1 {
 				t.Fatal(n, frame, stats)
 			}
-			if err := dev.(gfx.BufferReader).ReadBuffer(r.shared.joints, 0, uploadBytes(got)); err != nil {
-				t.Fatal(err)
-			}
 			ref.sample(p)
-			for i, m := range got {
-				if !m.ApproxFuncEqual(ref.scratch[i], func(a, b float32) bool { return abs32(a-b) < .0005 }) {
-					t.Fatalf("%d joints frame %d output %d GPU %v CPU %v", n, frame, i, m, ref.scratch[i])
-				}
-			}
+			d.checkPalettes(t, r, ref.scratch, .0005)
 		}
 	}
 }

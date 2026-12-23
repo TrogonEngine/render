@@ -1,5 +1,5 @@
 // Tone mapping (god3.tonemap): bloom mixed in, exposure, then the ACES filmic curve
-// (Narkowicz's fit), from the linear HDR target to the output. Feature
+// (Narkowicz's fit) or AgX, from the linear HDR target to the output. Feature
 // key: SRGB_OUT encodes sRGB in the shader, for outputs that are not an
 // sRGB format; LENS applies the view's auto exposure, vignette and grain.
 #include "frame.wgsl"
@@ -8,6 +8,7 @@
 #include "weather_fog.wgsl"
 #include "volume_resolve.wgsl"
 #include "weather_lens.wgsl"
+#include "puddles.wgsl"
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -19,6 +20,31 @@ fn aces(radiance: vec3<f32>) -> vec3<f32> {
     // fog correction. Keep negative channels out of the filmic curve.
     let x = max(radiance, vec3<f32>(0.0));
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// AgX by Troy Sobotka, with Benjamin Wrensch's polynomial for its sigmoid.
+// Mixing the channels before the curve and undoing it afterwards lets a
+// bright saturated colour fade to white instead of shifting hue.
+fn agx(radiance: vec3<f32>) -> vec3<f32> {
+    let inset = mat3x3<f32>(
+        vec3<f32>(0.842479062, 0.042328242, 0.042375655),
+        vec3<f32>(0.078433600, 0.878468636, 0.078433600),
+        vec3<f32>(0.079223745, 0.079166127, 0.879142974));
+    let outset = mat3x3<f32>(
+        vec3<f32>(1.196879006, -0.052896852, -0.052971636),
+        vec3<f32>(-0.098020881, 1.151903130, -0.098043450),
+        vec3<f32>(-0.099029744, -0.098961177, 1.151073673));
+    let ev = log2(max(inset * max(radiance, vec3<f32>(0.0)), vec3<f32>(1e-10)));
+    let x = clamp((ev + 12.47393) / 16.5, vec3<f32>(0.0), vec3<f32>(1.0));
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let c = 15.5*x4*x2 - 40.14*x4*x + 31.96*x4 - 6.868*x2*x + 0.4298*x2 + 0.1191*x - 0.00232;
+    return pow(clamp(outset * c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
+}
+
+fn tone_map(radiance: vec3<f32>) -> vec3<f32> {
+    if (frame.grade.x > 0.5) { return agx(radiance); }
+    return aces(radiance);
 }
 
 #include "present.wgsl"
@@ -66,9 +92,18 @@ fn curve_lookup(channel:u32,value:f32)->f32{
     let j=min(u32(at),15u);
     return mix(frame.tone_curve[j][channel],frame.tone_curve[j+1u][channel],at-f32(j));
 }
+#include "skin_diffusion.wgsl"
+
 fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
-    let filtered = lens_filter(screen_uv,radiance);
+    let filtered = lens_filter(screen_uv,skin_diffuse(screen_uv,radiance));
     var hdr_c = filtered.rgb;
+    if frame.water_light.z>0.0 && filtered.w>0.0 {
+        hdr_c = puddle_reflection(screen_uv,hdr_c,filtered.w);
+    }
+    // The neighbouring HDR texels predate the reflection. Carry the
+    // centre's contribution into local filters too, otherwise FXAA
+    // mistakes the reflected object for a single bright pixel.
+    let reflection_delta = hdr_c - filtered.rgb;
     var glow = vec3<f32>(0.0);
     if (frame.post.x > 0.0) {
         // The first bloom level, drawn in the top-left frame.post.zw texels
@@ -89,6 +124,7 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         hdr_c+=frame.optics.y*streak*0.18;
     }
     let fog = resolve_air(screen_uv,radiance);
+    let tap_air = vec4<f32>(fog.rgb + reflection_delta*((1.0-frame.post.x)*fog.w),fog.w);
     var linear_scene=hdr_c*fog.w+fog.rgb;
     if (frame.immersion.w>0.0) {
         let clip=lens_clip(screen_uv,lens_depth(screen_uv));
@@ -109,16 +145,16 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         linear_scene=mix(linear_scene,water,frame.immersion.w);
     }
     let c = linear_scene * gain(screen_uv);
-    var m = aces(c);
+    var m = tone_map(c);
 #ifdef FXAA
     if (filtered.w > 0.0 && frame.immersion.w==0.0) {
-        let aa = fxaa(screen_uv * frame.viewport.xy, m, glow, fog);
+        let aa = fxaa(screen_uv * frame.viewport.xy, m, glow, tap_air);
         m = mix(m,aa,filtered.w);
     }
 #endif
 #ifdef LENS
     if (frame.balance.x > 0.0) {
-        m = grade_scene(m, screen_uv, glow);
+        m = grade_scene(m, screen_uv, glow, tap_air, filtered.w*(1.0-frame.immersion.w));
     }
     if (frame.lens.y > 0.0) {
         m = grain(m, screen_uv * frame.output_size.xy);
@@ -133,7 +169,7 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         // Diffuse white at unit radiance, exponential shoulder up to peak.
         let white=frame.display.x;
         let shoulder=1.0-exp(-max(c-1.0,vec3<f32>(0.0))*white/max(1.0-white,0.0001));
-        graded=white*min(graded/0.8037974,vec3<f32>(1.0))+(1.0-white)*shoulder;
+        graded=white*min(graded/tone_map(vec3<f32>(1.0)),vec3<f32>(1.0))+(1.0-white)*shoulder;
     }
     return graded;
 }

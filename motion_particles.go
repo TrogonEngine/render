@@ -1,6 +1,10 @@
 package render
 
-import "github.com/trogonengine/core/contracts/gfx"
+import (
+	"slices"
+
+	"github.com/trogonengine/core/contracts/gfx"
+)
 
 const particleMotionShader = "trogon.particle_motion"
 
@@ -12,7 +16,7 @@ func particleMotionKey() gfx.PipelineKey {
 
 func (r *Renderer) particleMotionProgram(disc string) *gfx.ShaderProgram {
 	p := r.particleProgram(particleMotionShader, disc)
-	p.Features = []string{"PARTICLE_MOTION"}
+	p.Features = []string{"PARTICLE_MOTION", "WEIGHTED_MOTION"}
 	v := &p.VertexLayouts[0][0]
 	v.Stride = motionStride
 	v.Attributes = append(v.Attributes,
@@ -25,12 +29,15 @@ func (r *Renderer) particleMotionProgram(disc string) *gfx.ShaderProgram {
 }
 
 type particleMotionRun struct {
+	before       int // index of the following mesh batch, or -1 in an unsplit stream
 	group        gfx.BindGroupID
 	first, count uint32
 }
 type particleHistory struct {
 	last, next map[uint64]gfx.Billboard
 	runs       []particleMotionRun
+	records    []particleMotionRun
+	layers     [maxTemporalLayers][]particleMotionRun
 }
 
 func (h *particleHistory) finish(ok bool) {
@@ -65,6 +72,14 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 		}
 		h.next[q.MotionID] = *q
 	}
+	// Mixed ordered draws need to map per-eye sorted quads back into
+	// the shared packet-order motion upload. Custom and additive IDs
+	// have no entry.
+	h.records = h.records[:0]
+	if len(s.blended) > 0 && len(h.next) > 0 {
+		h.records = slices.Grow(h.records, len(p.Billboards))[:len(p.Billboards)]
+		clear(h.records)
+	}
 	for i := range p.Billboards {
 		q := &p.Billboards[i]
 		if q.MotionID == 0 {
@@ -78,10 +93,13 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 		group := r.looks.texture(r, &look)
 		n := len(h.runs)
 		if n == 0 || h.runs[n-1].group != group {
-			h.runs = append(h.runs, particleMotionRun{group: group, first: uint32(len(s.data) / motionStride)})
+			h.runs = append(h.runs, particleMotionRun{before: -1, group: group, first: uint32(len(s.data) / motionStride)})
 		}
 		h.runs[len(h.runs)-1].count++
 		base := len(s.data)
+		if len(h.records) > 0 {
+			h.records[i] = particleMotionRun{group: group, first: uint32(base / motionStride), count: 1}
+		}
 		s.data = append(s.data, make([]byte, motionStride)...)
 		out := s.data[base:]
 		putBillboard(out, q, look.Params, r.looks.slot(q.Look), 0)
@@ -94,4 +112,18 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 			putF32(out[148:], 1)
 		}
 	}
+}
+
+// A packet-order motion run may cross several colour capture boundaries.
+// Only combine consecutive records within the same ordered layer.
+func (h *particleHistory) appendLayer(layer int, rec particleMotionRun) {
+	runs := h.layers[layer]
+	if n := len(runs); n > 0 {
+		last := &runs[n-1]
+		if last.before == rec.before && last.group == rec.group && last.first+last.count == rec.first {
+			last.count++
+			return
+		}
+	}
+	h.layers[layer] = append(runs, rec)
 }

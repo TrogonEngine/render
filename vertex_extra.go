@@ -24,7 +24,7 @@ func (r *Renderer) extraKeys(keys ...gfx.PipelineKey) []gfx.PipelineKey {
 		if r.extras.rigid {
 			out = append(out, k)
 		}
-		if s := skinKey(k); r.extras.skinned && s != k {
+		if s := r.skinKey(k); r.extras.skinned && s != k {
 			out = append(out, s)
 		}
 		out = append(out, r.morphKeys(k)...)

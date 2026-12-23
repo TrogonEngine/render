@@ -41,8 +41,15 @@ func (b *effectBuffers) ensure(r *Renderer, n int) error {
 	if n <= b.capacity {
 		return nil
 	}
-	if r.dev.Caps().Backend != gfx.BackendVulkan || r.checkWorkgroup("particle simulation", 256, 1) != nil || r.limits.MaxComputeWorkgroupStorageSize < 10248 || uint64(n) > r.limits.MaxComputeWorkgroupsPerDimension || uint64(n) > r.cullLimit()/effectBlock {
-		return fmt.Errorf("render: GPU effects need Vulkan compute and storage for %d emitter blocks: %w", n, gfx.ErrUnsupported)
+	if err := r.checkWorkgroup("particle simulation", 256, 1); err != nil {
+		return err
+	}
+	// One 256-lane group per emitter. The shader shares sort keys, two
+	// vec4 arrays and two atomic counters. Indirect firstInstance is zero.
+	if !r.dev.Caps().Backend.DesktopCompute() || r.limits.MaxStorageBuffersPerShaderStage < 3 ||
+		r.limits.MaxComputeWorkgroupStorageSize < 10248 || uint64(n) > r.limits.MaxComputeWorkgroupsPerDimension ||
+		uint64(n) > r.cullLimit()/effectBlock {
+		return fmt.Errorf("render: GPU effects need compute and storage for %d emitter blocks: %w", n, gfx.ErrUnsupported)
 	}
 	s := &r.effects
 	var err error

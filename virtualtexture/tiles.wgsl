@@ -2,7 +2,7 @@
 
 // RG encodes the physical slot. B encodes the resident mip. Filtering the
 // table would interpolate unrelated slots. Only the atlas is filtered.
-fn virtual_base_color(coords: vec2<f32>) -> vec4<f32> {
+fn virtual_coords(coords: vec2<f32>) -> vec2<f32> {
     let count = vec2<f32>(textureDimensions(metal_rough_tex));
 #ifdef VIRTUAL_REPEAT
     let grid = fract(coords) * count;
@@ -14,7 +14,10 @@ fn virtual_base_color(coords: vec2<f32>) -> vec4<f32> {
     let local = grid / exp2(page.z) - floor(cell / exp2(page.z));
     let tile = material.alpha.x;
     let pixel = page.xy * (tile + 2.0) + vec2<f32>(1.0) + local * tile;
-    let uv = pixel / vec2<f32>(textureDimensions(base_color_tex));
+    return pixel / vec2<f32>(textureDimensions(base_color_tex));
+}
+fn virtual_base_color(coords: vec2<f32>) -> vec4<f32> {
+    let uv = virtual_coords(coords);
     return textureSampleLevel(base_color_tex, material_sampler, uv, 0.0);
 }
 

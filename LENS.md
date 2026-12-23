@@ -26,7 +26,7 @@ Keep each camera in a consistent view slot. Set `Cut` for one frame after telepo
 
 When the world moves around the camera, set `Origin` each frame to the absolute XYZ coordinates of the local origin. The renderer subtracts those positions in double precision before computing the camera transform. In a world moving forward along negative Z, use `view.Lens.Origin[2] = -distance` when local Z zero lies at absolute Z equal to the negative distance travelled.
 
-Motion is camera-based. An independently moving object under a stationary camera receives no motion streak. Transparent objects share the depth behind them. Sky rotation contributes motion, while camera translation has no effect on an infinitely distant sky.
+A stable `MotionID` adds [object motion](docs/animated-motion.md) to camera motion. Overlapping tracked transparent surfaces contribute an opacity-weighted velocity. Sky rotation contributes motion, while camera translation has no effect on an infinitely distant sky.
 
 ## Focus and colour
 

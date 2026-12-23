@@ -15,6 +15,20 @@ import (
 
 const plainSurface = "fn surface(p: Particle) -> Surface {\n    return painted(p.color);\n}\n"
 
+func TestPrewarmParticleLooks(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{})
+	defer closeAll(t, r, dev)
+	looks := []gfx.ParticleLook{{Light: .7}, {Light: .3}, {Blend: gfx.ParticleAdditive}}
+	if err := r.PrewarmParticleLooks(looks...); err != nil {
+		t.Fatal(err)
+	}
+	for i := range looks {
+		if _, ok := r.cache.peek(r.lookKey(&looks[i])); !ok {
+			t.Fatalf("missing pipeline for look %d", i)
+		}
+	}
+}
+
 // Billboards are drawn in depth order, with one draw for each run that
 // shares a pipeline, whatever their parameters.
 func TestParticleRuns(t *testing.T) {

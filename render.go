@@ -25,10 +25,10 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"time"
 	"unsafe"
 
 	"github.com/go-gl/mathgl/mgl32"
-
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
 )
@@ -56,16 +56,21 @@ const (
 	// MaxLights is the largest local light budget. Each cluster's u32
 	// presence mask selects up to 32 words of 32 lights each.
 	MaxLights = 1024
-	// MaxShadowSlots is the local shadow layer budget. A spot uses one
-	// layer and a point light uses six. VirtualShadows subdivides each
-	// layer into four pages shared across lights.
-	MaxShadowSlots = 12
-	maxCascades    = 4
+	// MaxShadowSlots matches the fixed projection array in the frame uniform.
+	// It is also the default atlas depth for virtual shadows.
+	MaxShadowSlots = len(gpuFrame{}.Slots)
+	// MaxVolumetricLights bounds local scattering evaluations per fog step.
+	MaxVolumetricLights = len(gpuFrame{}.FogLamps)
+	// MaxVirtualShadowLayers fits four pages per layer in a 64-bit mask.
+	MaxVirtualShadowLayers = 16
+	maxCascades            = 4
 )
 
 // Config configures a Renderer.
 type Config struct {
-	DynamicGI GIConfig
+	// Projectors are immutable image and IES distributions for raster lighting.
+	Projectors []*Projector
+	DynamicGI  GIConfig
 	// RetainGISources keeps mesh, texture and material inputs for live GI switching.
 	RetainGISources    bool
 	Upscaler           Upscaler
@@ -74,6 +79,9 @@ type Config struct {
 	// original sample count and never filters the resolved image. Use
 	// AAAuto to enable FXAA on otherwise single-sampled views.
 	AntiAliasing AntiAliasing
+	// MaterialAnisotropy controls texture clarity at shallow angles. Values
+	// from 2 to 16 request hardware filtering on supported devices.
+	MaterialAnisotropy uint16
 	// SampleCoverage uses the four MSAA samples for alpha cutouts and
 	// crossfades in lit materials and participating custom shaders.
 	// It has no effect on single-sampled passes.
@@ -86,12 +94,16 @@ type Config struct {
 	// A scale of 2 shades four subpixels per output pixel, including fog
 	// and lens effects. HUD and readback stay at the requested size.
 	ResolutionScale float32
-	FramesInFlight  int // 0 means DefaultFramesInFlight
+	// AdaptiveFrameBudget enables asynchronous GPU timing and dynamic
+	// resolution on supported devices. Zero leaves the scale fixed.
+	AdaptiveFrameBudget time.Duration
+	FramesInFlight      int // 0 means DefaultFramesInFlight
 	// DeferredBytes bounds the memory waiting in deferred deletion: past
 	// it, a frame waits for the GPU to free the oldest objects first. 0
 	// means DefaultDeferredBytes.
 	DeferredBytes uint64
 	Display       Display
+	ToneCurve     ToneCurve         // empty means ToneACES
 	ColorFormat   gfx.TextureFormat // offscreen view outputs; 0 means RGBA8Unorm
 	MaxVariants   int               // per shader; 0 means DefaultMaxVariants
 	Logger        *slog.Logger      // nil means slog.Default()
@@ -130,6 +142,16 @@ type Config struct {
 	// VirtualShadows pages local light shadows on demand. Sun cascades
 	// keep their usual resolution. The default uses fixed full-size maps.
 	VirtualShadows bool
+	// LocalShadowLayers reserves full-size depth layers in addition to the
+	// sun cascades. Each holds four pages with VirtualShadows, or a single
+	// face otherwise. Zero uses MaxShadowSlots. Values up to
+	// MaxVirtualShadowLayers require virtual shadows when they exceed
+	// MaxShadowSlots. Low uses at most four layers.
+	LocalShadowLayers int
+	// WindShadowFrames staggers local updates caused only by wind in
+	// rooted foliage over up to four submissions. Zero or one updates
+	// every frame. Translations, the sun and new light poses stay immediate.
+	WindShadowFrames uint32
 	// VirtualSunShadows caches four independently refreshed quadrants of
 	// each directional cascade. Requires an even shadow map resolution.
 	VirtualSunShadows bool
@@ -157,10 +179,16 @@ type Config struct {
 	// PixelLights caps local-light evaluations per surface, decal or
 	// particle fragment. Zero evaluates the entire cluster.
 	PixelLights int
+	// VolumetricLights limits the number of beams in a fog step. Zero uses
+	// MaxVolumetricLights. Low evaluates at most four. Shadow maps still
+	// share LocalShadowLayers with surface lighting.
+	VolumetricLights int
+	// TransparentShadows uses stable alpha coverage in raster shadow maps.
+	TransparentShadows bool
 	// OrderIndependentTransparency accumulates optical depths of overlapping
 	// built-in surfaces and particles in a fixed-size HDR target per view.
 	OrderIndependentTransparency bool
-	// GPUClusters bins lights in compute on supported Vulkan devices for
+	// GPUClusters bins lights in compute on supported desktop GPUs for
 	// perspective views of packets with at least 64 local lights.
 	GPUClusters bool
 	// NoShadowCache forces a redraw of every shadow layer, including
@@ -176,6 +204,11 @@ type Config struct {
 	// supports it. Scene updates are queued ahead of the tracing pass.
 	// Ray tracing must also be enabled on the packet or quality preset.
 	HardwareRayQueries bool
+	// PixelGI traces indirect diffuse light for every pixel while ray
+	// tracing is on, instead of taking it from the sky or an irradiance
+	// volume. It takes about 36 bytes of GPU memory per pixel of a view's
+	// scene resolution. See docs/pixel-gi.md.
+	PixelGI bool
 	// GeometryStreaming and VirtualTextures opt scene assets into paged uploads.
 	GeometryStreaming, VirtualTextures bool
 	// AutoInstanceIndex builds a background spatial index for large,
@@ -200,6 +233,7 @@ type Config struct {
 
 type mesh struct {
 	deformation *DeformationStream
+	ripples     *rippleField
 	storage     bool
 	dynamic     bool // vertex buffer can change after upload
 	extra       bool // the vertices have a second UV set and colors (extraLayout)
@@ -241,6 +275,7 @@ type batch struct {
 // Renderer implements [gfx.Renderer]. Its methods are called from one
 // goroutine (the render thread), except Pipelines().Request.
 type Renderer struct {
+	variants                  map[string]deformationProgram
 	adapter                   TemporalAdapter
 	fidelity                  *fidelityProvider
 	reference                 [2]gfx.PipelineID
@@ -253,6 +288,7 @@ type Renderer struct {
 	virtualTexturesRegistered bool
 	profile                   func(PassSample)
 	captureProfile            *frameProfile
+	adaptive                  *adaptiveQuality
 	gpuCasters                gpuCasterStream
 	motion                    motionStream
 	oceanRegistered           bool
@@ -280,7 +316,8 @@ type Renderer struct {
 	mirror                    []bool                        // each instance's transform mirrors (negative determinant) this frame
 	spheres                   []mgl32.Vec4                  // each instance's world bounding sphere this frame
 	rt                        rtScene                       // ray tracing
-	gi                        giState                       // the irradiance volume
+	pixelGI                   pixelGIPipelines
+	gi                        giState // the irradiance volume
 	decals                    decalState
 	dev                       gfx.Device
 	limits                    gfx.Limits
@@ -349,11 +386,17 @@ var _ gfx.Renderer = (*Renderer)(nil)
 // New creates a renderer on dev. The renderer does not own dev: Close
 // frees what the renderer created, and the device plugin closes the device.
 func New(dev gfx.Device, cfg Config) (*Renderer, error) {
+	if cfg.MaterialAnisotropy > 16 {
+		return nil, fmt.Errorf("render: MaterialAnisotropy must be at most 16")
+	}
 	giConfig, err := cfg.DynamicGI.normalized()
 	if err != nil {
 		return nil, err
 	}
 	cfg.DynamicGI = giConfig
+	if cfg.VolumetricLights < 0 || cfg.VolumetricLights > MaxVolumetricLights {
+		return nil, fmt.Errorf("render: invalid VolumetricLights %d", cfg.VolumetricLights)
+	}
 	if cfg.PixelLights < 0 || cfg.PixelLights > MaxLights {
 		return nil, fmt.Errorf("render: invalid PixelLights %d", cfg.PixelLights)
 	}
@@ -375,6 +418,12 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	if err := cfg.Display.validate(); err != nil {
 		return nil, err
 	}
+	if cfg.ToneCurve == "" {
+		cfg.ToneCurve = ToneACES
+	}
+	if err := cfg.ToneCurve.validate(); err != nil {
+		return nil, err
+	}
 	if cfg.ColorFormat == gfx.FormatUndefined {
 		cfg.ColorFormat = gfx.FormatRGBA8Unorm
 	}
@@ -385,6 +434,18 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 		cfg.ShadowSize = DefaultShadowSize
 	} else if cfg.ShadowSize < 2 {
 		cfg.VirtualShadows = false // A single texel cannot be subdivided.
+	}
+	// A one-texel map forces the fixed path. Validate the selected backend
+	// before allocating resources so fixed projections always fit gpuFrame.
+	layerLimit := MaxShadowSlots
+	if cfg.VirtualShadows {
+		layerLimit = MaxVirtualShadowLayers
+	}
+	if cfg.LocalShadowLayers < 0 || cfg.LocalShadowLayers > layerLimit {
+		return nil, fmt.Errorf("render: LocalShadowLayers must be between 0 and %d, got %d", layerLimit, cfg.LocalShadowLayers)
+	}
+	if cfg.LocalShadowLayers == 0 {
+		cfg.LocalShadowLayers = MaxShadowSlots
 	}
 	if cfg.ShadowSize%2 != 0 {
 		cfg.VirtualSunShadows = false
@@ -431,6 +492,7 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	r.cfg.RigidShaders = slices.Clone(cfg.RigidShaders)
 	r.builtins = !cfg.NoBuiltinPasses && !cfg.NoOpaquePass
 	r.surf, _ = dev.(gfx.SurfaceDevice)
+	r.variants = deformationPrograms()
 	r.cache = newPipelineCache(dev, r.log, cfg.MaxVariants, cfg.Include)
 	r.cache.sampleCoverage = cfg.SampleCoverage
 	if err := r.init(); err != nil {
@@ -438,6 +500,11 @@ func New(dev gfx.Device, cfg Config) (*Renderer, error) {
 	}
 	if cfg.Preset != "" {
 		if err := r.SetPreset(cfg.Preset); err != nil {
+			return nil, errors.Join(err, r.Close())
+		}
+	}
+	if cfg.AdaptiveFrameBudget != 0 {
+		if err := r.startAdaptive(); err != nil {
 			return nil, errors.Join(err, r.Close())
 		}
 	}
@@ -602,15 +669,18 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 	}
 	if !r.cfg.DisableRayTracing {
 		keys = append(keys, fullscreenKey(rtResolveAO, 0, aoFormat), fullscreenKey(rtResolveRefl, 0, hdrFormat))
+		if r.cfg.PixelGI || r.allSettings {
+			keys = append(keys, fullscreenKey(pixelGIResolve, 0, hdrFormat))
+		}
 	}
 	for _, k := range keys {
 		switch k.Shader {
 		case depthShader, depthMaskShader, shadowShader, shadowMask, LitShader:
-			keys = append(keys, skinKey(k))
+			keys = append(keys, r.skinKey(k))
 		}
 	}
 	if r.temporal() {
-		keys = append(keys, temporalKey(), particleMotionKey(), motionKey(), streamMotionKey(), skinKey(motionKey()))
+		keys = append(keys, temporalKey(), particleMotionKey(), motionKey(), streamMotionKey(), r.skinKey(motionKey()))
 	}
 	if r.cfg.TemporalAtmosphere {
 		keys = append(keys, airFilterKey())
@@ -729,7 +799,7 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 		usage |= gfx.BufferStorage
 	}
 	vertex := gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)), Usage: usage, Tag: gfx.MemMesh}
-	stream := dynamic && r.dev.Caps().Backend == gfx.BackendVulkan
+	stream := dynamic && r.dev.Caps().Backend.DesktopCompute()
 	if stream {
 		vertex.Usage |= gfx.BufferStorage
 	}
@@ -759,9 +829,15 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 
 func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 	r, m, msh := u.owner, u.source, u.mesh
-	if u.targets != nil {
+	if u.targets != nil && msh.morphs == nil {
 		var err error
-		if msh.morphs, err = r.createMorphs(m.Label, u.targets, u.deltas, msh.joints != 0); err != nil {
+		if msh.morphs, err = r.allocateMorphs(m.Label, u.targets, u.deltas, msh.joints != 0); err != nil {
+			u.release()
+			return 0, err
+		}
+		// Immediate uploads still need to write the packed deltas.
+		u.mesh.morphs = msh.morphs
+		if err := r.dev.WriteBuffer(msh.morphs.deltas, 0, uint32Bytes(u.deltas)); err != nil {
 			u.release()
 			return 0, err
 		}
@@ -842,9 +918,12 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	}
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
 	m.deformation.free(r)
+	m.ripples.free(r)
 	r.invalidateResident()
 	r.meshes.Remove(meshHandle(id))
 	delete(r.autoGI.src.Meshes, id)
+	delete(r.autoGI.proxies.cache, id)
+	delete(r.autoGI.proxies.selected, id)
 	delete(r.autoGI.src.Positions, id)
 	delete(r.autoGI.live, id)
 	r.rt.native.removeMesh(r, id)
@@ -985,6 +1064,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if err := r.throttle(); err != nil {
 		return err
 	}
+	if r.adaptive != nil {
+		r.adaptive.begin(r, p)
+	}
 	r.deletion.collect(r.dev.Completed(), r.release, r.releaseFailed)
 	if err := r.boundDeferred(); err != nil {
 		return err
@@ -1004,7 +1086,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		}
 	}()
 	r.autoGI.active = false
-	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend == gfx.BackendVulkan {
+	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend.DesktopCompute() {
 		original := p.Environment.Irradiance
 		defer func() { p.Environment.Irradiance = original }()
 		if e := r.updateAutomaticGI(p); e != nil {
@@ -1049,6 +1131,10 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			}
 		}
 
+		for i := range r.views {
+			r.views[i].indirect.finish(r.stats.Frames, err == nil && !r.incomplete)
+		}
+
 		// A failed or skipped frame submits nothing. Objects it deferred
 		// only need to wait for the previous successful submission.
 		r.deletion.seal(r.last)
@@ -1066,6 +1152,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	r.shadowCache.moved = r.shadowCache.moved[:0]
 	r.shadowCache.exhausted = false
 	r.shadowCache.beginPageChanges(r, p)
+	r.shadowCache.beginWind(r)
 	reuse := r.resident.begin(r, p, revision)
 	if reuse && r.scenes.needsLayout() {
 		r.scenes.layout.begin(r, p)
@@ -1218,9 +1305,19 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	r.drawn = true
 	r.lastIncomp = r.incomplete
 	for i := range r.cmds.Cmds {
-		if op := r.cmds.Cmds[i].Op; op == gfx.OpDraw || op == gfx.OpDrawIndexed || op == gfx.OpDrawIndirect || op == gfx.OpDrawIndexedIndirect {
+		cmd := &r.cmds.Cmds[i]
+		switch cmd.Op {
+		case gfx.OpDraw, gfx.OpDrawIndexed:
 			r.stats.Draws++
-			r.stats.Instances += uint64(r.cmds.Cmds[i].Instances)
+			r.stats.Instances += uint64(cmd.Instances)
+		case gfx.OpDrawIndirect, gfx.OpDrawIndexedIndirect:
+			r.stats.Draws++
+			// Meshlet culling writes index counts only. Each early and late
+			// record has a fixed instance count of one (prepareCulling).
+			// Other indirect buffers can have GPU-generated instance counts.
+			if cmd.Op == gfx.OpDrawIndexedIndirect && r.cull.active && gfx.BufferID(cmd.ID) == r.cull.args {
+				r.stats.Instances += uint64(max(cmd.Count, 1))
+			}
 		}
 	}
 	return nil
@@ -1418,7 +1515,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			// history and readback. Skinned and custom shaders may move vertices.
 			shadowOnly := false
 			if camera.enabled && m.morphs == nil && m.joints == 0 && (len(m.levels) == 0 || !m.levels[level].meshlets) {
-				if found && mat.rigid && (split || !camera.shadows || mat.noCast) && !camera.contains(sphere) {
+				if !in.ReflectInWater && found && mat.rigid && (split || !camera.shadows || mat.noCast) && !camera.contains(sphere) {
 					shadowOnly = camera.shadows && !mat.noCast
 					if !shadowOnly {
 						if len(m.levels) == 0 {
@@ -1795,6 +1892,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 			return err
 		}
 	}
+	if err := r.preparePixelGI(t, i); err != nil {
+		return err
+	}
 	r.cur = t
 	r.stats.SceneSamples = 1
 	if t.msColor != 0 {
@@ -1806,6 +1906,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	r.fillViewFrame(p, v, t)
+	if err := t.indirect.upload(r, t, v); err != nil {
+		return err
+	}
 	if err := r.resident.dispatch(r, t); err != nil {
 		return err
 	}
@@ -1958,10 +2061,22 @@ func (r *Renderer) Close() error {
 	for u := range r.pendingMeshes {
 		u.Cancel()
 	}
-	r.index.close()
 	var errs []error
+	if err := r.index.close(); err != nil {
+		errs = append(errs, err)
+	}
 	if r.last != 0 {
 		errs = append(errs, r.dev.Wait(r.last))
+	}
+	if a := r.adaptive; a != nil && a.probes != nil {
+		_, _, err := a.probes(true)
+		errs = append(errs, err)
+		a.probes = nil
+	}
+	if a := r.adaptive; a != nil && a.poll != nil {
+		_, _, err := a.poll(true)
+		errs = append(errs, err)
+		a.poll = nil
 	}
 	if r.fidelity != nil {
 		errs = append(errs, r.fidelity.close())
@@ -1972,6 +2087,7 @@ func (r *Renderer) Close() error {
 	var handles []core.Handle[mesh]
 	for h, m := range r.meshes.All() {
 		m.deformation.free(r)
+		m.ripples.free(r)
 		r.Defer(m.vbuf.Resource())
 		r.Defer(m.ibuf.Resource())
 		m.morphs.free(r)
@@ -2003,6 +2119,7 @@ func (r *Renderer) Close() error {
 		r.Defer(id.Resource())
 	}
 	r.rt.free(r)
+	r.pixelGI.free(r)
 	r.gi.free(r)
 	r.feedback.free(r)
 	r.effects.free(r)

@@ -6,6 +6,22 @@ Skinned meshes and active morph targets use the same frame palettes and
 packed morph weights as the main draw. The compute shader traces sun
 shadows, ambient occlusion and reflections against the resulting triangles.
 
+## Rough reflections and glass
+
+At roughness up to 0.05 a mirror sends one ray per half-resolution cell.
+Between 0.05 and 0.25 the integrator samples two visible GGX microfacets.
+It uses four from 0.25 to 0.75, then relies on filtered environment lighting.
+Rays that miss preserve the environment contribution. The material pass
+applies Fresnel once. Each ray can intersect up to 24 transparent surfaces
+and follow one additional specular segment.
+
+A solid pane samples the previous HDR snapshot at its refracted exit point.
+A clear pane uses four depth-tested taps. Rough panes add four bilinear
+samples as the projected cone grows, up to a radius of eight pixels.
+The renderer tests each tap against opaque depth before applying absorption.
+Overlapping panes use the ordered snapshots, so the front pane filters the
+rear pane. Off-screen samples use the environment.
+
 ## Geometry and lifetime
 
 The background worker builds an object-space bounding volume hierarchy
