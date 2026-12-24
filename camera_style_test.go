@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -12,6 +13,8 @@ import (
 	"github.com/trogonengine/render/null"
 	"github.com/trogonengine/render/testscene"
 )
+
+func onVulkan() bool { return os.Getenv("GOD3_GFX_BACKEND") == "vulkan" }
 
 func toLinear(c mgl32.Vec3) mgl32.Vec3 {
 	for i, x := range c {
@@ -49,9 +52,14 @@ func unevenness(img *image.NRGBA, area image.Rectangle) (sum float32) {
 const styleW, styleH = 384, 216
 
 // eachStyleMode draws the same scene in every mode without a style, and checks
-// that taking the style away brings that picture back.
-func eachStyleMode(t *testing.T, scene []lamp, test func(t *testing.T, s *stage, plain *image.NRGBA)) {
+// that taking the style away brings that picture back. The software backend takes
+// seconds for each picture, so there it is only the mode soft: "off", where a
+// style adds the passes, or "fsr", where it goes between those that are there.
+func eachStyleMode(t *testing.T, soft string, scene []lamp, test func(t *testing.T, s *stage, plain *image.NRGBA)) {
 	for name, cfg := range lookModes() {
+		if !onVulkan() && name != soft {
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			s := newStage(t, styleW, styleH, cfg)
 			s.lamps(scene...)
@@ -74,7 +82,7 @@ func wall(c mgl32.Vec3) lamp { return lamp{styleW / 2, styleH / 2, styleW, 20, c
 // but ink on paper. Large pixels are even, and have the levels asked for.
 func TestPrintImage(t *testing.T) {
 	scene := []lamp{wall(mgl32.Vec3{.25, .12, .4}), {300, 60, 40, 10, mgl32.Vec3{.8, .5, .1}}}
-	eachStyleMode(t, scene, func(t *testing.T, s *stage, plain *image.NRGBA) {
+	eachStyleMode(t, "off", scene, func(t *testing.T, s *stage, plain *image.NRGBA) {
 		area := image.Rect(20, 20, 180, 180)
 		c := light(plain, area)
 		want := mgl32.Vec3{}
@@ -128,7 +136,7 @@ func absDiff(a, b uint8) int { return max(int(a)-int(b), int(b)-int(a)) }
 func TestInkImage(t *testing.T) {
 	box := lamp{120, 108, 50, 6, mgl32.Vec3{.6, .6, .6}}
 	scene := []lamp{wall(mgl32.Vec3{.6, .6, .6}), box, {290, 108, 50, 6, mgl32.Vec3{.03, .03, .03}}}
-	eachStyleMode(t, scene, func(t *testing.T, s *stage, plain *image.NRGBA) {
+	eachStyleMode(t, "off", scene, func(t *testing.T, s *stage, plain *image.NRGBA) {
 		s.post(PostProcess{Ink: gfx.Ink{Strength: 1, Width: 8, Color: mgl32.Vec3{.4, 0, 0}}})
 		img := s.draw()
 		if edge := meanOf(img, image.Rect(70, 80, 72, 130)); edge[1] > .7 || edge[0] < edge[1]+.1 { // the box is .8
@@ -215,7 +223,7 @@ func TestPainterlyImage(t *testing.T) {
 		scene = append(scene, lamp{220 + 14*float32(i%10), 50 + 20*float32(i/10), 1, 9, mgl32.Vec3{.3, .4, .6}.Mul(1 - .01*k)})
 	}
 	specks := image.Rect(215, 45, 355, 160)
-	eachStyleMode(t, scene, func(t *testing.T, s *stage, plain *image.NRGBA) {
+	eachStyleMode(t, "fsr", scene, func(t *testing.T, s *stage, plain *image.NRGBA) {
 		s.post(PostProcess{Painterly: gfx.Painterly{Strength: 1, Size: 16}})
 		img := s.draw()
 		if a, b := unevenness(plain, specks), unevenness(img, specks); b > .85*a {
@@ -364,7 +372,11 @@ func TestStyleResources(t *testing.T) {
 // In motion strokes and dots go along with the scene and stay as crisp as at
 // rest, with temporal anti-aliasing too.
 func TestStylesInMotion(t *testing.T) {
-	for _, aa := range []AntiAliasing{AAOff, AATemporal} {
+	modes, frames := []AntiAliasing{AAOff, AATemporal}, 12
+	if !onVulkan() {
+		modes, frames = modes[:1], 2
+	}
+	for _, aa := range modes {
 		for name, look := range map[string]PostProcess{
 			"strokes": {Ink: gfx.Ink{Hatching: 1, Paper: 1, Spacing: 40, Width: 8}},
 			"dots":    {Halftone: gfx.Halftone{Strength: 1, Size: 50}},
@@ -377,7 +389,7 @@ func TestStylesInMotion(t *testing.T) {
 			var last, now *image.NRGBA
 			rest := unevenness(s.draw(), area)
 			const step = 3 // pixels in the middle of the picture
-			for i := range 12 {
+			for i := range frames {
 				s.p.Views[0].View = mgl32.HomogRotate3DY(float32(math.Atan(float64(step*(i+1)) * 2 / styleH / float64(s.p.Views[0].Proj[5]))))
 				last, now = now, s.draw()
 			}

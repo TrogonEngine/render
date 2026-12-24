@@ -133,4 +133,4 @@ Limits:
 
 ## In a scene
 
-`gfx.post_volume` is a box, a sphere or, without a size, the whole world. Its entity's position is the middle and its scale stretches it. It has a field for each setting of a look. `Table` is the GUID of a `.cube` file among the assets. Until the file is loaded, the volume draws without it.
+`gfx.post_volume` is a box, a sphere or, without a size, the whole world. Its entity's position is the middle and its scale stretches it. It has a field for each setting of a look but `Halation.Threshold`. `Table` is the GUID of a `.cube` file among the assets. Until the file is loaded, the volume draws without it.
