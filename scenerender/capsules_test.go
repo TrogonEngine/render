@@ -39,7 +39,7 @@ func TestCapsuleShadowComponent(t *testing.T) {
 		p := New(cfg)
 		p.reg, p.log, p.alpha = &meshes{mesh: testscene.MeshAsset(&data), rev: 1}, p.cfg.Log, 1
 		s := &entities{types: world.NewTypes()}
-		for _, c := range []world.ComponentType{world.Define[gfx.MeshInstance](gfx.MeshInstance{}), world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()), world.Define[gfx.SceneClipPlay](gfx.DefaultSceneClipPlay()), world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()), world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()), world.Define[gfx.SceneVideo](gfx.DefaultSceneVideo()),
+		for _, c := range []world.ComponentType{world.Define[gfx.MeshInstance](gfx.MeshInstance{}), world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()), world.Define[gfx.SceneClipPlay](gfx.DefaultSceneClipPlay()), world.Define[gfx.SceneCloth](gfx.DefaultSceneCloth()), world.Define[gfx.SceneClothCollider](gfx.DefaultSceneClothCollider()), world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()), world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()), world.Define[gfx.SceneVideo](gfx.DefaultSceneVideo()),
 			world.Define[gfx.SceneLight](gfx.SceneLight{}), world.Define[gfx.Camera](gfx.Camera{}), world.Define[gfx.Sun](gfx.Sun{}), world.Define[gfx.SceneFog](gfx.SceneFog{}),
 			world.Define[gfx.SceneDecal](gfx.SceneDecal{}), world.Define[gfx.SceneLens](gfx.SceneLens{}), world.Define[gfx.MorphWeights](gfx.MorphWeights{}), world.Define[gfx.SceneImpostor](gfx.SceneImpostor{}),
 			world.Define[world.GlobalTransform](world.GlobalTransform{})} {

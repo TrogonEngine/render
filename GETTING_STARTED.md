@@ -427,6 +427,7 @@ along its +Y.
 | `gfx.lens` | On the camera's entity: auto exposure, vignette, film grain, and depth of field by f-stop and focus distance. |
 | `gfx.air`, `gfx.clouds`, `gfx.fog_volume`, `gfx.sky_optics`, `gfx.aurora` | The atmosphere of a planet, painted clouds, patches of fog, rainbows and halos, and northern lights. See [docs/sky.md](docs/sky.md#in-a-scene). |
 | `gfx.clip_play` | Plays the baked motion of a mesh, for crowds and imported caches. See [docs/ground.md](docs/ground.md#baked-motion-for-crowds). |
+| `gfx.cloth`, `gfx.cloth_collider` | Make a sheet of cloth from the mesh of the entity, and mark the bodies that push it. See [docs/ground.md](docs/ground.md#cloth). |
 
 They are also plain fields of the frame packet: `Fog`, `Decals` and `View.Lens`.
 A scene without them renders the same pixels with the same passes as before.

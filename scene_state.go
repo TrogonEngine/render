@@ -424,7 +424,7 @@ func (a *sceneState) patchMeshes(r *Renderer, p *gfx.FramePacket) (bool, error) 
 	for _, i := range edits {
 		in := &p.Instances[i]
 		m, ok := r.meshes.Get(meshHandle(in.Mesh))
-		if !ok || m.dynamic && m.deformation == nil && r.rt.streams[in.Mesh] == nil || len(m.levels) > 0 || i < len(r.mirror) && mirroredTransform(&in.Transform) != r.mirror[i] {
+		if !ok || m.dynamic && !m.streamed() && r.rt.streams[in.Mesh] == nil || len(m.levels) > 0 || i < len(r.mirror) && mirroredTransform(&in.Transform) != r.mirror[i] {
 			return false, nil
 		}
 	}

@@ -179,7 +179,7 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 		// Unbounded vertex programs still require a full refresh. Paged
 		// shadows keep both footprints for all bounded moving casters.
 		mutable := m.dynamic || mat.texturedShadow() || mat.margin > 0
-		if mutable && ((!r.cfg.VirtualSunShadows && !r.cfg.VirtualShadows) || m.dynamic && m.deformation == nil || !mat.rigid) {
+		if mutable && ((!r.cfg.VirtualSunShadows && !r.cfg.VirtualShadows) || m.dynamic && !m.streamed() || !mat.rigid) {
 			s.invalidate()
 			return
 		}

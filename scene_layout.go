@@ -106,7 +106,7 @@ func (l *sceneLayout) begin(r *Renderer, p *gfx.FramePacket) {
 	}
 	for _, b := range r.batches {
 		_, m, ok := r.batchObjects(b)
-		if !ok || m.dynamic && m.deformation == nil || len(m.levels) > 0 {
+		if !ok || m.dynamic && !m.streamed() || len(m.levels) > 0 {
 			continue
 		}
 		start := len(l.kept)

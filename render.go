@@ -251,6 +251,7 @@ type Config struct {
 
 type mesh struct {
 	deformation *DeformationStream
+	cloth       *Cloth
 	ripples     *rippleField
 	storage     bool
 	dynamic     bool // vertex buffer can change after upload
@@ -310,6 +311,7 @@ type Renderer struct {
 	adaptive                  *adaptiveQuality
 	gpuCasters                gpuCasterStream
 	motion                    motionStream
+	cloths                    clothPipelines
 	oceanRegistered           bool
 	shadowOnly                []bool
 	autoScale                 bool
@@ -871,8 +873,8 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 	}
 	vertex := gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)), Usage: usage, Tag: gfx.MemMesh}
 	source := gfx.BufferUsage(0)
-	if !dynamic && r.dev.Caps().Backend.DesktopCompute() {
-		source = gfx.BufferCopySrc // displacement reads its meshes back once
+	if r.dev.Caps().Backend.DesktopCompute() {
+		source = gfx.BufferCopySrc // displacement reads its meshes back once, and tests read streams
 		vertex.Usage |= source
 	}
 	stream := dynamic && r.dev.Caps().Backend.DesktopCompute()
@@ -995,6 +997,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	}
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
 	m.deformation.free(r)
+	m.cloth.free(r)
 	m.ripples.free(r)
 	r.invalidateResident()
 	r.meshes.Remove(meshHandle(id))
@@ -2301,6 +2304,7 @@ func (r *Renderer) Close() error {
 		r.fidelity = nil
 	}
 	r.displaced.free(r)
+	r.cloths.free(r)
 	r.live.free(r)
 	r.portals.free(r)
 	r.outlines.release(r)
@@ -2309,6 +2313,7 @@ func (r *Renderer) Close() error {
 	var handles []core.Handle[mesh]
 	for h, m := range r.meshes.All() {
 		m.deformation.free(r)
+		m.cloth.free(r)
 		m.ripples.free(r)
 		r.Defer(m.vbuf.Resource())
 		r.Defer(m.ibuf.Resource())

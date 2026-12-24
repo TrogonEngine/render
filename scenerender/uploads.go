@@ -113,6 +113,7 @@ func (p *Plugin) renderer(r gfx.Renderer) {
 		e.retry = uploadRetry{}
 		e.id, e.rev, e.tex = 0, 0, gfx.MaterialTextures{}
 	}
+	p.cloths.forget()
 	clear(p.screenPictures)
 	for _, f := range p.films {
 		f.screen, f.mat, f.failed = nil, 0, false

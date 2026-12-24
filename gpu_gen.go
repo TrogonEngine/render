@@ -11,6 +11,138 @@ import (
 
 var _ = mgl32.Vec4{} // used by some generated structs
 
+// gpuClothCollider is WGSL struct ClothCollider (cloth_compute.wgsl:4).
+type gpuClothCollider struct {
+	At      mgl32.Vec4
+	Turn    mgl32.Vec4
+	AtNow   mgl32.Vec4
+	TurnNow mgl32.Vec4
+	Half    mgl32.Vec4
+}
+
+// gpuClothColliderSize is the size of ClothCollider in bytes.
+const gpuClothColliderSize = 80
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuClothColliderSize bytes; padding is left as it is.
+func (s *gpuClothCollider) Encode(b []byte) {
+	_ = b[gpuClothColliderSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.At[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Turn[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.AtNow[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.TurnNow[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Half[i]))
+	}
+}
+
+// gpuClothHold is WGSL struct ClothHold (cloth_compute.wgsl:11).
+type gpuClothHold struct {
+	Rows    [3]mgl32.Vec4
+	RowsNow [3]mgl32.Vec4
+}
+
+// gpuClothHoldSize is the size of ClothHold in bytes.
+const gpuClothHoldSize = 96
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuClothHoldSize bytes; padding is left as it is.
+func (s *gpuClothHold) Encode(b []byte) {
+	_ = b[gpuClothHoldSize-1]
+	for i1 := range 3 {
+		for i := range 4 {
+			putF32(b[0+i1*16+i*4:], (s.Rows[i1][i]))
+		}
+	}
+	for i1 := range 3 {
+		for i := range 4 {
+			putF32(b[48+i1*16+i*4:], (s.RowsNow[i1][i]))
+		}
+	}
+}
+
+// gpuClothParams is WGSL struct ClothParams (cloth_compute.wgsl:15).
+type gpuClothParams struct {
+	Counts    [4]uint32
+	Offsets   [4]uint32
+	Gravity   mgl32.Vec4
+	Wind      mgl32.Vec4
+	Air       mgl32.Vec4
+	Phase     mgl32.Vec4
+	PhaseNow  mgl32.Vec4
+	Anchor    mgl32.Vec4
+	Contact   mgl32.Vec4
+	Holds     [32]gpuClothHold
+	Colliders [32]gpuClothCollider
+}
+
+// gpuClothParamsSize is the size of ClothParams in bytes.
+const gpuClothParamsSize = 5776
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuClothParamsSize bytes; padding is left as it is.
+func (s *gpuClothParams) Encode(b []byte) {
+	_ = b[gpuClothParamsSize-1]
+	for i := range 4 {
+		putU32(b[0+i*4:], (s.Counts[i]))
+	}
+	for i := range 4 {
+		putU32(b[16+i*4:], (s.Offsets[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Gravity[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Wind[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Air[i]))
+	}
+	for i := range 4 {
+		putF32(b[80+i*4:], (s.Phase[i]))
+	}
+	for i := range 4 {
+		putF32(b[96+i*4:], (s.PhaseNow[i]))
+	}
+	for i := range 4 {
+		putF32(b[112+i*4:], (s.Anchor[i]))
+	}
+	for i := range 4 {
+		putF32(b[128+i*4:], (s.Contact[i]))
+	}
+	for i1 := range 32 {
+		s.Holds[i1].Encode(b[144+i1*96:])
+	}
+	for i1 := range 32 {
+		s.Colliders[i1].Encode(b[3216+i1*80:])
+	}
+}
+
+// gpuClothStep is WGSL struct ClothStep (cloth_compute.wgsl:28).
+type gpuClothStep struct {
+	First    uint32
+	Count    uint32
+	FromTime float32
+	ToTime   float32
+}
+
+// gpuClothStepSize is the size of ClothStep in bytes.
+const gpuClothStepSize = 16
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuClothStepSize bytes; padding is left as it is.
+func (s *gpuClothStep) Encode(b []byte) {
+	_ = b[gpuClothStepSize-1]
+	putU32(b[0:], s.First)
+	putU32(b[4:], s.Count)
+	putF32(b[8:], s.FromTime)
+	putF32(b[12:], s.ToTime)
+}
+
 // gpuClusterBox is WGSL struct ClusterBox (cluster_compute.wgsl:4).
 type gpuClusterBox struct {
 	Low    mgl32.Vec4
@@ -1680,6 +1812,36 @@ func (s *gpuSkyAir) Encode(b []byte) {
 // gpuStructLayouts is the WGSL layout of every generated struct.
 func gpuStructLayouts() []wgsl.StructLayout {
 	return []wgsl.StructLayout{
+		{Name: "ClothCollider", Size: 80, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "at", Offset: 0, Size: 16},
+			{Name: "turn", Offset: 16, Size: 16},
+			{Name: "at_now", Offset: 32, Size: 16},
+			{Name: "turn_now", Offset: 48, Size: 16},
+			{Name: "half", Offset: 64, Size: 16},
+		}},
+		{Name: "ClothHold", Size: 96, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "rows", Offset: 0, Size: 48},
+			{Name: "rows_now", Offset: 48, Size: 48},
+		}},
+		{Name: "ClothParams", Size: 5776, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "counts", Offset: 0, Size: 16},
+			{Name: "offsets", Offset: 16, Size: 16},
+			{Name: "gravity", Offset: 32, Size: 16},
+			{Name: "wind", Offset: 48, Size: 16},
+			{Name: "air", Offset: 64, Size: 16},
+			{Name: "phase", Offset: 80, Size: 16},
+			{Name: "phase_now", Offset: 96, Size: 16},
+			{Name: "anchor", Offset: 112, Size: 16},
+			{Name: "contact", Offset: 128, Size: 16},
+			{Name: "holds", Offset: 144, Size: 3072},
+			{Name: "colliders", Offset: 3216, Size: 2560},
+		}},
+		{Name: "ClothStep", Size: 16, Align: 4, Fields: []wgsl.FieldLayout{
+			{Name: "first", Offset: 0, Size: 4},
+			{Name: "count", Offset: 4, Size: 4},
+			{Name: "from_time", Offset: 8, Size: 4},
+			{Name: "to_time", Offset: 12, Size: 4},
+		}},
 		{Name: "ClusterBox", Size: 48, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "low", Offset: 0, Size: 16},
 			{Name: "high", Offset: 16, Size: 16},
@@ -2366,6 +2528,43 @@ func (r *causticsPassBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 0, Buffer: r.CausticMemory, Size: 0},
 		{Binding: 1, Texture: r.CausticSurface},
 		{Binding: 2, Texture: r.CausticDepth},
+	}
+}
+
+// groupClothCompute is the bind group cloth_compute.wgsl declares its bindings in.
+const groupClothCompute = 0
+
+// layoutClothCompute is the layout of the bindings declared in cloth_compute.wgsl.
+func layoutClothCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "cloth_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 5776},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 16},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 4, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 5, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// clothComputeBindings are the resources of the bindings declared in cloth_compute.wgsl.
+type clothComputeBindings struct {
+	Cloth         gfx.BufferID // @binding(0) cloth: ClothParams
+	ClothStep     gfx.BufferID // @binding(1) cloth_step: ClothStep
+	ClothState    gfx.BufferID // @binding(2) cloth_state: array<vec4<f32>, 0>
+	ClothTopology gfx.BufferID // @binding(3) cloth_topology: array<u32, 0>
+	ClothMesh     gfx.BufferID // @binding(4) cloth_mesh: array<f32, 0>
+	ClothCells    gfx.BufferID // @binding(5) cloth_cells: array<atomic<u32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *clothComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Cloth, Size: 5776},
+		{Binding: 1, Buffer: r.ClothStep, Size: 16},
+		{Binding: 2, Buffer: r.ClothState, Size: 0},
+		{Binding: 3, Buffer: r.ClothTopology, Size: 0},
+		{Binding: 4, Buffer: r.ClothMesh, Size: 0},
+		{Binding: 5, Buffer: r.ClothCells, Size: 0},
 	}
 }
 
