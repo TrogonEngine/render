@@ -1,6 +1,7 @@
 package scenerender
 
 import (
+	"bytes"
 	"image"
 	"log/slog"
 	"testing"
@@ -39,6 +40,12 @@ type moved struct {
 func (m moved) Previous(e world.Entity) (world.GlobalTransform, bool) {
 	g, ok := m.was[e]
 	return g, ok
+}
+
+type decoder struct{ gfx.Renderer }
+
+func (decoder) DecodeTexture(d *gfx.TextureData) ([]byte, error) {
+	return bytes.Repeat([]byte{77}, int(4*d.Width*d.Height)), nil
 }
 
 // The components of the sky reach the packet, and move by the time of the
@@ -139,6 +146,12 @@ func TestSkyComponents(t *testing.T) {
 	reg.rev, reg.data.Format = 3, assets.TexRGBA8SRGB
 	if m := draw(moved{s, was}).Environment.CloudCover.Map; m == old || m == nil {
 		t.Error("the new picture is not used")
+	}
+	// The renderer decodes a compressed one.
+	p.r = decoder{}
+	reg.rev, reg.data.Format, reg.data.Width = 4, assets.TexBC7, 4
+	if m := draw(moved{s, was}).Environment.CloudCover.Map; m == nil || m.Width != 4 || m.Texels[0] != 77 {
+		t.Errorf("a compressed picture gives %+v", m)
 	}
 	clouds.Thickness = -1
 	aurora.Strength = -1

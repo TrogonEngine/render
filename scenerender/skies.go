@@ -10,7 +10,6 @@ import (
 	"github.com/trogonengine/core/contracts/assets"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/core/contracts/world"
-	"github.com/trogonengine/render/bc"
 )
 
 // The components of the sky (gfx/skies.go). They move all the time, so they
@@ -48,6 +47,11 @@ type skyMap struct {
 	rev    uint32
 	logged bool
 	m      *gfx.CloudMap
+}
+
+type textureDecoder interface {
+	// DecodeTexture returns the first level as RGBA8.
+	DecodeTexture(*gfx.TextureData) ([]byte, error)
 }
 
 func skyComponents() []world.ComponentType {
@@ -245,7 +249,7 @@ func (p *Plugin) skyMapFor(g uuid.UUID) *gfx.CloudMap {
 		if t, ok := p.reg.Texture(e.h); ok {
 			e.rev = rev
 			data := t.TextureData()
-			m, err := cloudMapOf(&data)
+			m, err := p.cloudMapOf(&data)
 			if err != nil {
 				p.log.Error("scenerender: reading clouds", "guid", g, "err", err)
 			} else {
@@ -268,7 +272,8 @@ func (p *Plugin) skiesChanged() bool {
 }
 
 // cloudMapOf reads the first level of a texture as numbers.
-func cloudMapOf(d *gfx.TextureData) (*gfx.CloudMap, error) {
+// A compressed one takes a renderer that can decode it.
+func (p *Plugin) cloudMapOf(d *gfx.TextureData) (*gfx.CloudMap, error) {
 	if len(d.Mips) == 0 {
 		return nil, fmt.Errorf("scenerender: a texture without texels")
 	}
@@ -277,8 +282,12 @@ func cloudMapOf(d *gfx.TextureData) (*gfx.CloudMap, error) {
 	case gfx.FormatRGBA8Unorm, gfx.FormatRGBA8UnormSRGB:
 		// Textures do not change once loaded, so the map can share it.
 	default:
+		r, ok := p.r.(textureDecoder)
+		if !ok {
+			return nil, fmt.Errorf("scenerender: the renderer cannot decode %s", d.Format)
+		}
 		var err error
-		if texels, err = bc.Decode(d.Format, d.Width, d.Height, texels); err != nil {
+		if texels, err = r.DecodeTexture(d); err != nil {
 			return nil, err
 		}
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/airlight"
+	"github.com/trogonengine/render/bc"
 )
 
 // Painted clouds (gfx.CloudCover). Each view marches them at half its size,
@@ -316,6 +317,18 @@ func (s *cloudState) write(r *Renderer, u gfx.BufferID, g *gpuCloudSky) error {
 	data := make([]byte, gpuCloudSkySize)
 	g.Encode(data)
 	return r.dev.WriteBuffer(u, 0, data)
+}
+
+// DecodeTexture returns the first level of a texture as rows of RGBA8, for a
+// caller that wants a compressed one's numbers, such as a map of clouds.
+func (r *Renderer) DecodeTexture(d *gfx.TextureData) ([]byte, error) {
+	if len(d.Mips) == 0 {
+		return nil, fmt.Errorf("render: %q has no texels", d.Label)
+	}
+	if !d.Format.IsCompressed() {
+		return nil, fmt.Errorf("render: %s is not compressed", d.Format)
+	}
+	return bc.Decode(d.Format, d.Width, d.Height, d.Mips[0])
 }
 
 // shadeClouds draws the shadow when the clouds or the lights moved.

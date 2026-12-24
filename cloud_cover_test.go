@@ -220,3 +220,18 @@ func TestCloudShadowOcean(t *testing.T) {
 		t.Errorf("the sea is %v in the open and %v under clouds", open, under)
 	}
 }
+
+func TestDecodeTexture(t *testing.T) {
+	r := new(Renderer)
+	// A BC4 block of one value.
+	got, err := r.DecodeTexture(&gfx.TextureData{Width: 4, Height: 4, Format: gfx.FormatBC4RUnorm, Mips: [][]byte{{90, 90, 0, 0, 0, 0, 0, 0}}})
+	if err != nil || len(got) != 64 || got[0] != 90 || got[60] != 90 {
+		t.Errorf("%v, %v", got, err)
+	}
+	for _, d := range []gfx.TextureData{{Width: 4, Height: 4, Format: gfx.FormatBC4RUnorm}, {Width: 1, Height: 1, Format: gfx.FormatRGBA8Unorm, Mips: [][]byte{{1, 2, 3, 4}}},
+		{Width: 8, Height: 4, Format: gfx.FormatBC4RUnorm, Mips: [][]byte{{1}}}} {
+		if _, err := r.DecodeTexture(&d); err == nil {
+			t.Errorf("%+v decodes", d)
+		}
+	}
+}
