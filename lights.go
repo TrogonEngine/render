@@ -379,6 +379,7 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	fillWeather(f, p.Environment.Wind, p.Environment.Clouds)
 	fillClimate(f, p.Environment.Climate)
 	f.SmokeBox, f.SmokeSide = r.shared.smoke.box, uint32(r.cfg.SmokeGrid)
+	f.TrailArea, f.TrailInfo, f.TrailLook = r.trails.place()
 	g := &r.shared.ground
 	f.GroundOffset = g.offset
 	f.GroundPatch, f.Storms, f.Precipitation = g.patch, g.cells, g.precipitation

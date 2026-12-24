@@ -26,6 +26,7 @@ const (
 type displacedMesh struct {
 	words    int      // of a vertex
 	uv       int      // the word of the height's UVs
+	cells    float32  // of the ground tracks, a unit of length
 	vertices []uint32 // words
 	weld     []uint32 // the point of each vertex
 	points   []displacedPoint
@@ -77,9 +78,10 @@ func normalOr(v, or mgl32.Vec3) mgl32.Vec3 {
 }
 
 // newDisplacedMesh prepares the triangles index of vertices. texels is the
-// number of texels of the height map along one unit of UV.
-func newDisplacedMesh(vertices []uint32, words, uv int, index []uint32, texels float32) *displacedMesh {
-	m := &displacedMesh{words: words, uv: uv, vertices: vertices, index: index}
+// number of texels of the height map along one unit of UV, and cells that of the ground
+// tracks along one unit of length.
+func newDisplacedMesh(vertices []uint32, words, uv int, index []uint32, texels, cells float32) *displacedMesh {
+	m := &displacedMesh{words: words, uv: uv, cells: cells, vertices: vertices, index: index}
 	m.join()
 	m.cut(texels)
 	m.connect()
@@ -143,7 +145,12 @@ func (m *displacedMesh) cut(texels float32) {
 	for t := 0; t+2 < len(m.index); t += 3 {
 		u, v, w := m.texcoord(m.index[t]), m.texcoord(m.index[t+1]), m.texcoord(m.index[t+2])
 		a, b := v.Sub(u), w.Sub(u)
-		need += float32(math.Abs(float64(a[0]*b[1]-a[1]*b[0]))) * texels * texels / (limit * limit)
+		area := float32(math.Abs(float64(a[0]*b[1]-a[1]*b[0]))) * texels * texels
+		if m.cells > 0 {
+			p := m.vec(m.index[t], 0)
+			area = max(area, m.vec(m.index[t+1], 0).Sub(p).Cross(m.vec(m.index[t+2], 0).Sub(p)).Len()*m.cells*m.cells/4)
+		}
+		need += area / (limit * limit)
 	}
 	if need > displacedFaces {
 		limit *= float32(math.Sqrt(float64(need / displacedFaces)))
@@ -153,7 +160,7 @@ func (m *displacedMesh) cut(texels float32) {
 		for t := 0; t+2 < len(m.index); t += 3 {
 			for k := range 3 {
 				a, b := m.index[t+k], m.index[t+(k+1)%3]
-				if m.weld[a] == m.weld[b] || !(m.texcoord(a).Sub(m.texcoord(b)).Len()*texels > limit) {
+				if m.weld[a] == m.weld[b] || !(m.steps(m.texcoord(a).Sub(m.texcoord(b)).Len(), m.points[m.weld[a]].at.Sub(m.points[m.weld[b]].at), texels) > limit) {
 					continue
 				}
 				key := edgeKey(m.weld[a], m.weld[b])
@@ -219,6 +226,16 @@ func (m *displacedMesh) cut(texels float32) {
 		}
 		m.index = next
 	}
+}
+
+// steps is how many texels, or cells of the tracks, lie along an edge.
+func (m *displacedMesh) steps(uv float32, along mgl32.Vec3, texels float32) float32 {
+	if m.cells == 0 {
+		return uv * texels
+	}
+	// The tracks are filtered over four cells, so two cells a step are
+	// enough.
+	return max(uv*texels, along.Len()*m.cells/2)
 }
 
 // between adds the vertex halfway from a to b.
@@ -399,17 +416,22 @@ const displacedUp, displacedDown = 1.15, .4
 // target pixels in the view that shows it largest. old is the last answer,
 // and an edge keeps its level until it is clearly wrong: every change moves
 // the surface a little. It reports whether the relief is large enough to see
-// (raised is the last answer to that), and whether any level changed.
-func (m *displacedMesh) levels(views []displacedView, axes mgl32.Vec3, relief, texels, target float32, raised bool, old, out []uint8) (visible, changed bool) {
+// (raised is the last answer to that), and whether any level changed. deep
+// may give the depth of the ground tracks at an edge.
+func (m *displacedMesh) levels(views []displacedView, axes mgl32.Vec3, relief, texels, target float32, raised bool, old, out []uint8, deep func(*displacedEdge) float32) (visible, changed bool) {
 	least := float32(.5) // pixels
 	if raised {
 		least = .4
 	}
-	relief *= max(axes[0], axes[1], axes[2])
+	size := max(axes[0], axes[1], axes[2])
+	even := relief * size
 	for i := range m.edges {
 		e := &m.edges[i]
 		mid, length := scaled(e.mid, axes), scaled(e.along, axes).Len()
-		want := float32(0)
+		want, relief := float32(0), even
+		if deep != nil {
+			relief += deep(e) * size
+		}
 		for k := range views {
 			px, seen := views[k].pixels(mid, length/2+relief)
 			// Relief under a pixel or two needs no more triangles.
@@ -420,7 +442,7 @@ func (m *displacedMesh) levels(views []displacedView, axes mgl32.Vec3, relief, t
 			}
 			want = max(want, n)
 		}
-		want = min(want, e.span*texels) // there is nothing between two texels
+		want = min(want, m.steps(e.span, e.along, texels)) // there is nothing between two texels
 		level := uint8(0)
 		for level < displacedLevels && want > float32(uint32(1)<<level) {
 			level++

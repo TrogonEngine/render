@@ -190,62 +190,69 @@ type Plugin struct {
 	// Per-frame state, kept here so a frame allocates nothing. The
 	// world's store and views are borrowed: draw sets them and clears
 	// them before it returns.
-	frame          uint64 // the last frame a world was drawn in
-	packet         *gfx.FramePacket
-	store          world.Store                                                 //god3:borrowed
-	inst           world.View[gfx.MeshInstance, *gfx.MeshInstance]             //god3:borrowed
-	morphs         world.View[gfx.MorphWeights, *gfx.MorphWeights]             //god3:borrowed
-	lights         world.View[gfx.SceneLight, *gfx.SceneLight]                 //god3:borrowed
-	cameras        world.View[gfx.Camera, *gfx.Camera]                         //god3:borrowed
-	suns           world.View[gfx.Sun, *gfx.Sun]                               //god3:borrowed
-	fogs           world.View[gfx.SceneFog, *gfx.SceneFog]                     //god3:borrowed
-	decals         world.View[gfx.SceneDecal, *gfx.SceneDecal]                 //god3:borrowed
-	lenses         world.View[gfx.SceneLens, *gfx.SceneLens]                   //god3:borrowed
-	pictures       world.View[gfx.SceneImpostor, *gfx.SceneImpostor]           //god3:borrowed
-	capsules       world.View[gfx.CapsuleShadow, *gfx.CapsuleShadow]           //god3:borrowed
-	plays          world.View[gfx.SceneClipPlay, *gfx.SceneClipPlay]           //god3:borrowed
-	clothes        world.View[gfx.SceneCloth, *gfx.SceneCloth]                 //god3:borrowed
-	clothBodies    world.View[gfx.SceneClothCollider, *gfx.SceneClothCollider] //god3:borrowed
-	cloths         sceneCloths
-	portals        world.View[gfx.ScenePortal, *gfx.ScenePortal]             //god3:borrowed
-	screens        world.View[gfx.SceneScreen, *gfx.SceneScreen]             //god3:borrowed
-	videos         world.View[gfx.SceneVideo, *gfx.SceneVideo]               //god3:borrowed
-	global         world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
-	eye            mgl32.Vec3                                                // the camera's position, with hasEye
-	hasEye         bool
-	withMesh       []core.ComponentID
-	withLight      []core.ComponentID
-	withCamera     []core.ComponentID
-	withSun        []core.ComponentID
-	withFog        []core.ComponentID
-	withClothBody  []core.ComponentID
-	withDecal      []core.ComponentID
-	withPortal     []core.ComponentID
-	withVideo      []core.ComponentID
-	visitMesh      func(world.Entity) bool
-	visitLight     func(world.Entity) bool
-	visitCamera    func(world.Entity) bool
-	visitSun       func(world.Entity) bool
-	visitFog       func(world.Entity) bool
-	visitClothBody func(world.Entity) bool
-	visitDecal     func(world.Entity) bool
-	visitPortal    func(world.Entity) bool
-	visitVideo     func(world.Entity) bool
-	viewRect       image.Rectangle // the camera's physical rectangle this frame
-	alpha          float32         // the blend from previous to current; 1 draws current
-	play           bool            // a play world: draw only what a tick has placed
-	blended        world.GlobalTransform
-	scratch        []float32 // weights, by target
-	pending        int       // instances left out this frame: an asset still loading
-	moving         bool      // an entity drawn has a previous pose unlike its current one
-	last           lastFrame
-	snapshot       viewportSnapshot
-	changes        instanceChanges
-	filmStep       time.Duration // of this extraction
-	skies          skies
-	extracted      uint64
-	textureID      func(assets.GUID) gfx.TextureID
-	desc           gfx.MaterialDesc // scratch for updateMaterial
+	frame            uint64 // the last frame a world was drawn in
+	packet           *gfx.FramePacket
+	store            world.Store                                                 //god3:borrowed
+	inst             world.View[gfx.MeshInstance, *gfx.MeshInstance]             //god3:borrowed
+	morphs           world.View[gfx.MorphWeights, *gfx.MorphWeights]             //god3:borrowed
+	lights           world.View[gfx.SceneLight, *gfx.SceneLight]                 //god3:borrowed
+	cameras          world.View[gfx.Camera, *gfx.Camera]                         //god3:borrowed
+	suns             world.View[gfx.Sun, *gfx.Sun]                               //god3:borrowed
+	fogs             world.View[gfx.SceneFog, *gfx.SceneFog]                     //god3:borrowed
+	decals           world.View[gfx.SceneDecal, *gfx.SceneDecal]                 //god3:borrowed
+	lenses           world.View[gfx.SceneLens, *gfx.SceneLens]                   //god3:borrowed
+	pictures         world.View[gfx.SceneImpostor, *gfx.SceneImpostor]           //god3:borrowed
+	capsules         world.View[gfx.CapsuleShadow, *gfx.CapsuleShadow]           //god3:borrowed
+	plays            world.View[gfx.SceneClipPlay, *gfx.SceneClipPlay]           //god3:borrowed
+	clothes          world.View[gfx.SceneCloth, *gfx.SceneCloth]                 //god3:borrowed
+	clothBodies      world.View[gfx.SceneClothCollider, *gfx.SceneClothCollider] //god3:borrowed
+	cloths           sceneCloths
+	trackFields      world.View[gfx.SceneTracks, *gfx.SceneTracks]           //god3:borrowed
+	trackSources     world.View[gfx.SceneTrackSource, *gfx.SceneTrackSource] //god3:borrowed
+	tracks           sceneTracks
+	portals          world.View[gfx.ScenePortal, *gfx.ScenePortal]             //god3:borrowed
+	screens          world.View[gfx.SceneScreen, *gfx.SceneScreen]             //god3:borrowed
+	videos           world.View[gfx.SceneVideo, *gfx.SceneVideo]               //god3:borrowed
+	global           world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
+	eye              mgl32.Vec3                                                // the camera's position, with hasEye
+	hasEye           bool
+	withMesh         []core.ComponentID
+	withLight        []core.ComponentID
+	withCamera       []core.ComponentID
+	withSun          []core.ComponentID
+	withFog          []core.ComponentID
+	withClothBody    []core.ComponentID
+	withTracks       []core.ComponentID
+	withTrackSource  []core.ComponentID
+	withDecal        []core.ComponentID
+	withPortal       []core.ComponentID
+	withVideo        []core.ComponentID
+	visitMesh        func(world.Entity) bool
+	visitLight       func(world.Entity) bool
+	visitCamera      func(world.Entity) bool
+	visitSun         func(world.Entity) bool
+	visitFog         func(world.Entity) bool
+	visitClothBody   func(world.Entity) bool
+	visitTracks      func(world.Entity) bool
+	visitTrackSource func(world.Entity) bool
+	visitDecal       func(world.Entity) bool
+	visitPortal      func(world.Entity) bool
+	visitVideo       func(world.Entity) bool
+	viewRect         image.Rectangle // the camera's physical rectangle this frame
+	alpha            float32         // the blend from previous to current; 1 draws current
+	play             bool            // a play world: draw only what a tick has placed
+	blended          world.GlobalTransform
+	scratch          []float32 // weights, by target
+	pending          int       // instances left out this frame: an asset still loading
+	moving           bool      // an entity drawn has a previous pose unlike its current one
+	last             lastFrame
+	snapshot         viewportSnapshot
+	changes          instanceChanges
+	filmStep         time.Duration // of this extraction
+	skies            skies
+	extracted        uint64
+	textureID        func(assets.GUID) gfx.TextureID
+	desc             gfx.MaterialDesc // scratch for updateMaterial
 }
 
 // lastFrame is what the last frame's extraction read, for the change
@@ -263,21 +270,23 @@ type lastFrame struct {
 // New returns the plugin.
 func New(cfg Config) *Plugin {
 	p := &Plugin{
-		cfg:           cfg,
-		bound:         map[gfx.TextureID]bool{},
-		meshes:        map[uuid.UUID]*meshEntry{},
-		materials:     map[uuid.UUID]*materialEntry{},
-		textures:      map[assets.GUID]*textureEntry{},
-		impostors:     map[impostorKey]*impostorEntry{},
-		withMesh:      []core.ComponentID{gfx.MeshInstanceComponentID, world.GlobalTransformComponentID},
-		withLight:     []core.ComponentID{gfx.SceneLightComponentID, world.GlobalTransformComponentID},
-		withCamera:    []core.ComponentID{gfx.CameraComponentID, world.GlobalTransformComponentID},
-		withSun:       []core.ComponentID{gfx.SunComponentID, world.GlobalTransformComponentID},
-		withClothBody: []core.ComponentID{gfx.SceneClothColliderComponentID, world.GlobalTransformComponentID},
-		withFog:       []core.ComponentID{gfx.SceneFogComponentID, world.GlobalTransformComponentID},
-		withDecal:     []core.ComponentID{gfx.SceneDecalComponentID, world.GlobalTransformComponentID},
-		withPortal:    []core.ComponentID{gfx.ScenePortalComponentID, world.GlobalTransformComponentID},
-		withVideo:     []core.ComponentID{gfx.SceneVideoComponentID},
+		cfg:             cfg,
+		bound:           map[gfx.TextureID]bool{},
+		meshes:          map[uuid.UUID]*meshEntry{},
+		materials:       map[uuid.UUID]*materialEntry{},
+		textures:        map[assets.GUID]*textureEntry{},
+		impostors:       map[impostorKey]*impostorEntry{},
+		withMesh:        []core.ComponentID{gfx.MeshInstanceComponentID, world.GlobalTransformComponentID},
+		withLight:       []core.ComponentID{gfx.SceneLightComponentID, world.GlobalTransformComponentID},
+		withCamera:      []core.ComponentID{gfx.CameraComponentID, world.GlobalTransformComponentID},
+		withSun:         []core.ComponentID{gfx.SunComponentID, world.GlobalTransformComponentID},
+		withClothBody:   []core.ComponentID{gfx.SceneClothColliderComponentID, world.GlobalTransformComponentID},
+		withTracks:      []core.ComponentID{gfx.SceneTracksComponentID},
+		withTrackSource: []core.ComponentID{gfx.SceneTrackSourceComponentID, world.GlobalTransformComponentID},
+		withFog:         []core.ComponentID{gfx.SceneFogComponentID, world.GlobalTransformComponentID},
+		withDecal:       []core.ComponentID{gfx.SceneDecalComponentID, world.GlobalTransformComponentID},
+		withPortal:      []core.ComponentID{gfx.ScenePortalComponentID, world.GlobalTransformComponentID},
+		withVideo:       []core.ComponentID{gfx.SceneVideoComponentID},
 	}
 	p.visitMesh = p.drawMesh
 	p.visitLight = p.drawLight
@@ -285,6 +294,7 @@ func New(cfg Config) *Plugin {
 	p.visitSun = p.drawSun
 	p.visitFog = p.drawFog
 	p.visitClothBody = p.drawClothBody
+	p.visitTracks, p.visitTrackSource = p.drawTracks, p.drawTrackSource
 	p.visitDecal = p.drawDecal
 	p.visitPortal = p.drawPortal
 	p.visitVideo = p.playFilm
@@ -317,6 +327,8 @@ func RegisterComponents(app *core.App) error {
 		world.Define[gfx.SceneClipPlay](gfx.DefaultSceneClipPlay()),
 		world.Define[gfx.SceneCloth](gfx.DefaultSceneCloth()),
 		world.Define[gfx.SceneClothCollider](gfx.DefaultSceneClothCollider()),
+		world.Define[gfx.SceneTracks](gfx.DefaultSceneTracks()),
+		world.Define[gfx.SceneTrackSource](gfx.DefaultSceneTrackSource()),
 		world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()),
 		world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()),
 		world.Define[gfx.SceneVideo](gfx.DefaultSceneVideo()),
@@ -369,7 +381,7 @@ func (p *Plugin) Build(app *core.App) error {
 			Before: []string{"render.publish"},
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
 				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](), core.T[gfx.CapsuleShadow](), core.T[gfx.ScenePortal](), core.T[gfx.SceneScreen](), core.T[gfx.SceneVideo](),
-				core.T[gfx.SceneFogVolume](), core.T[gfx.SceneAir](), core.T[gfx.SceneAurora](), core.T[gfx.SceneSkyOptics](), core.T[gfx.SceneClouds](), core.T[gfx.SceneClipPlay](), core.T[gfx.SceneCloth](), core.T[gfx.SceneClothCollider](),
+				core.T[gfx.SceneFogVolume](), core.T[gfx.SceneAir](), core.T[gfx.SceneAurora](), core.T[gfx.SceneSkyOptics](), core.T[gfx.SceneClouds](), core.T[gfx.SceneClipPlay](), core.T[gfx.SceneCloth](), core.T[gfx.SceneClothCollider](), core.T[gfx.SceneTracks](), core.T[gfx.SceneTrackSource](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -647,6 +659,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.capsules = world.Read[gfx.CapsuleShadow](ctx, s)
 	p.plays = world.Read[gfx.SceneClipPlay](ctx, s)
 	p.clothes = world.Read[gfx.SceneCloth](ctx, s)
+	p.trackFields, p.trackSources = world.Read[gfx.SceneTracks](ctx, s), world.Read[gfx.SceneTrackSource](ctx, s)
 	p.clothBodies = world.Read[gfx.SceneClothCollider](ctx, s)
 	p.portals = world.Read[gfx.ScenePortal](ctx, s)
 	p.screens = world.Read[gfx.SceneScreen](ctx, s)
@@ -679,12 +692,14 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	s.Each(p.withLight, p.visitLight)
 	s.Each(p.withDecal, p.visitDecal)
 	s.Each(p.withPortal, p.visitPortal)
+	p.emitTracks(s)
 	p.flushColors()
 	p.packet, p.store = nil, nil
 	p.pictures = world.View[gfx.SceneImpostor, *gfx.SceneImpostor]{}
 	p.capsules = world.View[gfx.CapsuleShadow, *gfx.CapsuleShadow]{}
 	p.plays = world.View[gfx.SceneClipPlay, *gfx.SceneClipPlay]{}
 	p.clothes, p.clothBodies = world.View[gfx.SceneCloth, *gfx.SceneCloth]{}, world.View[gfx.SceneClothCollider, *gfx.SceneClothCollider]{}
+	p.trackFields, p.trackSources = world.View[gfx.SceneTracks, *gfx.SceneTracks]{}, world.View[gfx.SceneTrackSource, *gfx.SceneTrackSource]{}
 	p.portals = world.View[gfx.ScenePortal, *gfx.ScenePortal]{}
 	p.screens = world.View[gfx.SceneScreen, *gfx.SceneScreen]{}
 	p.videos = world.View[gfx.SceneVideo, *gfx.SceneVideo]{}

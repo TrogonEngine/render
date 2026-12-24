@@ -41,8 +41,9 @@ const (
 type displacedSurface struct {
 	amplitude, midlevel, scale float32
 	height                     gfx.TextureID
-	mapped                     bool // it has a normal map
-	second                     bool // the height uses the second UV set
+	mapped                     bool    // it has a normal map
+	second                     bool    // the height uses the second UV set
+	layer                      float32 // thickness of the ground that keeps tracks
 }
 
 type displacements struct {
@@ -76,6 +77,7 @@ type displacedKey struct {
 	submesh uint32
 	uv      int
 	texels  float32
+	cells   float32 // of the ground tracks, a unit of the mesh
 }
 
 type displacedBase struct {
@@ -114,6 +116,7 @@ type displacedDraw struct {
 	used     uint64
 	model    mgl32.Mat4
 	epoch    uint64 // of the views the levels are for
+	trails   uint64 // the version of the tracks it shows
 	pressure float32
 	levels   []uint8
 	next     []uint8
@@ -131,11 +134,22 @@ func (s *displacements) remember(id gfx.TextureID, w, h uint32) {
 // surface returns the relief of a material, or nil.
 func (s *displacements) surface(d *gfx.MaterialDesc) *displacedSurface {
 	g := d.Surface
-	if g == nil || g.Displacement == 0 || d.Textures.MetallicRoughness == 0 {
+	if g == nil {
 		return nil
 	}
+	layer := float32(0)
+	if g.Trail != nil && g.Trail.Relief {
+		layer = g.Trail.Depth
+	}
+	if g.Displacement == 0 || d.Textures.MetallicRoughness == 0 {
+		if layer == 0 {
+			return nil
+		}
+		s.used = true
+		return &displacedSurface{scale: 1, mapped: true, layer: layer}
+	}
 	s.used = true
-	return &displacedSurface{amplitude: g.Displacement, midlevel: g.Midlevel, scale: orOne(g.UVScale), height: d.Textures.MetallicRoughness,
+	return &displacedSurface{layer: layer, amplitude: g.Displacement, midlevel: g.Midlevel, scale: orOne(g.UVScale), height: d.Textures.MetallicRoughness,
 		mapped: d.Textures.Normal != 0, second: d.Textures.UV1&gfx.TexMetallicRoughness != 0}
 }
 
@@ -161,8 +175,8 @@ func (s *displacements) init(r *Renderer) error {
 		return gfx.ErrUnsupported
 	}
 	l := &r.limits
-	if l.MaxStorageBuffersPerShaderStage < 6 || l.MaxBindingsPerBindGroup < 9 {
-		return fmt.Errorf("%w: displacement needs six storage buffers", gfx.ErrUnsupported)
+	if l.MaxStorageBuffersPerShaderStage < 7 || l.MaxBindingsPerBindGroup < 10 {
+		return fmt.Errorf("%w: displacement needs seven storage buffers", gfx.ErrUnsupported)
 	}
 	if err := r.checkWorkgroup("displacement", 64, 1); err != nil {
 		return err
@@ -310,8 +324,11 @@ func (s *displacements) instance(r *Renderer, in *gfx.Instance, mat *material, i
 	if relief.second && m.extra {
 		uv = 12
 	}
+	if relief.amplitude == 0 && !r.trails.on {
+		return nil // there is no track to show
+	}
 	size, ok := s.sizes[relief.height]
-	if !ok { // a texture drawn by the GPU
+	if !ok && relief.height != 0 { // a texture drawn by the GPU
 		size = [2]uint32{1024, 1024}
 	}
 	// Moving vertices and a relief on them would need both in one pass.
@@ -319,7 +336,14 @@ func (s *displacements) instance(r *Renderer, in *gfx.Instance, mat *material, i
 		stats.Flat++
 		return nil
 	}
-	key := displacedKey{in.Mesh, in.Submesh, uv, relief.scale * float32(max(size[0], size[1]))}
+	key := displacedKey{mesh: in.Mesh, submesh: in.Submesh, uv: uv, texels: relief.scale * float32(max(size[0], size[1]))}
+	if relief.layer > 0 && r.trails.on {
+		// Keep one cut for sizes that differ by little.
+		axes, _ := stretch(&in.Transform)
+		if unit := max(axes[0], axes[1], axes[2]); unit > 0 && finite(unit) {
+			key.cells = float32(math.Exp2(math.Round(math.Log2(float64(unit) / r.trails.cell()))))
+		}
+	}
 	base := s.bases[key]
 	if base == nil {
 		var err error
@@ -374,6 +398,9 @@ func (s *displacements) instance(r *Renderer, in *gfx.Instance, mat *material, i
 	if d.model != in.Transform {
 		d.model, d.epoch = in.Transform, 0
 	}
+	if relief.layer > 0 && d.trails != r.trails.version {
+		d.trails, d.epoch, d.changed = r.trails.version, 0, true
+	}
 	d.index, d.used = i, s.frame
 	s.draws = append(s.draws, d)
 	return nil
@@ -407,7 +434,7 @@ func (s *displacements) start(r *Renderer, key displacedKey, m *mesh) (*displace
 		s.tasks = newDisplaceTasks(log)
 	}
 	return b, s.tasks.Go("prepare", func(context.Context) error {
-		done := newDisplacedMesh(wordsOf(vertices), words, key.uv, wordsOf(indices), key.texels)
+		done := newDisplacedMesh(wordsOf(vertices), words, key.uv, wordsOf(indices), key.texels, key.cells)
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		b.ready = done
@@ -485,7 +512,7 @@ func (s *displacements) fit(r *Renderer) error {
 		var total, points uint64
 		for _, d := range s.draws {
 			if d.epoch != s.epoch || d.pressure != s.pressure {
-				s.choose(d)
+				s.choose(r, d)
 			}
 			if d.raised {
 				v, t := d.base.mesh.size(d.levels)
@@ -509,7 +536,7 @@ func (s *displacements) fit(r *Renderer) error {
 	return nil
 }
 
-func (s *displacements) choose(d *displacedDraw) {
+func (s *displacements) choose(r *Renderer, d *displacedDraw) {
 	m := d.base.mesh
 	axes, rest := stretch(&d.model)
 	views := s.cameras[:0]
@@ -522,7 +549,16 @@ func (s *displacements) choose(d *displacedDraw) {
 	if len(d.next) != len(m.edges) {
 		d.next = make([]uint8, len(m.edges))
 	}
-	raised, changed := m.levels(views, axes, d.relief.amplitude, d.texels, displacedPixels*s.pressure, d.raised, d.levels, d.next)
+	var deep func(e *displacedEdge) float32
+	if t := &r.trails; d.relief.layer > 0 && t.on {
+		size := max(axes[0], axes[1], axes[2])
+		deep = func(e *displacedEdge) float32 {
+			w, m := &d.model, &e.mid
+			at := mgl32.Vec3{w[0]*m[0] + w[4]*m[1] + w[8]*m[2] + w[12], 0, w[2]*m[0] + w[6]*m[1] + w[10]*m[2] + w[14]}
+			return min(t.near(at, e.along.Len()*size/2+.05), 1.5*d.relief.layer) / size
+		}
+	}
+	raised, changed := m.levels(views, axes, d.relief.amplitude, d.texels, displacedPixels*s.pressure, d.raised, d.levels, d.next, deep)
 	d.levels, d.next = d.next, d.levels
 	d.raised, d.changed = raised, d.changed || changed
 	d.epoch, d.pressure = s.epoch, s.pressure
@@ -558,6 +594,11 @@ func (s *displacements) encode(r *Renderer, d *displacedDraw) error {
 	}
 	if d.mesh == 0 {
 		grown := max(d.relief.midlevel, 1-d.relief.midlevel) * d.relief.amplitude
+		if d.relief.layer > 0 {
+			// Rims may stand higher than the layer is deep.
+			axes, _ := stretch(&d.model)
+			grown += max(2*d.relief.layer, .3) / max(min(axes[0], axes[1], axes[2]), 1e-3)
+		}
 		var err error
 		if d.mesh, err = s.newMesh(r, d, grown); err != nil {
 			return err
@@ -587,6 +628,18 @@ func (s *displacements) encode(r *Renderer, d *displacedDraw) error {
 	}
 	params := gpuDisplace{Size: [4]uint32{uint32(points), uint32(triangles), uint32(len(base.faces)), uint32(base.words) | uint32(base.uv)<<8},
 		Height: mgl32.Vec4{d.relief.amplitude, d.relief.midlevel, d.relief.scale, normals}}
+	if d.relief.layer > 0 {
+		params.TrailArea, params.TrailInfo, params.TrailLook = r.trails.place()
+		params.TrailLook[1] = d.relief.layer
+		for i, row := range [3]*mgl32.Vec4{&params.ModelX, &params.ModelY, &params.ModelZ} {
+			*row = d.model.Row(i)
+		}
+		params.Up = d.model.Mat3().Inv().Mul3x1(mgl32.Vec3{0, 1, 0}).Vec4(0)
+	}
+	height := d.relief.height
+	if height == 0 {
+		height = r.shared.whiteLinear
+	}
 	var data [gpuDisplaceSize]byte
 	params.Encode(data[:])
 	if err := errors.Join(r.dev.WriteBuffer(d.params, 0, data[:]), r.dev.WriteBuffer(d.jobs, 0, jobs)); err != nil {
@@ -596,7 +649,7 @@ func (s *displacements) encode(r *Renderer, d *displacedDraw) error {
 		r.Defer(d.group.Resource())
 		d.group = 0
 		bind := displaceBindings{Displace: d.params, Base: b.vertices, Faces: b.faces, Welds: b.welds, Jobs: d.jobs,
-			Vertices: m.vbuf, Indices: m.ibuf, HeightTex: d.relief.height, HeightSampler: d.sampler}
+			Vertices: m.vbuf, Indices: m.ibuf, HeightTex: height, HeightSampler: d.sampler, LtcTable: r.shared.ltc}
 		if d.group, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "displace", Layout: s.layout, Entries: bind.entries()}); err != nil {
 			return err
 		}
@@ -621,9 +674,18 @@ func (s *displacements) newMesh(r *Renderer, d *displacedDraw, grown float32) (g
 		center: base.center, half: base.half.Add(mgl32.Vec3{grown, grown, grown}), radius: base.radius + grown}
 	id := gfx.MeshID(r.meshes.Insert(m))
 	if !r.cfg.DisableRayTracing {
-		r.rt.addMesh(id, base.lowered(d.relief.amplitude*d.relief.midlevel), nil, r.cfg.HardwareRayQueries, r.log)
+		r.rt.addMesh(id, base.lowered(d.relief.amplitude*d.relief.midlevel+d.sunk()), nil, r.cfg.HardwareRayQueries, r.log)
 	}
 	return id, nil
+}
+
+// sunk is how far below the mesh the deepest track is, in its units.
+func (d *displacedDraw) sunk() float32 {
+	if d.relief.layer == 0 {
+		return 0
+	}
+	axes, _ := stretch(&d.model)
+	return d.relief.layer / max(axes[0], axes[1], axes[2], 1e-3)
 }
 
 func (d *displacedDraw) free(r *Renderer) {

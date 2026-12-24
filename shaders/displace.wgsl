@@ -12,6 +12,16 @@
 struct Displace {
     size: vec4<u32>,    // vertices, triangles, jobs, words per vertex | the word of its UV << 8
     height: vec4<f32>,  // amplitude, midlevel, UV scale, has a normal map
+    // Ground tracks (trails.wgsl), the rows of the instance's transform, and
+    // a metre upwards in the space of the mesh. trail_look.y is the depth
+    // of the soft layer.
+    trail_area: vec4<f32>,
+    trail_info: vec4<u32>,
+    trail_look: vec4<f32>,
+    model_x: vec4<f32>,
+    model_y: vec4<f32>,
+    model_z: vec4<f32>,
+    up: vec4<f32>,
 }
 
 // One triangle of the mesh. Edge i runs from corner i to corner (i+1)%3,
@@ -49,6 +59,9 @@ struct DisplaceJob {
 @group(0) @binding(6) var<storage, read_write> indices: array<u32>;
 @group(0) @binding(7) var height_tex: texture_2d<f32>;
 @group(0) @binding(8) var height_sampler: sampler;
+@group(0) @binding(9) var<storage, read> ltc_table: array<vec4<u32>>;
+
+#include "trails.wgsl"
 
 // The buffers are words, not floats: a packed white is a NaN as a float.
 fn load3(vertex: u32, at: u32) -> vec3<f32> {
@@ -179,7 +192,15 @@ fn cs_vertices(@builtin(global_invocation_id) id: vec3<u32>) {
         p.mip = spacing_mip(job.ends >> 24u);
     }
     let h = height_at(p.uv, p.mip);
-    let position = p.position + p.normal * ((h - displace.height.y) * displace.height.x);
+    var position = p.position + p.normal * ((h - displace.height.y) * displace.height.x);
+    if (displace.trail_info.w != 0u) {
+        // Corners and edges that meet have the same place, so they find the
+        // same track. Its slope is left to the pixels.
+        let at = vec4<f32>(position, 1.0);
+        let world = vec3<f32>(dot(displace.model_x, at), dot(displace.model_y, at), dot(displace.model_z, at));
+        let track = trail_at(TrailMap(displace.trail_area, displace.trail_info, displace.trail_look), world, displace.trail_look.y);
+        position += displace.up.xyz * track.height;
+    }
 
     var normal = normalize(load3(v.x, 3u) * w.x + load3(v.y, 3u) * w.y + load3(v.z, 3u) * w.z);
     if (displace.height.w == 0.0) {

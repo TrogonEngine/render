@@ -138,6 +138,9 @@ struct Frame {
     flash_info: vec4<f32>, // x how many strikes light the clouds
     flashes: array<vec4<f32>, 8>, // two a strike: where it is, and its colour
     sky_ground: vec4<f32>, // linear colour of the sky below the horizon
+    trail_area: vec4<f32>, // ground tracks (trails.wgsl): XZ of the first cell's corner, cells per metre
+    trail_info: vec4<u32>, // where they are in ltc_table, the first cell's place, cells a side (0: none)
+    trail_look: vec4<f32>, // the height of the world's origin
 };
 
 // A material's parameters: bind group 2.

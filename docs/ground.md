@@ -49,3 +49,29 @@ Set `DoubleSided` on the material. Shadows, motion vectors and hardware ray trac
 In a scene, `gfx.cloth` beside a `gfx.mesh_instance` makes a sheet of its mesh. A box pins it to its entity, which can be a child of anything that moves. `gfx.cloth_collider` marks the bodies that push it.
 
 A sheet of 65 by 65 points takes about 0.4 ms for a frame of a sixtieth on an RTX 3070 Ti, and 0.7 ms with `SelfCollision`. A sheet that is not stepped stands still and costs nothing.
+
+## Tracks in snow, sand and mud
+
+A square of ground around the camera keeps what feet, wheels and bodies press into it. A material with a `TrailSurface` shows it: the surface sinks and its rims rise, with real shadows, and the pressed layer has a colour, roughness and wetness of its own.
+
+```go
+snow := &gfx.SurfaceGraph{Trail: &gfx.TrailSurface{Depth: .22, Relief: true, Tint: mgl32.Vec3{.86, .92, 1}, Roughness: .8}}
+
+var tracks render.TrailRecorder // one for the scene
+tracks.Move(&render.TrailSource{ID: 1, Shape: gfx.TrailFoot, At: sole, Heading: yaw, Half: mgl32.Vec2{.06, .15}, Depth: .1, Rim: .02}, seconds)
+
+packet.Trails = gfx.TrailField{Size: 25, Center: eye, Seconds: seconds, Fill: .001 / 60} // a millimetre of snow a minute
+tracks.Fill(packet)
+```
+
+The recorder prints a foot where it comes to rest, and draws an unbroken line under everything else, at any frame rate. `At` is a point on the ground as it is without tracks, since the renderer does not know your terrain. A game can fill `packet.TrailStamps` itself too. Stamps are numbered and used once, so a packet that is not drawn loses nothing.
+
+`Wall` says how steep the sides stand: 0.7 in dry sand, 1.5 in mud and 3 in snow. `Fill` levels a track with falling snow, and `Level` lets the wind take a share of it each second. The nodes `track` and `track_height` let a surface graph do more with a track, for example show the soil at its bottom.
+
+`Relief` uses the [displacement](materials.md#displacement) of the renderer, so it follows its limits: Vulkan, DX12 and Metal, a mesh without skin or targets, and at most 262,144 triangles. Give a large ground a grid of cells of a metre or less, as an edge gets 64 segments at most. The displaced mesh only replaces the original while tracks are near. Without `Relief` the tracks change the light and the material only. Rays see the ground `Depth` lower than it is, so that the floor of a track does not lie under it. Other backends show no tracks.
+
+The map has `Config.TrailGrid` cells a side, 1024 by default, with 8 bytes each. It is made when a packet first has a field. A field of 25 m has cells of 2.4 cm, which show a shoe but not its pattern. Tracks that leave the square are gone. A track is on one level: it does not show on a floor more than a metre above or below.
+
+In a scene, `gfx.tracks` makes the field around the camera, and `gfx.track_source` marks what presses. Put it on an entity at the sole of each foot or under each wheel.
+
+Two walkers, a ball and two wheels, with three materials that fill the picture, take 1.8 ms more on an RTX 3070 Ti at 1920x1080. The shading is 0.25 ms of that. The rest are half a million triangles of relief.

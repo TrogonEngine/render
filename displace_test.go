@@ -28,7 +28,7 @@ func boxMesh() *gfx.MeshData {
 
 func displacedBox(texels float32) *displacedMesh {
 	d := boxMesh()
-	return newDisplacedMesh(wordsOf(floatBytes(d.Vertices)), 12, 6, d.Indices, texels)
+	return newDisplacedMesh(wordsOf(floatBytes(d.Vertices)), 12, 6, d.Indices, texels, 0)
 }
 
 func TestDisplacedMeshIsClosed(t *testing.T) {
@@ -69,29 +69,29 @@ func TestDisplacedLevels(t *testing.T) {
 	levels := make([]uint8, len(m.edges))
 	last := uint64(math.MaxUint64)
 	for _, dist := range []float32{1.5, 4, 12, 40} {
-		visible, _ := m.levels(view(dist), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, levels)
+		visible, _ := m.levels(view(dist), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, levels, nil)
 		_, n := m.size(levels)
 		if !visible || n >= last {
 			t.Errorf("from %v m: visible %v, %d triangles after %d", dist, visible, n, last)
 		}
 		last = n
 	}
-	if visible, _ := m.levels(view(4000), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, levels); visible {
+	if visible, _ := m.levels(view(4000), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, levels, nil); visible {
 		t.Error("a relief of a fraction of a pixel is still drawn")
 	}
 	// Small steps of the camera leave the cut alone.
-	m.levels(view(4), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, levels)
+	m.levels(view(4), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, levels, nil)
 	next := make([]uint8, len(levels))
-	if _, changed := m.levels(view(4.02), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, true, levels, next); changed {
+	if _, changed := m.levels(view(4.02), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, true, levels, next, nil); changed {
 		t.Error("two centimetres change the cut")
 	}
-	if _, changed := m.levels(view(9), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, true, levels, next); !changed {
+	if _, changed := m.levels(view(9), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, true, levels, next, nil); !changed {
 		t.Error("five metres leave the cut as it was")
 	}
 	// A mesh made small and drawn large is cut like a large one.
 	var small [2]uint64
 	for i, axes := range []mgl32.Vec3{{1, 1, 1}, {2, 2, 2}} {
-		m.levels(view(8*axes[0]/2), axes, .1, 1024, 6, false, nil, next)
+		m.levels(view(8*axes[0]/2), axes, .1, 1024, 6, false, nil, next, nil)
 		_, small[i] = m.size(next)
 	}
 	if small[0] != small[1] {
@@ -99,8 +99,8 @@ func TestDisplacedLevels(t *testing.T) {
 	}
 	// A second camera close by adds triangles, it takes none away.
 	both := append(view(12), view(1.5)...)
-	m.levels(both, mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, next)
-	m.levels(view(1.5), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, levels)
+	m.levels(both, mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, next, nil)
+	m.levels(view(1.5), mgl32.Vec3{1, 1, 1}, .1, 1024, 6, false, nil, levels, nil)
 	for i := range next {
 		if next[i] < levels[i] {
 			t.Fatal("two cameras get a coarser edge than one")

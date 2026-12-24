@@ -74,6 +74,10 @@ type Config struct {
 	// GroundGrid reserves one square catchment (2..512 samples per side).
 	// Zero leaves the ground simulation off. Storms work independently.
 	GroundGrid int
+	// TrailGrid is the number of cells a side of the map of ground tracks
+	// ([gfx.TrailField]): a power of two from 128 to 4096, and 0 is
+	// [DefaultTrailGrid]. The first field makes the map, with 8 bytes a cell.
+	TrailGrid int
 	// RayReservoirs samples many-light reflections and filters the result.
 	// Temporal AA enables reuse across frames. Adds 32 bytes per trace cell.
 	RayReservoirs bool
@@ -329,6 +333,7 @@ type Renderer struct {
 	extras                    vertexExtras
 	lightExtras               lightExtras
 	displaced                 displacements
+	trails                    trailField
 	moon                      moonShadows
 	cull                      cullState   // cluster culling
 	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
@@ -1265,6 +1270,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		return err
 	}
 	if err := r.beginFogVolumes(p); err != nil {
+		return err
+	}
+	if err := r.trails.prepare(r, p); err != nil {
 		return err
 	}
 	r.prepareLightExtras(p)
@@ -2304,6 +2312,7 @@ func (r *Renderer) Close() error {
 		r.fidelity = nil
 	}
 	r.displaced.free(r)
+	r.trails.free(r)
 	r.cloths.free(r)
 	r.live.free(r)
 	r.portals.free(r)
