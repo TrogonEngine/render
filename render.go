@@ -401,6 +401,7 @@ type Renderer struct {
 	lastIncomp bool   // the last submitted frame did
 	capsules   capsuleState
 	air        airState
+	fogVolumes fogState
 	rayLights  rayLightExtras
 }
 
@@ -559,6 +560,8 @@ func (r *Renderer) init() error {
 			p.VertexLayouts = meshLayouts(b.name, programLayout(b.name), false)
 		} else if b.name == decalShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
+		} else if b.name == fogVolumeShader {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{fogVolumeLayout()}
 		} else if b.name == capsuleShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{capsuleVertexLayout()}
 		}
@@ -600,10 +603,12 @@ func (r *Renderer) init() error {
 			{passCull, cullPass{r}},
 			{gfx.PassOpaque, opaquePass{r}},
 			{passDecals, decalPass{r}},
+			{passFogVolumes, fogVolumePass{r}},
 			{passSkyAir, skyAirPass{r}},
 			{gfx.PassSky, skyPass{r}},
 			{passSkyVeil, skyVeilPass{r}},
 			{passFog, fogPass{r}},
+			{passFogDraw, fogDrawPass{r}},
 			{passParticleDepth, particleDepthPass{r}},
 			{gfx.PassTransparent, effectPass{r}},
 			{gfx.PassTransparent, transparentPass{r}},
@@ -1182,6 +1187,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			r.views[i].indirect.finish(r.stats.Frames, err == nil && !r.incomplete)
 			r.views[i].path.finish(r.stats.Frames, err == nil && !r.incomplete)
 			r.views[i].caustics.finish(r.stats.Frames, err == nil && !r.incomplete)
+			r.views[i].fogVolumes.finish(r.stats.Frames, err == nil)
 		}
 
 		// A failed or skipped frame submits nothing. Objects it deferred
@@ -1193,6 +1199,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 
 	r.outlines.ready = false
 	if err := r.growMoon(p); err != nil {
+		return err
+	}
+	if err := r.beginFogVolumes(p); err != nil {
 		return err
 	}
 	r.prepareLightExtras(p)
@@ -1957,6 +1966,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	if err := r.prepareSkyAir(p, v, t, i); err != nil {
+		return err
+	}
+	if err := r.prepareFogVolumes(p, v, t, i); err != nil {
 		return err
 	}
 	if err := r.preparePixelGI(t, i); err != nil {

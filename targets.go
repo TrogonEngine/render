@@ -206,6 +206,7 @@ type viewTargets struct {
 	frames          uint64
 	capsules        bool
 	air             airTargets
+	fogVolumes      fogTargets
 }
 
 // Check the destination even if tracing or culling was just enabled
@@ -530,6 +531,11 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	if err := r.bloomTargets(t, label, w, h); err != nil {
 		return err
 	}
+	if r.fogVolumes.wanted {
+		if err := t.fogVolumes.createAtlas(r, label); err != nil {
+			return err
+		}
+	}
 	pb := r.postBindings(t, r.shared.white)
 	if r.shared.airNoise != 0 {
 		pb.AirBuffer = r.shared.airNoise
@@ -638,6 +644,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	t.path.free(r)
 	t.caustics.free(r)
 	t.air.free(r)
+	t.fogVolumes.free(r)
 	if t.rtOut != 0 {
 		r.Defer(t.rtOut.Resource())
 		t.rtOut = 0
@@ -748,6 +755,10 @@ func (r *Renderer) postBindings(t *viewTargets, prompt gfx.TextureID) postPassBi
 	if smoke == 0 {
 		smoke = r.shared.ltc
 	}
-	return postPassBindings{SmokeVolume: smoke, LtcTable: r.shared.ltc, Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
+	atlas := r.shared.white
+	if t.fogVolumes.atlas != 0 {
+		atlas = t.fogVolumes.atlas
+	}
+	return postPassBindings{FogAtlas: atlas, SmokeVolume: smoke, LtcTable: r.shared.ltc, Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
 		AutoExposure: r.shared.white, AirBuffer: r.shared.white, FogDepth: t.depth, FogShadows: r.shared.shadowMap, FogCompare: r.shared.shadowSampler}
 }

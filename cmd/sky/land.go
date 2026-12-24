@@ -130,7 +130,7 @@ type set struct {
 	m                   testscene.Meshes
 	land, trees         gfx.MeshID
 	ground, water, wall gfx.MaterialID
-	shine, glow         gfx.MaterialID
+	shine, glow, pane   gfx.MaterialID
 	eye, at             vec
 	fov                 float32
 	seconds             float64
@@ -165,6 +165,10 @@ func newSet(r *render.Renderer) (*set, error) {
 		if *m.to, err = r.CreateMaterial(&gfx.MaterialDesc{Label: m.label, Params: m.p}); err != nil {
 			return nil, err
 		}
+	}
+	d := gfx.MaterialDesc{Label: "pane", Alpha: gfx.AlphaBlend, Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, .6}, Roughness: .3}}
+	if s.pane, err = r.CreateMaterial(&d); err != nil {
+		return nil, err
 	}
 	return s, nil
 }

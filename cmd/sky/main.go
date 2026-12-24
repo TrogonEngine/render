@@ -42,6 +42,7 @@ type shot func(s *set, p *gfx.FramePacket, on bool)
 
 var scenes = []scene{
 	{"01-atmosphere", 2, nil, []shot{airShot(-1), airShot(0), airShot(1), airShot(2), airShot(3), airShot(4)}},
+	{"02-fog-volumes", 2, nil, []shot{fogShot(0), fogShot(1), fogShot(2), fogShot(3)}},
 }
 
 // airShot is the bay under the physical atmosphere at some hour, or for -1
@@ -76,6 +77,79 @@ func airShot(which int) shot {
 			p.Environment.Sky = gfx.Sky{Zenith: vec{.055, .28, .65}, Horizon: vec{.4, .6, .78}, Ground: vec{.1, .1, .08}}
 			p.Environment.Daylight.SunRadius, p.Environment.Daylight.Haze = .01, .00004
 			p.Sun.Color = vec{2.3, 2.1, 1.9}
+		}
+	}
+}
+
+// fogShot is the hamlet at dawn without and with mist in patches, a night
+// street with lamps, and a glass pane and sparks among the volumes.
+func fogShot(which int) shot {
+	return func(s *set, p *gfx.FramePacket, on bool) {
+		s.bay(p)
+		on = on && which > 0
+		s.eye, s.at, s.fov = vec{-52, 24, 12}, vec{0, 12, -90}, .95
+		p.Environment.Air = gfx.Air{Density: 1, Haze: 1.5}
+		p.Environment.Daylight.StarAngle = .6
+		p.Sun = gfx.DirectionalLight{Direction: light(52, 9), Color: vec{2.6, 2.5, 2.4}, Shadows: true, ShadowDistance: 260}
+		p.Environment.Exposure = 1.5
+		p.Environment.FogVolumes = gfx.FogVolumeSettings{Anisotropy: .55, Distance: 400}
+		volume := func(shape gfx.FogShape, at, size vec, density float32) *gfx.FogVolume {
+			p.FogVolumes = append(p.FogVolumes, gfx.FogVolume{Shape: shape, Density: density, Color: vec{.96, .97, 1}, Edge: 4, Noise: .8, NoiseSize: 9,
+				Offset:    vec{float32(1.4 * s.seconds), 0, float32(.5 * s.seconds)},
+				Transform: mgl32.Translate3D(at[0], at[1], at[2]).Mul4(mgl32.Scale3D(size[0], size[1], size[2]))})
+			return &p.FogVolumes[len(p.FogVolumes)-1]
+		}
+		if which < 3 {
+			for i := range 26 {
+				x, z := -130+260*hash(i, 21), -10-190*hash(i, 22)
+				y := max(height(x, z), 0)
+				w := 34 + 34*hash(i, 23)
+				v := volume(gfx.FogSphere, vec{float32(x), float32(y) + 2, float32(z)}, vec{float32(w), 13, float32(w)}, .07)
+				v.Falloff = .16
+			}
+			v := volume(gfx.FogCylinder, vec{-20, 30, -86}, vec{9, 44, 9}, .16) // smoke of a chimney
+			v.Color, v.Edge, v.Falloff, v.Noise, v.NoiseSize = vec{.42, .4, .38}, 4, .035, 1, 6
+			v.Offset = vec{0, float32(3 * s.seconds), 0}
+		}
+		if which >= 2 {
+			// The moon stands where the sun was.
+			p.Moon = p.Sun
+			p.Moon.Direction, p.Moon.Color = light(40, 28), vec{.05, .06, .08}
+			p.Sun = gfx.DirectionalLight{Direction: light(200, -40), Color: vec{2.6, 2.5, 2.4}}
+			p.Environment.Exposure = 5
+		}
+		if which >= 2 {
+			for i := range 9 {
+				x, z := -64+15*float64(i), -34-50*hash(i, 31)
+				y := height(x, z)
+				at := vec{float32(x), float32(y + 6), float32(z)}
+				add(p, s.m.Cube, s.wall, vec{.05, .05, .05}, vec{at[0], at[1] - 3, at[2]}, vec{.12, 3, .12})
+				add(p, s.m.Sphere, s.glow, vec{1, 1, 1}, at, vec{.35, .35, .35})
+				l := gfx.Light{Position: at, Color: vec{1, .55, .2}, Intensity: 9, Range: 40, Volumetric: 1, Shadows: i < 2}
+				if i%3 == 2 {
+					l.Type, l.Direction, l.Inner, l.Outer, l.Intensity, l.Color = gfx.LightSpot, vec{.2, -1, .15}, .35, .6, 40, vec{.4, .7, 1}
+					l.Shadows = true
+				}
+				p.Lights = append(p.Lights, l)
+			}
+		}
+		if which == 3 {
+			s.eye, s.at, s.fov = vec{-30, 17, 0}, vec{0, 14, -60}, .95
+			v := volume(gfx.FogBox, vec{8, 17, -44}, vec{26, 18, 20}, .12)
+			v.Edge, v.Noise = 1.5, .4
+			v = volume(gfx.FogSphere, vec{-22, 17, -40}, vec{16, 16, 16}, .2)
+			v.Color, v.Edge = vec{.95, .5, .4}, 3
+			// Panes before, in and behind the box.
+			for i, z := range []float32{-28, -44, -60} {
+				add(p, s.m.Cube, s.pane, vec{.1, .5, .15}, vec{-1 + 9*float32(i), 17, z}, vec{3.4, 5, .05})
+			}
+			for i := range 60 {
+				p.Billboards = append(p.Billboards, gfx.Billboard{Position: vec{float32(-30 + 50*hash(i, 41)), float32(11 + 14*hash(i, 42)), float32(-25 - 45*hash(i, 43))},
+					HalfSize: mgl32.Vec2{.3, .3}, Color: mgl32.Vec4{4, 1.6, .3, 1}})
+			}
+		}
+		if !on {
+			p.FogVolumes = nil
 		}
 	}
 }

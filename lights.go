@@ -262,7 +262,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 					r.stats.Lights.ShadowOverflow++
 				}
 			}
-			if slot >= 0 && !r.cfg.VirtualShadows && l.Volumetric > 0 && !isArea(l) {
+			if slot >= 0 && !r.cfg.VirtualShadows && inFog(l) {
 				for j := uint32(0); j < f.FogLampCount; j++ {
 					if fogSources[j] == int(i) {
 						f.FogSlots[j/4][j%4] = uint32(slot) + 1
@@ -344,6 +344,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		}
 	}
 
+	t.fogVolumes.fillFrame(r, v)
 	f.Encode(r.frameData[:])
 }
 
@@ -404,7 +405,11 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	if r.low() {
 		limit = min(limit, 4)
 	}
-	return fillFogLamps(f, p.Lights, limit)
+	var reach float32
+	if r.fogVolumes.on {
+		reach = r.fogVolumes.reach
+	}
+	return fillFogLamps(f, p.Lights, limit, reach)
 }
 
 // fillProbes writes the packet's room probes into r.frame. A probe not

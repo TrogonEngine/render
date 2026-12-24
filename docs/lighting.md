@@ -20,7 +20,7 @@ Set `temperature` on a scene light or sun to tint its colour by a lamp's colour 
 
 A tube light (`gfx.LightTube`, `type: tube` on a scene light) is a glowing capsule: a neon sign, a strip lamp, a sabre. `Width` is its length, along the light's local X, and `Height` is its thickness. `Intensity` is what it sends straight out from its side, so the same tube made longer is not brighter far away. It lights all around, stretches its highlight along its length, and casts shadows from its centre with six faces, as soft as its outline is large. Something close to a long tube therefore has a shadow a little too hard along it.
 
-Reflections and both kinds of probe light take tubes. Water and decals see a two-sided rectangle of the same size, which has no light at its thin edge. Fog leaves tubes out, as it does the other area lights. Draw the glowing tube itself as an emissive mesh.
+Reflections and both kinds of probe light take tubes. Water and decals see a two-sided rectangle of the same size, which has no light at its thin edge. Fog takes tubes with `Volumetric` set, but leaves the other area lights out. Draw the glowing tube itself as an emissive mesh.
 
 ## Light channels
 
@@ -36,7 +36,7 @@ The first frame with a channel, a tube, a colour picture or a moon builds a seco
 
 Its shadow maps are extra layers of the shadow atlas, one per cascade: 64 MiB with four at 2048 texels. The atlas grows the first time a scene has a moon with shadows, which rebuilds the views once. Turn those shadows on while loading, not in the middle of a shot. A device that cannot hold the layers logs a warning and lights without them.
 
-Surfaces, lit particles, water glitter, reflections and both kinds of indirect light take the moon. It does not light clouds or volumetric fog, draw a disc in the sky, or cast contact shadows. Its shadows are always maps, also when the sun's are ray traced. Room probes leave out a moon that casts shadows, as they capture no map for it.
+Surfaces, lit particles, water glitter, reflections and both kinds of indirect light take the moon. It lights clouds and volumetric fog as the sun does, with its shadows. It does not draw a disc in an authored sky or cast contact shadows. Its shadows are always maps, also when the sun's are ray traced. Room probes leave out a moon that casts shadows, as they capture no map for it.
 
 ## Capsule shadows
 

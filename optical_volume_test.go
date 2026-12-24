@@ -30,7 +30,7 @@ func TestFogSelection(t *testing.T) {
 	for _, n := range []int{1, 4, 5, MaxVolumetricLights} {
 		f := gpuFrame{}
 		fillFog(&f, gfx.VolumetricFog{Density: .02})
-		ids := fillFogLamps(&f, lights, n)
+		ids := fillFogLamps(&f, lights, n, 0)
 		if f.FogLampCount != uint32(n) || ids[0] != len(lights)-1 {
 			t.Fatalf("budget %d: %v count %d", n, ids, f.FogLampCount)
 		}

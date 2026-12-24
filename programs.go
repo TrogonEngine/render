@@ -171,7 +171,7 @@ type layouts struct {
 	path, pathResolve, pixelGI, rtCompute, rtResolvePass, cullCompute          gfx.BindGroupLayoutID
 	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass, outlinePass   gfx.BindGroupLayoutID
 	particleLook, particleScene                                                gfx.BindGroupLayoutID
-	skyAir, skyAirDepth                                                        gfx.BindGroupLayoutID
+	skyAir, skyAirDepth, fogVolume                                             gfx.BindGroupLayoutID
 }
 
 func (l *layouts) create(dev gfx.Device) error {
@@ -186,7 +186,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
 		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()}, {&l.outlinePass, layoutOutlinePass()},
 		{&l.particleLook, layoutParticleLook()}, {&l.particleScene, layoutParticleScene()},
-		{&l.skyAir, layoutSkyAirPass()}, {&l.skyAirDepth, layoutSkyAirDepth()},
+		{&l.skyAir, layoutSkyAirPass()}, {&l.skyAirDepth, layoutSkyAirDepth()}, {&l.fogVolume, layoutFogVolumePass()},
 	} {
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
@@ -197,7 +197,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene, &l.skyAir, &l.skyAirDepth} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene, &l.skyAir, &l.skyAirDepth, &l.fogVolume} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -227,6 +227,7 @@ func builtinPrograms() []builtinProgram {
 	lensGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.lensPass} }
 	rtGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.rtResolvePass} }
 	causticGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.causticsDraw} }
+	postGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.postPass} }
 	airGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.skyAir} }
 	return []builtinProgram{
 		{LitShader, "lit.wgsl", "vs_main", "fs_main", meshGroups, true, litFeatures()},
@@ -298,6 +299,12 @@ func builtinPrograms() []builtinProgram {
 		}, false, []string{"GLASS"}},
 		{causticShader, "caustics.wgsl", "vs_main", "fs_main", causticGroups, false, nil},
 		{causticSplat, "caustics.wgsl", "vs_splat", "fs_splat", causticGroups, false, nil},
+		{fogVolumeShader, "fog_volume.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.fogVolume}
+		}, false, nil},
+		{fogLightShader, "fog_volume_light.wgsl", "vs_main", "fs_light", postGroups, false, nil},
+		{fogSumShader, "fog_volume_light.wgsl", "vs_main", "fs_sum", postGroups, false, nil},
+		{fogDrawShader, "fog_volume_light.wgsl", "vs_main", "fs_draw", postGroups, false, nil},
 		{skyAirShader, "sky_air_draw.wgsl", "vs_main", "fs_main", airGroups, false, nil},
 		{skyAirView, "sky_air_tables.wgsl", "vs_main", "fs_view", airGroups, false, nil},
 		{skyAirFar, "sky_air_tables.wgsl", "vs_main", "fs_far", airGroups, false, nil},

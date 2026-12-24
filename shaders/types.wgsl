@@ -128,6 +128,11 @@ struct Frame {
     moon_color: vec4<f32>, // w: twice the tangent of its angular radius
     moon_cascades: array<mat4x4<f32>,4>, // by the sun's slices
     air_veil: vec4<f32>, // what the physical sky's air at the camera takes from light a metre, w its falloff with height (air_media.wgsl)
+    fog_grid: vec4<f32>, // fog volumes: far edge of the first slice, slices per e-fold of distance, 1 when there are any, weight of the last frame's grid
+    fog_ambient: vec4<f32>, // the sky's light on them, w asymmetry
+    fog_shift: vec4<f32>, // where in its cell the grid is sampled, 0 to 1 per axis
+    fog_prior: mat4x4<f32>, // world to the clip space of the grid of the last frame
+    fog_prior_eye: vec4<f32>, // its camera
 };
 
 // A material's parameters: bind group 2.
@@ -266,6 +271,19 @@ struct ShadowFace {
 };
 struct ShadowTable {
     faces: array<ShadowFace,96>,
+};
+
+// A patch of fog (fog_volume.go).
+struct FogVolume {
+    inverse: mat4x4<f32>,  // world to the unit cube
+    fog: vec4<f32>,        // scattering, w extinction per metre
+    size: vec4<f32>,       // of the cube in metres, w its shape
+    look: vec4<f32>,       // edge, falloff, noise and 1 over the size of its clouds
+    offset: vec4<f32>,
+};
+
+struct FogVolumes {
+    volumes: array<FogVolume, 128>,
 };
 
 // Bind group 1 of the physically based sky (sky_air.wgsl). Lengths are in

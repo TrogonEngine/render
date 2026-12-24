@@ -30,10 +30,16 @@ fn surface_fog(clear: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 #ifdef TROGON_LIGHT_EXTRAS
     if (material.alpha.z < 0.0) { rgb = in_air(rgb, 1.0, world); }
 #endif
-    if (material.alpha.z >= 0.0 || frame.fog.x <= 0.0) { return rgb; }
-    let ray = world - frame.camera_pos.xyz;
-    let dir = normalize(ray);
-    return mix(rgb, fog_light(dir), fog_cover(dir, length(ray)));
+    if (material.alpha.z >= 0.0) { return rgb; }
+    if (frame.fog.x > 0.0) {
+        let ray = world - frame.camera_pos.xyz;
+        let dir = normalize(ray);
+        rgb = mix(rgb, fog_light(dir), fog_cover(dir, length(ray)));
+    }
+#ifdef TROGON_LIGHT_EXTRAS
+    rgb = in_volumes(rgb, 1.0, world);
+#endif
+    return rgb;
 }
 #ifdef SURFACE_DECALS
 #include "surface_decals.wgsl"

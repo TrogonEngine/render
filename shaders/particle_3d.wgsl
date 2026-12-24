@@ -412,6 +412,9 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
         }
         color = mix(color, through, fog_cover(dir, length(ray)));
     }
+#ifdef TROGON_LIGHT_EXTRAS
+    color = in_volumes(color, select(select(1.0, alpha, premultiplied), 0.0, additive), in.world);
+#endif
     if (frame.optical_blend != 0u && !additive) {
         if (premultiplied) { color /= max(alpha, 0.00001); }
         return optical_weight(color, alpha);

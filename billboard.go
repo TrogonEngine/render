@@ -313,7 +313,7 @@ func (p quadPass) Encode(ctx *gfx.PassContext) error {
 	c.BeginPass(p.r.viewPass(ctx))
 	defer c.EndPass()
 	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, t.litGroup)
+	c.SetBindGroup(1, p.r.blendedGroup(t, t.litGroup))
 	c.SetBindGroup(3, p.r.looks.sceneGroup(t))
 	base := len(p.r.order)
 	for _, run := range p.r.quadRuns {

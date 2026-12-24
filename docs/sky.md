@@ -17,3 +17,16 @@ These features add to the authored sky, fog and clouds of [ATMOSPHERE.md](../ATM
 Package `airlight` gives a game the same answers on the CPU: `New(air)` makes the tables, `Sunlight` is the colour of the sun at a place and `Look` is the light from a direction. A change of the air itself costs some 20 ms of processor time spread over all cores. Small changes happen in the background and show a few frames later.
 
 The tables, the sky and the veil took 0.1 ms at 1920x1080 on an RTX 3070 Ti. Mountains cast no shadow into the air: the haze in front of one glows toward a sun behind it. An `IBL` map turns the air off, as does a device without the built-in passes.
+
+## Fog volumes
+
+`FramePacket.FogVolumes` are patches of fog, smoke or dust: boxes, spheres and upright cylinders, placed and stretched by a transform. Each has its own density, colour, soft edge, thinning with height, and noise that moves with `Offset`. Pass the wind's velocity times the time as the offset, so that a replay looks the same.
+
+- The sun, the moon and the sky light them. So do the lights that have `Volumetric` set, tubes included. All of them keep the shadows they cast.
+- The sky's light knows no walls. Set `Environment.FogVolumes.Indoors` for rooms and caves.
+- Glass, particles and other blended surfaces show the fog in front of them. So does the frame's other fog.
+- A view draws the nearest `gfx.MaxFogVolumes` up to `Distance`. The rest are counted in `Stats.FogVolumes`.
+
+The fog is worked out on a grid of 160 by 90 by 64 cells that grow with distance. A cell is about a tenth as deep as it is far away. An edge or a cloud smaller than a cell is blurred, and the shadow of a thin post far away is lost. The light of the last frames is blended in, so a light that goes out fades from the fog over some ten frames.
+
+28 volumes took 0.3 ms at 1920x1080 on an RTX 3070 Ti, most of it the same for one volume. The grid takes 30 MB per view from the first volume on. Reflections, ray-traced or not, do not show the volumes. A sun with ray-traced shadows lights them without shadows. Water and materials with a shader of their own are drawn over them without fog.
