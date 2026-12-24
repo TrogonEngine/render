@@ -101,6 +101,9 @@ func (p *Plugin) rebuildAfterLoss(app *core.App) error {
 	}
 	// These settings contain no device handles.
 	r.post, r.cfg.ToneCurve, r.cfg.PixelGI = p.r.post, p.r.cfg.ToneCurve, p.r.cfg.PixelGI
+	if err := r.shared.images.carry(r, &p.r.shared.images); err != nil {
+		return fmt.Errorf("render: light images: %w", errors.Join(err, r.Close()))
+	}
 	p.r = r
 	app.SetResource[gfx.Renderer](r)
 	return nil

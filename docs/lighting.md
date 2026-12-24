@@ -28,13 +28,25 @@ Light channels say which lights reach which objects: a hero light that leaves th
 
 An object outside a light's channels also casts none of its shadows. Reflections, per-pixel indirect light and the reference tracer light what their rays hit by the same rule. These ignore channels: ray-traced shadows (an object still blocks them), dynamic light probes, contact shadows, fog, water, particles and decals, which every light reaches.
 
-The first frame with a channel or a tube builds a second variant of the materials in use, in the background. Until it is ready, every light reaches everything and a tube shines as a two-sided rectangle. Other scenes pay nothing. A shadow map that leaves objects out is culled on the CPU.
+The first frame with a channel, a tube or a colour picture builds a second variant of the materials in use, in the background. Until it is ready, every light reaches everything and a tube shines as a two-sided rectangle. Other scenes pay nothing. A shadow map that leaves objects out is culled on the CPU.
 
 ## Projected light
 
 For a spot image, use `render.ProjectImage` with a Go image. For an IES Type C fixture, use `render.ParseIES` with the file bytes. It accepts `TILT=NONE` and returns a normalized distribution plus its peak candela. Use that peak as the initial light intensity. Rotationally symmetric, quadrant, half-circle and full-circle profiles are supported.
 
 Pass up to 64 distributions to `render.Config.Projectors` before creating a renderer. On a packet light, set `Projector` to the one-based index. Zero selects ordinary lighting. The raster PBR pass samples the 256 × 256 scalar distribution. The full map is specific to this pass. Keep the simple profile or pattern for other passes where appropriate.
+
+## Colour pictures and screens
+
+A light can also send out a colour picture, still or moving: a slide, a stained-glass window, a television. Give the pictures to `render.Config.LightImages` and set `Image` on the light, counted from one. Spots throw it over their cone, upright. Point lights throw it all around as a panorama whose bottom edge is where the light points. Rectangles and discs show it on their face, so a screen lights the floor in front of it with the colours of its nearest part, and a polished floor mirrors the picture. A spot's or point light's scalar `Projector` multiplies its picture. Tubes ignore it.
+
+`render.NewLightImage` cuts an image into the frames of a flipbook and converts them to linear light. A frame is a square of 16 to 256 texels, stretched over the light. `FPS` plays it in a loop and `Smooth` fades between frames; `Renderer.ShowLightImage` sets the frame by hand. For a video or a live screen, replace a frame with `Renderer.UpdateLightImage`, which filters it on the CPU. The pictures may be brighter than one, so that a sun on a screen glows. They take 4 bytes a texel and a third more for the blurred levels, 64 MiB at most.
+
+On a screen, the light's colour comes from one blurred look at the picture, as in Heitz's method for textured polygonal lights. It follows smooth pictures closely. Next to a hard edge between two strong colours it mixes them a little too much.
+
+Surfaces, lit particles and volumetric fog show the picture. Reflections, dynamic light probes, water and decals get its average colour. The glowing screen itself is an ordinary emissive mesh with the same picture.
+
+`go run ./cmd/lights -out captures` draws every kind of light on this page next to the same scene without it.
 
 ## Sampling lights in mirrors
 

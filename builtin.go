@@ -612,7 +612,7 @@ func (tonemapPass) OwnTargets() bool { return true }
 
 func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 	r, t := p.r, p.r.cur
-	pipe, ok, failed := r.ready(r.tonemapKey(t.outFormat))
+	pipe, ok, failed := r.ready(r.fogLightKey(r.tonemapKey(t.outFormat)))
 	if failed {
 		return errBuiltinFailed
 	}
@@ -650,7 +650,7 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	if r.spatial() {
-		input, ready, failed := r.ready(r.edgeInputKey())
+		input, ready, failed := r.ready(r.fogLightKey(r.edgeInputKey()))
 		if failed {
 			return errBuiltinFailed
 		}

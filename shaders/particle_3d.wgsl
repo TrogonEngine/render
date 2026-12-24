@@ -310,6 +310,14 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
                 slot = slot + f32(local_shadow_face(-d, spot, lights[k].cone.x));
                 atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
             }
+#ifdef TROGON_LIGHT_EXTRAS
+            let picture = light_picture(k);
+            if (picture > 0u) {
+                atten = max(atten, 0.0);
+                sum = sum + lights[k].color_shadow.rgb * projected_image(lights[k], picture, dir, picture_pixel(world, sqrt(dist2))) * atten;
+                continue;
+            }
+#endif
             sum = sum + lights[k].color_shadow.rgb * max(atten, 0.0);
         }
     }

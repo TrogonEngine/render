@@ -353,6 +353,7 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	}
 	f.SunDir = dir.Vec4(0)
 	f.SunColor = p.Sun.Color.Vec4(p.Sun.Ambient)
+	f.LightExtra[0] = r.shared.images.offset
 	f.LightExtra[1] = uint32(unshared(p.Sun.Channels))
 	fillDaylight(f, &p.Environment)
 	fillFog(f, p.Environment.Fog)
@@ -427,6 +428,7 @@ func (r *Renderer) fillProbes(p *gfx.FramePacket) {
 // two-sided rectangle with a mark (tube_geometry.wgsl) and its area is that
 // of its outline from the side.
 func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
+	slot += float32(l.Image) / 128
 	g.PositionRange = l.Position.Vec4(effectiveRange(l))
 	if isArea(l) {
 		front, right, up := areaFrame(l)

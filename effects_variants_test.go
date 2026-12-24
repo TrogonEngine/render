@@ -40,6 +40,17 @@ func applyEffectsVariant(p *gfx.FramePacket, variant string) {
 			p.Looks[i].Flipbook = gfx.Flipbook{Blend: true}
 			p.Looks[i].Soft = .5
 		}
+	case "light-extras":
+		p.Elapsed = 1. / 60
+		for i := range p.Lights {
+			l := &p.Lights[i]
+			l.Channels = uint8(i%3) << 1
+			if i%2 == 0 {
+				l.Type, l.Width, l.Height = gfx.LightTube, .8, .1
+			} else {
+				l.Image = 1
+			}
+		}
 	case "area", "area-shadows":
 		for i := range p.Lights {
 			l := &p.Lights[i]

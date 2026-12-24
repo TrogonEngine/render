@@ -1,7 +1,5 @@
-// Only the Z component of the arc's form factor contributes to the integral.
-// For unit vectors a and b, th approximates acos(dot(a,b)) / sin(acos(dot(a,b))) / 2pi.
-fn ltc_edge(a: vec3<f32>, b: vec3<f32>) -> f32 {
-    let x = dot(a, b);
+// For x the cosine of an angle, approximates acos(x) / sin(acos(x)) / 2pi.
+fn ltc_angle(x: f32) -> f32 {
     let y = abs(x);
     let p = 0.8543985 + (0.4965155 + 0.0145206 * y) * y;
     let q = 3.4175940 + (4.1616724 + y) * y;
@@ -9,7 +7,12 @@ fn ltc_edge(a: vec3<f32>, b: vec3<f32>) -> f32 {
     if (x <= 0.0) {
         th = 0.5 * inverseSqrt(max(1.0 - x * x, 1e-7)) - th;
     }
-    return (a.x * b.y - a.y * b.x) * th;
+    return th;
+}
+
+// Only the Z component of the arc's form factor contributes to the integral.
+fn ltc_edge(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    return (a.x * b.y - a.y * b.x) * ltc_angle(dot(a, b));
 }
 
 // The camera and reflected hits share the receiver frame. Generate corners

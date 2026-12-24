@@ -2422,6 +2422,7 @@ func layoutPostPass() gfx.BindGroupLayoutDesc {
 		{Binding: 7, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 		{Binding: 8, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 		{Binding: 9, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 10, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
 	}}
 }
 
@@ -2437,6 +2438,7 @@ type postPassBindings struct {
 	AirBuffer    gfx.TextureID // @binding(7) air_buffer: texture_2d<f32>
 	AutoExposure gfx.TextureID // @binding(8) auto_exposure: texture_2d<f32>
 	SmokeVolume  gfx.BufferID  // @binding(9) smoke_volume: array<vec4<f32>, 0>
+	LtcTable     gfx.BufferID  // @binding(10) ltc_table: array<vec4<u32>, 0>
 }
 
 // entries returns the bind-group entries, in binding order.
@@ -2452,6 +2454,7 @@ func (r *postPassBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 7, Texture: r.AirBuffer},
 		{Binding: 8, Texture: r.AutoExposure},
 		{Binding: 9, Buffer: r.SmokeVolume, Size: 0},
+		{Binding: 10, Buffer: r.LtcTable, Size: 0},
 	}
 }
 

@@ -130,6 +130,9 @@ func (r *Renderer) viewKey(p *gfx.FramePacket, revision uint64) residentViewKey 
 	if v := p.Environment.Irradiance; v != nil {
 		k.irradiance = v.Version
 	}
+	if r.shared.images.playing(p) {
+		k.grain = p.Frame
+	}
 	for i := range p.Views {
 		if p.Views[i].Lens.Grain > 0 {
 			k.grain = p.Frame

@@ -1,6 +1,8 @@
 package render
 
 import (
+	"math"
+
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/dynamicgi/windfield"
@@ -97,7 +99,11 @@ func fillFogLamps(f *gpuFrame, lights []gfx.Light, limit int) (sources [MaxVolum
 		}
 		scores[at] = score
 		sources[at] = i
-		encodeLight(&f.FogLamps[at], l, gain)
+		encodeLight(&f.FogLamps[at], l, 0)
+		f.FogLamps[at].ColorShadow[3] = gain
+		if l.Image > 0 {
+			f.FogLamps[at].DirectionType[3] = float32(math.Trunc(float64(f.FogLamps[at].DirectionType[3]))) + float32(l.Image)/256
+		}
 		f.FogLampCount = min(uint32(limit), f.FogLampCount+1)
 	}
 	return sources

@@ -9,7 +9,7 @@ struct Light {
     // 1 spot, 2 rectangle, 4 disc, plus 1 for a two-sided area light, 3.25
     // a tube, plus in 1/1024ths the light channels it is not in
     direction_type: vec4<f32>,
-    color_shadow: vec4<f32>,   // rgb colour (an area light's radiance), w shadow slot (-1: none)
+    color_shadow: vec4<f32>,   // rgb colour (an area light's radiance), w shadow slot (-1: none), plus its picture in 1/128ths
     // spot: x cos(outer), y 1/(cos(inner)-cos(outer)); area: xyz the right
     // half side (the disc's radius along it), w the up half side's length;
     // tube: xyz from its centre to its tip, w its radius
@@ -123,7 +123,7 @@ struct Frame {
     storms: array<vec4<f32>,4>,
     precipitation: array<vec4<f32>,4>,
     water_light: vec4<f32>, // caustic gain, rain intensity, puddle reflection gain
-    light_extra: vec4<u32>, // y: the light channels the sun is not in (light_extras.wgsl)
+    light_extra: vec4<u32>, // x: the table of light pictures in ltc_table, y: the light channels the sun is not in (light_extras.wgsl)
 };
 
 // A material's parameters: bind group 2.

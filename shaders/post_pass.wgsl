@@ -9,3 +9,5 @@
 @group(1) @binding(7) var air_buffer: texture_2d<f32>;
 @group(1) @binding(8) var auto_exposure: texture_2d<f32>; // one texel, in EV (LENS)
 @group(1) @binding(9) var<storage,read> smoke_volume: array<vec4<f32>>;
+// The lighting tables, for the pictures of lights in the fog (light_image.wgsl).
+@group(1) @binding(10) var<storage,read> ltc_table: array<vec4<u32>>;

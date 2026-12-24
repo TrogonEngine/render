@@ -327,6 +327,16 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
     }
     let polygon = area_shape(to, right, up, kind, n, v);
     let fit = ltc_fit(rough, dot(n, v));
+#ifdef TROGON_LIGHT_EXTRAS
+    let picture = light_picture(k);
+    if (picture > 0u) {
+        let level = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+        let shine = area_picture(fit.minv, polygon, front, picture) * (f0 * fit.lobe.x + (vec3<f32>(1.0) - f0) * fit.lobe.y) * (vec3<f32>(1.0) + recovered);
+        let wash = diffuse * area_picture(level, polygon, front, picture);
+        let color = lights[k].color_shadow.rgb * window;
+        return vec4<f32>(color * (wash + shine), skin_luma(color * wash));
+    }
+#endif
     let spec = area_form_factor(fit.minv, polygon, front) * (f0 * fit.lobe.x + (vec3<f32>(1.0) - f0) * fit.lobe.y) * (vec3<f32>(1.0) + recovered);
     let diff = area_form_factor(mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0)), polygon, front);
     let light = lights[k].color_shadow.rgb;
@@ -373,6 +383,13 @@ fn point_lobes(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     if (atten <= 0.0) {
         return vec4<f32>(0.0);
     }
+#ifdef TROGON_LIGHT_EXTRAS
+    let picture = light_picture(k);
+    if (picture > 0u) {
+        let color = lights[k].color_shadow.rgb * projected_image(lights[k], picture, dir, picture_pixel(world, sqrt(dist2)));
+        return shade_scatter(n, v, dir, color * atten, diffuse, f0, rough, scatter, layers);
+    }
+#endif
     return shade_scatter(n, v, dir, lights[k].color_shadow.rgb * atten, diffuse, f0, rough, scatter, layers);
 }
 

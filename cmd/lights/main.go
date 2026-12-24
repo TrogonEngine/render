@@ -39,6 +39,8 @@ type scene struct {
 }
 
 var scenes = []scene{
+	{name: "01-projector", setup: slides, frame: projector},
+	{name: "02-screen", setup: slides, frame: screen},
 	{name: "03-tubes", frame: tubes},
 	{name: "04-channels", frame: channels},
 	{name: "07-kelvin", frame: kelvin},
@@ -49,7 +51,8 @@ type set struct {
 	r                                 *render.Renderer
 	m                                 testscene.Meshes
 	paint, satin, gloss, metal, stone gfx.MaterialID
-	rod                               gfx.MeshID
+	rod, pane                         gfx.MeshID
+	film                              gfx.MaterialID
 	glow                              map[vec]gfx.MaterialID
 	eye, at                           vec
 	fov                               float32
@@ -154,6 +157,139 @@ func channels(s *set, p *gfx.FramePacket, on bool) {
 			p.Instances[i].Channels = 3
 		}
 	}
+}
+
+// slides are the pictures of the scenes: a stained-glass window, and a
+// flipbook of a sunset on a screen.
+func slides(cfg *render.Config) {
+	glass := &render.LightImage{Size: 256, Frames: [][]float32{paint(256, stained)}}
+	film := &render.LightImage{Size: 128, FPS: 8, Smooth: true}
+	const frames = 8
+	for f := range frames {
+		film.Frames = append(film.Frames, paint(128, func(x, y float64) vec { return sunset(x, y, float64(f)/frames) }))
+	}
+	cfg.LightImages = []*render.LightImage{glass, film}
+}
+
+// paint fills a picture from a function over the unit square, with sixteen
+// samples a texel.
+func paint(size int, at func(x, y float64) vec) []float32 {
+	const n = 4
+	px := make([]float32, 0, size*size*3)
+	for i := range size * size {
+		var sum vec
+		for j := range n * n {
+			sum = sum.Add(at((float64(i%size)+(float64(j%n)+.5)/n)/float64(size), (float64(i/size)+(float64(j/n)+.5)/n)/float64(size)))
+		}
+		px = append(px, sum[0]/(n*n), sum[1]/(n*n), sum[2]/(n*n))
+	}
+	return px
+}
+
+// stained is a rose window: rings of panes between leads.
+func stained(x, y float64) vec {
+	panes := []vec{{.95, .05, .04}, {.04, .2, .95}, {1, .6, .04}, {.03, .55, .16}, {.9, .85, .6}}
+	rad, turn := math.Hypot(2*x-1, 2*y-1), math.Atan2(2*y-1, 2*x-1)/(2*math.Pi)+.5
+	ring, count := 0, 1.
+	switch {
+	case rad > .92:
+		return vec{}
+	case rad > .55:
+		ring, count = 2, 16
+	case rad > .2:
+		ring, count = 1, 8
+	}
+	cell := math.Floor(turn * count)
+	lead := min(math.Abs(rad-.2), math.Abs(rad-.55), math.Abs(rad-.92))
+	if count > 1 {
+		f := turn*count - cell
+		lead = min(lead, min(f, 1-f)/count*2*math.Pi*rad)
+	}
+	if lead < .016 {
+		return vec{}
+	}
+	return panes[(2*ring+int(cell)*(ring+1))%len(panes)]
+}
+
+// sunset is a sun over the sea, its path broken by waves that move with t.
+func sunset(x, y, t float64) vec {
+	if y > .66 {
+		if math.Abs(x-.34) < .05+.12*(y-.66) && math.Sin(90*y+2*math.Pi*t+5*x) > .1 {
+			return vec{4, 1.7, .4}
+		}
+		return vec{.02, .16, .22}
+	}
+	if math.Hypot((x-.34)*1.78, y-.52) < .114 {
+		return vec{9, 5, 1.6}
+	}
+	v := float32(y)
+	return vec{.05, .12, .5}.Mul(1 - v).Add(vec{1.6, .5, .12}.Mul(v * v * 2.2))
+}
+
+// projector throws the stained glass through a hazy room, or white light.
+func projector(s *set, p *gfx.FramePacket, on bool) {
+	s.eye, s.at, s.fov = vec{-3.6, 2.2, 5.6}, vec{.5, 1.3, -1.6}, .85
+	s.room(p)
+	s.figure(p, s.paint, vec{.8, .8, .8}, -1.1, -2.2)
+	s.figure(p, s.gloss, vec{.75, .75, .75}, 2.6, -2.4)
+	p.Sun = gfx.DirectionalLight{Color: vec{.01, .012, .02}, Ambient: 1}
+	p.Environment.Fog = gfx.VolumetricFog{Density: .035, Distance: 14, Steps: 40, Color: vec{.004, .005, .008}}
+	p.Environment.HalfResolutionAtmosphere = true
+	l := gfx.Light{Type: gfx.LightSpot, Position: vec{4.6, 4.6, 2.6}, Direction: vec{-4.0, -3.4, -5.6}, Color: vec{1, .95, .86},
+		Intensity: 70, Range: 18, Inner: .40, Outer: .43, Shadows: true, Volumetric: 1.1}
+	if on {
+		l.Image, l.Intensity = 1, 170
+	}
+	p.Lights = append(p.Lights, l)
+}
+
+// screen is a large display that lights the room with its picture, or with
+// its average colour.
+func screen(s *set, p *gfx.FramePacket, on bool) {
+	s.eye, s.at, s.fov = vec{0, 2.0, 6.2}, vec{0, 1.35, -1}, .8
+	s.room(p)
+	s.figure(p, s.paint, vec{.8, .8, .8}, -2.4, -1.6)
+	s.figure(p, s.metal, vec{.9, .9, .9}, 2.4, -1.6)
+	p.Sun = gfx.DirectionalLight{Color: vec{.012, .012, .016}, Ambient: 1}
+	const w, h = 4.4, 2.475
+	at := vec{0, 1.75, -4.4}
+	add(p, s.m.Cube, s.satin, vec{.03, .03, .03}, at.Sub(vec{0, 0, .1}), vec{w/2 + .06, h/2 + .06, .05})
+	l := gfx.Light{Type: gfx.LightRect, Position: at, Direction: vec{0, 0, 1}, Width: w, Height: h, Color: vec{.75, .5, .35}, Intensity: 11, Range: 18, Shadows: true}
+	face := s.lamp(vec{.75, .5, .35})
+	if on {
+		l.Image, l.Color, face = 2, vec{1, 1, 1}, s.film
+	}
+	p.Instances = append(p.Instances, gfx.Instance{Mesh: s.pane, Material: face, Color: mgl32.Vec4{1, 1, 1, 1},
+		Transform: mgl32.Translate3D(at[0], at[1], at[2]).Mul4(mgl32.Scale3D(w, h, 1))})
+	p.Lights = append(p.Lights, l)
+}
+
+// filmFace uploads the screen's picture and the pane that shows it.
+func (s *set) filmFace(im *render.LightImage) (err error) {
+	if s.pane, err = s.r.CreateMesh(&gfx.MeshData{Label: "pane", Format: gfx.MeshPosNormalUVTangent, Indices: []uint32{0, 1, 2, 0, 2, 3}, Vertices: []float32{
+		-.5, -.5, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1,
+		.5, -.5, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1,
+		.5, .5, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1,
+		-.5, .5, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+	}}); err != nil {
+		return err
+	}
+	const peak = 9
+	px := make([]byte, 0, im.Size*im.Size*4)
+	for i, v := range im.Frames[0] {
+		px = append(px, byte(255*math.Pow(float64(v)/peak, 1/2.2)+.5))
+		if i%3 == 2 {
+			px = append(px, 255)
+		}
+	}
+	tex, err := s.r.UploadTexture(&gfx.TextureData{Label: "film", Width: uint32(im.Size), Height: uint32(im.Size), Format: gfx.FormatRGBA8UnormSRGB, Mips: [][]byte{px}})
+	if err != nil {
+		return err
+	}
+	d := gfx.MaterialDesc{Label: "film", NoCastShadows: true, Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{0, 0, 0, 1}, Roughness: .3, Emissive: vec{peak, peak, peak}.Mul(.6)}}
+	d.Textures.Emissive = tex
+	s.film, err = s.r.CreateMaterial(&d)
+	return err
 }
 
 // tubes lights a set with three neon tubes, or with the point lights that
@@ -280,6 +416,9 @@ func open(sc *scene) (*set, func() error, error) {
 		return nil, nil, errors.Join(err, done())
 	}
 	s, err := newSet(r)
+	if err == nil && len(cfg.LightImages) > 1 {
+		err = s.filmFace(cfg.LightImages[1])
+	}
 	if err != nil {
 		return nil, nil, errors.Join(err, done())
 	}

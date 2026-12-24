@@ -289,7 +289,7 @@ func (r *Renderer) lensPost(t *viewTargets) (pipe gfx.PipelineID, group gfx.Bind
 		key = r.edgeInputKey()
 	}
 	key.Features |= tonemapLens
-	pipe, ok, failed := r.optional(key)
+	pipe, ok, failed := r.optional(r.fogLightKey(key))
 	if failed {
 		return 0, 0, false, errBuiltinFailed
 	}

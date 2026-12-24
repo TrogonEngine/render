@@ -1,4 +1,7 @@
 #include "photometry.wgsl"
+#ifdef TROGON_LIGHT_EXTRAS
+#include "light_image.wgsl"
+#endif
 #include "local_shadow_face.wgsl"
 #include "daylight.wgsl"
 #include "cloud_shadow.wgsl"
@@ -90,6 +93,17 @@ fn local_fog(p:vec3<f32>,eye_ray:vec3<f32>,g:f32)->vec3<f32>{
             window*=clamp((dot(-dir,light.direction_type.xyz)-light.cone.x)*light.cone.y,0.0,1.0);
         }
         let phase=(1.0-g*g)/pow(max(0.01,1.0+g*g-2.0*g*dot(eye_ray,dir)),1.5);
+#ifdef TROGON_LIGHT_EXTRAS
+        // fillFogLamps adds the picture to the type in 1/256ths. A beam is
+        // smooth along the eye ray: a sixty-fourth of it is sharp enough.
+        let picture=u32(fract(light.direction_type.w)*256.0+0.5);
+        if picture>0u {
+            if window<=0.0 {continue;}
+            sum+=fog_local_visibility(i,p,delta)*light.color_shadow.rgb*projected_image(light,picture,dir,0.03125)*
+                (light.color_shadow.w*window*window*phase*beam_attenuation(light,dir)/max(0.04,d2));
+            continue;
+        }
+#endif
         sum+=fog_local_visibility(i,p,delta)*light.color_shadow.rgb*(light.color_shadow.w*window*window*phase*beam_attenuation(light,dir)/max(0.04,d2));
     }
     return sum;

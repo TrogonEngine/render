@@ -37,10 +37,14 @@ func TestExtractAreaLight(t *testing.T) {
 	e[world.GlobalTransformComponentID].(*world.GlobalTransform).Rotation = mgl32.QuatRotate(-math.Pi/2, mgl32.Vec3{1, 0, 0})
 	disc := gfx.DefaultSceneLight()
 	disc.Type, disc.Color, disc.Temperature = 3, mgl32.Vec3{1, .5, 1}, 2700
+	disc.Image, disc.Projector = 3, 2
 	s.at(mgl32.Vec3{}, gfx.SceneLightComponentID, &disc)
+	tube := gfx.DefaultSceneLight()
+	tube.Type = 4
+	s.at(mgl32.Vec3{}, gfx.SceneLightComponentID, &tube)
 	out := &gfx.FramePacket{}
 	p.draw(nil, nil, s, out)
-	if len(out.Lights) != 2 {
+	if len(out.Lights) != 3 {
 		t.Fatalf("%d lights", len(out.Lights))
 	}
 	got := out.Lights[0]
@@ -48,8 +52,11 @@ func TestExtractAreaLight(t *testing.T) {
 		got.Direction.Sub(mgl32.Vec3{0, -1, 0}).Len() > 1e-5 || got.Up.Sub(mgl32.Vec3{0, 0, -1}).Len() > 1e-5 {
 		t.Errorf("rectangle %+v", got)
 	}
-	if d := out.Lights[1]; d.Type != gfx.LightDisc || d.Width != 1 || d.TwoSided {
+	if d := out.Lights[1]; d.Type != gfx.LightDisc || d.Width != 1 || d.TwoSided || d.Image != 3 || d.Projector != 2 {
 		t.Errorf("disc %+v", d)
+	}
+	if out.Lights[2].Type != gfx.LightTube {
+		t.Errorf("tube %+v", out.Lights[2])
 	}
 	if warm, got := gfx.KelvinRGB(2700), out.Lights[1].Color; got != (mgl32.Vec3{warm[0], .5 * warm[1], warm[2]}) {
 		t.Errorf("a 2700 K lamp is %v", got)

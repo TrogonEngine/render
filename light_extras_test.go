@@ -26,7 +26,11 @@ type lightStage struct {
 
 func newLightStage(t *testing.T, paged bool) *lightStage {
 	t.Helper()
-	r := areaShadowRenderer(t, paged)
+	return stageOf(t, areaShadowRenderer(t, paged))
+}
+
+func stageOf(t *testing.T, r *Renderer) *lightStage {
+	t.Helper()
 	id, err := r.CreateMesh(plate())
 	if err != nil {
 		t.Fatal(err)

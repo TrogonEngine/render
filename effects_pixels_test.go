@@ -246,7 +246,7 @@ func TestAreaLightClusters(t *testing.T) {
 // Textured, soft and flipbook particles and area lights draw without
 // allocating, after their first frame.
 func TestEffectsFrameAllocations(t *testing.T) {
-	r, dev := newRenderer(t, null.Config{}, Config{})
+	r, dev := newRenderer(t, null.Config{}, Config{LightImages: []*LightImage{{Size: 16, FPS: 30, Smooth: true, Frames: [][]float32{flat(16, 1, 0, 0), flat(16, 0, 1, 0)}}}})
 	defer closeAll(t, r, dev)
 	floor, err := r.CreateMesh(floorMesh())
 	if err != nil {
@@ -255,7 +255,7 @@ func TestEffectsFrameAllocations(t *testing.T) {
 	if err := r.PrewarmBuiltins(); err != nil {
 		t.Fatal(err)
 	}
-	for _, variant := range effectsVariants {
+	for _, variant := range append([]string{"light-extras"}, effectsVariants...) {
 		prepareEffectsVariant(t, r, variant)
 		p := effectsScene(floor, 500, 16, variant)
 		waitSettled(t, r.Pipelines())

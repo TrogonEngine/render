@@ -18,6 +18,7 @@ const (
 type lightExtras struct {
 	on    bool // the variant
 	skips bool // a light with shadows leaves some instances out
+	fog   bool // a light in the fog has a picture
 }
 
 // unshared returns the channels a light or an instance is not in. Every
@@ -44,7 +45,8 @@ func (r *Renderer) prepareLightExtras(p *gfx.FramePacket) {
 		x.skips = x.on && r.sunShadows(p)
 		for i := range p.Lights {
 			l := &p.Lights[i]
-			x.on = x.on || l.Type == gfx.LightTube
+			x.on = x.on || l.Type == gfx.LightTube || l.Image != 0
+			x.fog = x.fog || l.Image != 0 && l.Volumetric > 0 && !isArea(l)
 			if unshared(l.Channels) != 0 {
 				x.on = true
 				x.skips = x.skips || l.Shadows
@@ -59,6 +61,14 @@ func (r *Renderer) prepareLightExtras(p *gfx.FramePacket) {
 func (r *Renderer) lightKey(k gfx.PipelineKey) gfx.PipelineKey {
 	if r.lightExtras.on && r.cache.hasLightExtras(k.Shader) {
 		k.Lighting = 1
+	}
+	return k
+}
+
+// fogLightKey is the same for the programs that march through the fog.
+func (r *Renderer) fogLightKey(k gfx.PipelineKey) gfx.PipelineKey {
+	if r.lightExtras.fog {
+		return r.lightKey(k)
 	}
 	return k
 }

@@ -34,7 +34,8 @@ type shared struct {
 
 	white, whiteLinear, flatNormal gfx.TextureID // 1x1 material defaults
 	brdf                           gfx.TextureID // split-sum BRDF table
-	ltc                            gfx.BufferID  // LTC entries, projector maps, optional ground grid
+	ltc                            gfx.BufferID  // LTC entries, projector maps, optional ground grid, light images
+	images                         lightImages
 	shadowMap                      gfx.TextureID // 2D array: cascades, then spots
 
 	// Environment: cube arrays, cube 0 the sky and cube 1+i probe slot i.
@@ -123,11 +124,21 @@ func (r *Renderer) createShared() error {
 	if err = s.ground.init(r, len(ltc)); err != nil {
 		return err
 	}
-	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: uint64(len(ltc) + len(s.ground.data)),
+	if err = s.images.init(r.cfg.LightImages, len(ltc)+len(s.ground.data)); err != nil {
+		return err
+	}
+	tables := uint64(len(ltc) + len(s.ground.data) + s.images.bytes())
+	if s.images.bytes() > 0 && tables > r.cullLimit() {
+		return fmt.Errorf("render: light images: %w", gfx.ErrUnsupported)
+	}
+	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: tables,
 		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemProbe}); err != nil {
 		return err
 	}
 	if err = dev.WriteBuffer(s.ltc, 0, ltc); err != nil {
+		return err
+	}
+	if err = s.images.upload(r); err != nil {
 		return err
 	}
 	if s.shadowMap, err = dev.CreateTexture(&gfx.TextureDesc{Label: "shadows", Width: r.cfg.ShadowSize, Height: r.cfg.ShadowSize,
@@ -244,5 +255,5 @@ func (s *shared) free(r *Renderer) {
 		s.capCube, s.capDepth, s.dummyCube} {
 		r.Defer(t.Resource())
 	}
-	*s = shared{}
+	*s = shared{images: s.images} // for a renderer that replaces this one
 }

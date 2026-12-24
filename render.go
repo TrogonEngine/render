@@ -80,6 +80,10 @@ type Config struct {
 	// Projectors are immutable image and IES distributions for raster lighting.
 	Projectors []*Projector
 	DynamicGI  GIConfig
+	// LightImages are the colour pictures and flipbooks that lights send out
+	// ([gfx.Light.Image]): up to 63, and 64 MiB with their blurred levels,
+	// a third more than the frames at 4 bytes a texel.
+	LightImages []*LightImage
 	// RetainGISources keeps mesh, texture and material inputs for live GI switching.
 	RetainGISources    bool
 	Upscaler           Upscaler
@@ -1155,6 +1159,15 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	}()
 
 	r.outlines.ready = false
+	if lights, err := r.shared.images.advance(r, p); err != nil {
+		return err
+	} else if lights != nil {
+		// Every pass of this frame sees the lights by the mean of their
+		// pictures. The packet is ours until Render returns.
+		given := p.Lights
+		p.Lights = lights
+		defer func() { p.Lights = given }()
+	}
 	r.prepareLightExtras(p)
 	r.incomplete = false
 	r.stats.Lights, r.stats.Morphs = gfx.LightStats{}, gfx.MorphStats{}

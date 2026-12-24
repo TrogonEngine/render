@@ -22,6 +22,19 @@ fn sun_channel() -> f32 {
 }
 
 #include "tube_geometry.wgsl"
+#include "light_image.wgsl"
+#include "light_image_area.wgsl"
+
+// The picture of the light at index k, from one, or 0: encodeLight adds it
+// to the shadow slot in 1/128ths.
+fn light_picture(k: u32) -> u32 {
+    return u32(fract(lights[k].color_shadow.w) * 128.0 + 0.5);
+}
+
+// How wide a pixel is at world, over its distance from the light.
+fn picture_pixel(world: vec3<f32>, to_light: f32) -> f32 {
+    return 2.0 * length(world - frame.camera_pos.xyz) / (frame.proj[1][1] * frame.viewport.y * max(to_light, 1e-3));
+}
 
 // tube_light adds the tube light at index k: area_light for a capsule,
 // shadowed from its centre by a cube of maps like a point light.

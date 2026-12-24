@@ -29,7 +29,7 @@ func (r *Renderer) prepareVolume(t *viewTargets, env *gfx.Environment) error {
 	if !r.builtins || !env.HalfResolutionAtmosphere || (env.Fog.Density <= 0 && (env.Clouds.Density <= 0 || env.Clouds.Thickness <= 0 || env.Clouds.Coverage <= 0)) {
 		return nil
 	}
-	pipe, ok, failed := r.ready(volumeKey())
+	pipe, ok, failed := r.ready(r.fogLightKey(volumeKey()))
 	if failed {
 		return errBuiltinFailed
 	}
