@@ -767,8 +767,8 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		c.SetPipeline(input)
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, group)
-		if t.airSamples != 0 {
-			c.SetBindGroup(groupAirSamples, t.airSamples)
+		if !r.fsr() {
+			t.bindSamples(c)
 		}
 		c.Draw(3, 1, 0, 0)
 		c.EndPass()
@@ -785,8 +785,8 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, group)
-	if t.airSamples != 0 && !r.spatial() {
-		c.SetBindGroup(groupAirSamples, t.airSamples)
+	if !r.spatial() {
+		t.bindSamples(c)
 	}
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()

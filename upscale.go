@@ -60,6 +60,7 @@ func (r *Renderer) encodeLow(ctx *gfx.PassContext, t *viewTargets, pipe gfx.Pipe
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, group)
+	t.bindSamples(c)
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
 	return nil

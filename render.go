@@ -321,6 +321,7 @@ type Renderer struct {
 	allSettings               bool // PrewarmSettings was called
 	opts                      playerOptions
 	post                      postSettings
+	look                      lookState
 	aa                        AntiAliasing
 	jointData                 []byte
 	jointScratch              []byte
@@ -794,6 +795,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 			if k.Shader == tonemapShader || k.Shader == tonemapMSShader {
 				k.Features |= tonemapLens
 				keys = append(keys, k)
+				if r.wantsLook() {
+					keys = append(keys, lookKey(k))
+				}
 			}
 		}
 	}
@@ -1196,6 +1200,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		return err
 	}
 	if err = r.beginAurora(p); err != nil {
+		return err
+	}
+	if err = r.beginPost(p); err != nil {
 		return err
 	}
 	defer r.beginStrikes(p)()
@@ -2103,6 +2110,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	r.fillViewFrame(p, v, t, i)
+	if err := r.prepareLook(t); err != nil {
+		return err
+	}
 	if err := t.indirect.upload(r, t, v); err != nil {
 		return err
 	}
@@ -2334,6 +2344,7 @@ func (r *Renderer) Close() error {
 	}
 	r.Defer(r.hud.texture.Resource())
 	r.looks.free(r)
+	r.look.free(r)
 	r.shared.free(r)
 	r.rayLights.free(r)
 	r.neural.free(r)

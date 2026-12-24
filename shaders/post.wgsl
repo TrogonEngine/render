@@ -65,6 +65,16 @@ fn gain(p: vec2<f32>) -> f32 {
     return g;
 }
 
+// developed is what light becomes on the display at p, in output UV.
+fn developed(light: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+    return tone_map(light * gain(p));
+}
+
+#ifdef EFFECTS
+#include "look_pass.wgsl"
+#include "color_table.wgsl"
+#endif
+
 #ifdef LENS
 #include "grade.wgsl"
 
@@ -171,11 +181,17 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
     if (frame.optics.w>0.0) {
         graded=vec3<f32>(curve_lookup(0u,graded.r),curve_lookup(1u,graded.g),curve_lookup(2u,graded.b));
     }
+#ifdef EFFECTS
+    if (look.info.x > 0u) { graded = table_look(graded); }
+#endif
     if (frame.display.y>0.0) {
         // Encode a unit-range signal through spatial and temporal passes.
         // Diffuse white at unit radiance, exponential shoulder up to peak.
         let white=frame.display.x;
-        let shoulder=1.0-exp(-max(c-1.0,vec3<f32>(0.0))*white/max(1.0-white,0.0001));
+        var shoulder=1.0-exp(-max(c-1.0,vec3<f32>(0.0))*white/max(1.0-white,0.0001));
+#ifdef EFFECTS
+        if (look.info.x > 0u) { shoulder = table_highlight(shoulder); }
+#endif
         graded=white*min(graded/tone_map(vec3<f32>(1.0)),vec3<f32>(1.0))+(1.0-white)*shoulder;
     }
     return graded;

@@ -350,3 +350,14 @@ struct SkyAir {
     moon_light: vec4<f32>,
     side: vec4<f32>,      // where the azimuth of the sky table starts
 };
+
+// What a view's camera look needs besides Frame: bind group 2 of the tone
+// mapper and the passes before it (camera_look.go).
+struct CameraLook {
+    info: vec4<u32>,                    // x colour tables
+    table_at: array<vec4<u32>, 4>,      // cube: first entry and side, curve: first entry and length
+    table_min: array<vec4<f32>, 4>,     // domain of the cube, w share of the table
+    table_scale: array<vec4<f32>, 4>,   // 1 over its extent
+    curve_min: array<vec4<f32>, 4>,
+    curve_scale: array<vec4<f32>, 4>,
+};
