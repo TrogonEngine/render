@@ -98,7 +98,8 @@ func plumeVertexLayout() []gfx.VertexBufferLayout {
 }
 
 func (r *Renderer) volumeMemory() uint64 {
-	return cmp.Or(r.cfg.VolumeMemory, defaultVolumeMemory)
+	n := cmp.Or(r.cfg.VolumeMemory, defaultVolumeMemory)
+	return n - min(n, r.liquids.bytes)
 }
 
 // openPlumes makes what all volumes share, once.

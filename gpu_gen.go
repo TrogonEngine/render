@@ -229,6 +229,134 @@ func (s *gpuEmitterData) Encode(b []byte) {
 	}
 }
 
+// gpuLiquidShape is WGSL struct LiquidShape (liquid_data.wgsl:2).
+type gpuLiquidShape struct {
+	A     mgl32.Vec4
+	B     mgl32.Vec4
+	X     mgl32.Vec4
+	Y     mgl32.Vec4
+	Z     mgl32.Vec4
+	Drive mgl32.Vec4
+	Spin  mgl32.Vec4
+}
+
+// gpuLiquidShapeSize is the size of LiquidShape in bytes.
+const gpuLiquidShapeSize = 112
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuLiquidShapeSize bytes; padding is left as it is.
+func (s *gpuLiquidShape) Encode(b []byte) {
+	_ = b[gpuLiquidShapeSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.A[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.B[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.X[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Y[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Z[i]))
+	}
+	for i := range 4 {
+		putF32(b[80+i*4:], (s.Drive[i]))
+	}
+	for i := range 4 {
+		putF32(b[96+i*4:], (s.Spin[i]))
+	}
+}
+
+// gpuLiquid is WGSL struct Liquid (liquid_data.wgsl:12).
+type gpuLiquid struct {
+	Lo        mgl32.Vec4
+	Hi        mgl32.Vec4
+	Grid      [4]uint32
+	Count     [4]uint32
+	Kernel    mgl32.Vec4
+	Step      mgl32.Vec4
+	Gravity   mgl32.Vec4
+	Field     mgl32.Vec4
+	FieldSize [4]uint32
+	Froth     mgl32.Vec4
+	Shapes    [16]gpuLiquidShape
+}
+
+// gpuLiquidSize is the size of Liquid in bytes.
+const gpuLiquidSize = 1952
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuLiquidSize bytes; padding is left as it is.
+func (s *gpuLiquid) Encode(b []byte) {
+	_ = b[gpuLiquidSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Lo[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Hi[i]))
+	}
+	for i := range 4 {
+		putU32(b[32+i*4:], (s.Grid[i]))
+	}
+	for i := range 4 {
+		putU32(b[48+i*4:], (s.Count[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Kernel[i]))
+	}
+	for i := range 4 {
+		putF32(b[80+i*4:], (s.Step[i]))
+	}
+	for i := range 4 {
+		putF32(b[96+i*4:], (s.Gravity[i]))
+	}
+	for i := range 4 {
+		putF32(b[112+i*4:], (s.Field[i]))
+	}
+	for i := range 4 {
+		putU32(b[128+i*4:], (s.FieldSize[i]))
+	}
+	for i := range 4 {
+		putF32(b[144+i*4:], (s.Froth[i]))
+	}
+	for i1 := range 16 {
+		s.Shapes[i1].Encode(b[160+i1*112:])
+	}
+}
+
+// gpuLiquidLook is WGSL struct LiquidLook (liquid_look.wgsl:2).
+type gpuLiquidLook struct {
+	Lo     mgl32.Vec4
+	Hi     mgl32.Vec4
+	Look   mgl32.Vec4
+	Absorb mgl32.Vec4
+	Body   mgl32.Vec4
+}
+
+// gpuLiquidLookSize is the size of LiquidLook in bytes.
+const gpuLiquidLookSize = 80
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuLiquidLookSize bytes; padding is left as it is.
+func (s *gpuLiquidLook) Encode(b []byte) {
+	_ = b[gpuLiquidLookSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Lo[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Hi[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Look[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Absorb[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Body[i]))
+	}
+}
+
 // gpuMorphActive is WGSL struct MorphActive (morph.wgsl:4).
 type gpuMorphActive struct {
 	Scale   mgl32.Vec3
@@ -1587,6 +1715,35 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "budget", Offset: 160, Size: 16},
 			{Name: "field", Offset: 176, Size: 128},
 		}},
+		{Name: "LiquidShape", Size: 112, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "a", Offset: 0, Size: 16},
+			{Name: "b", Offset: 16, Size: 16},
+			{Name: "x", Offset: 32, Size: 16},
+			{Name: "y", Offset: 48, Size: 16},
+			{Name: "z", Offset: 64, Size: 16},
+			{Name: "drive", Offset: 80, Size: 16},
+			{Name: "spin", Offset: 96, Size: 16},
+		}},
+		{Name: "Liquid", Size: 1952, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "lo", Offset: 0, Size: 16},
+			{Name: "hi", Offset: 16, Size: 16},
+			{Name: "grid", Offset: 32, Size: 16},
+			{Name: "count", Offset: 48, Size: 16},
+			{Name: "kernel", Offset: 64, Size: 16},
+			{Name: "step", Offset: 80, Size: 16},
+			{Name: "gravity", Offset: 96, Size: 16},
+			{Name: "field", Offset: 112, Size: 16},
+			{Name: "field_size", Offset: 128, Size: 16},
+			{Name: "froth", Offset: 144, Size: 16},
+			{Name: "shapes", Offset: 160, Size: 1792},
+		}},
+		{Name: "LiquidLook", Size: 80, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "lo", Offset: 0, Size: 16},
+			{Name: "hi", Offset: 16, Size: 16},
+			{Name: "look", Offset: 32, Size: 16},
+			{Name: "absorb", Offset: 48, Size: 16},
+			{Name: "body", Offset: 64, Size: 16},
+		}},
 		{Name: "MorphActive", Size: 16, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "scale", Offset: 0, Size: 12},
 			{Name: "address", Offset: 12, Size: 4},
@@ -2465,6 +2622,102 @@ func (r *lightRankComputeBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 1, Buffer: r.Retained, Size: 0},
 		{Binding: 2, Buffer: r.Lighting, Size: 0},
 		{Binding: 3, Buffer: r.Volumes, Size: 0},
+	}
+}
+
+// groupLiquidCompute is the bind group liquid_compute.wgsl declares its bindings in.
+const groupLiquidCompute = 0
+
+// layoutLiquidCompute is the layout of the bindings declared in liquid_compute.wgsl.
+func layoutLiquidCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "liquid_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 1952},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 4, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 5, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 6, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 7, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 8, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+	}}
+}
+
+// liquidComputeBindings are the resources of the bindings declared in liquid_compute.wgsl.
+type liquidComputeBindings struct {
+	Liquid   gfx.BufferID // @binding(0) liquid: Liquid
+	Place    gfx.BufferID // @binding(1) place: array<vec4<f32>, 0>
+	Speed    gfx.BufferID // @binding(2) speed: array<vec4<f32>, 0>
+	OldPlace gfx.BufferID // @binding(3) old_place: array<vec4<f32>, 0>
+	OldSpeed gfx.BufferID // @binding(4) old_speed: array<vec4<f32>, 0>
+	Guess    gfx.BufferID // @binding(5) guess: array<vec4<f32>, 0>
+	Cells    gfx.BufferID // @binding(6) cells: array<atomic<u32>, 0>
+	Added    gfx.BufferID // @binding(7) added: array<vec4<f32>, 0>
+	Field    gfx.BufferID // @binding(8) field: array<f32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *liquidComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Liquid, Size: 1952},
+		{Binding: 1, Buffer: r.Place, Size: 0},
+		{Binding: 2, Buffer: r.Speed, Size: 0},
+		{Binding: 3, Buffer: r.OldPlace, Size: 0},
+		{Binding: 4, Buffer: r.OldSpeed, Size: 0},
+		{Binding: 5, Buffer: r.Guess, Size: 0},
+		{Binding: 6, Buffer: r.Cells, Size: 0},
+		{Binding: 7, Buffer: r.Added, Size: 0},
+		{Binding: 8, Buffer: r.Field, Size: 0},
+	}
+}
+
+// groupLiquidLook is the bind group liquid_look.wgsl declares its bindings in.
+const groupLiquidLook = 3
+
+// layoutLiquidLook is the layout of the bindings declared in liquid_look.wgsl.
+func layoutLiquidLook() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "liquid_look", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 80},
+	}}
+}
+
+// liquidLookBindings are the resources of the bindings declared in liquid_look.wgsl.
+type liquidLookBindings struct {
+	Liquid gfx.BufferID // @binding(0) liquid: LiquidLook
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *liquidLookBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Liquid, Size: 80},
+	}
+}
+
+// groupLiquidPass is the bind group liquid_pass.wgsl declares its bindings in.
+const groupLiquidPass = 2
+
+// layoutLiquidPass is the layout of the bindings declared in liquid_pass.wgsl.
+func layoutLiquidPass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "liquid_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+	}}
+}
+
+// liquidPassBindings are the resources of the bindings declared in liquid_pass.wgsl.
+type liquidPassBindings struct {
+	LiquidDepth gfx.TextureID // @binding(0) liquid_depth: texture_depth_2d
+	LiquidThick gfx.TextureID // @binding(1) liquid_thick: texture_2d<f32>
+	LiquidScene gfx.TextureID // @binding(2) liquid_scene: texture_2d<f32>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *liquidPassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Texture: r.LiquidDepth},
+		{Binding: 1, Texture: r.LiquidThick},
+		{Binding: 2, Texture: r.LiquidScene},
 	}
 }
 

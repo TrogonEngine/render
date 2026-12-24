@@ -173,6 +173,7 @@ type viewTargets struct {
 	path     pathTargets
 	caustics causticTargets
 	plumes   plumeTargets
+	liquid   liquidTargets
 
 	occ occlusionTargets // the depth pyramid and last frame's visible meshlets
 
@@ -659,6 +660,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	t.path.free(r)
 	t.caustics.free(r)
 	t.plumes.free(r)
+	t.liquid.free(r)
 	if t.rtOut != 0 {
 		r.Defer(t.rtOut.Resource())
 		t.rtOut = 0

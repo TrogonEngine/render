@@ -24,6 +24,6 @@ From the repository root, run the [sprite demo](cmd/scene2d) and drag a tile ove
 go run ./cmd/scene2d -integer -3d
 ```
 
-See the [graphics workflow](docs/graphics.md) for materials, lighting, characters and 2D sprites. The [local simulation guide](docs/simulation.md) covers storm cells, water flow, caustics and GPU fire and smoke. [Volumes](docs/volumes.md) draws OpenVDB files and your own grids. See [mirror sampling](docs/lighting.md#sampling-lights-in-mirrors) for many-light reflections.
+See the [graphics workflow](docs/graphics.md) for materials, lighting, characters and 2D sprites. The [local simulation guide](docs/simulation.md) covers storm cells, water flow, caustics and GPU fire and smoke. [Volumes](docs/volumes.md) draws OpenVDB files and your own grids. [Liquids](docs/liquids.md) splash, pour and fill pools. See [mirror sampling](docs/lighting.md#sampling-lights-in-mirrors) for many-light reflections.
 
 [All modules](https://trogonengine.github.io/docs/modules/) · [Changelog](https://trogonengine.github.io/docs/changelogs/render/)

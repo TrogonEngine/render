@@ -1,5 +1,7 @@
 # Local weather, water and smoke
 
+For water that splashes and pours, see [liquids](liquids.md).
+
 Set the capacity of each field when creating the renderer. A zero grid size leaves that field disabled. Changes to simulation state belong between frames, on the render thread. Draw multiple views from the same state.
 
 ```go

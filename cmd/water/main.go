@@ -44,6 +44,8 @@ var scenes = []scene{
 	{name: "01-sea-storm", setup: seas(19, 400e3, .2), frame: sail(vec{0, 9, 0}, vec{-50, 3, -60}, .22)},
 	{name: "01-sea-aerial", setup: seas(12, 200e3, 0), frame: sail(vec{0, 160, 0}, vec{-300, 0, -420}, .5)},
 	{name: "01-sea-shore", setup: seas(9, 40e3, 0), frame: beach},
+	{name: "02-liquid-pour", setup: (*set).fountain, frame: pour, ticks: 200},
+	{name: "02-liquid-splash", setup: (*set).fountain, frame: splash, ticks: 52},
 	{name: "03-smoke", setup: (*set).smokes, frame: yard, ticks: 240},
 	{name: "04-volumes", setup: (*set).clip, frame: dusk, ticks: 45},
 }
@@ -64,6 +66,8 @@ type set struct {
 	film   *gfx.VolumeClip
 	volume gfx.VolumeID
 	shown  int
+	liquid *render.Liquid
+	poured bool
 }
 
 func newSet(r *render.Renderer) (*set, error) {
