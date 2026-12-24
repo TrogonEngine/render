@@ -1,6 +1,7 @@
 package render
 
 import (
+	"context"
 	"encoding/binary"
 	"math"
 	"testing"
@@ -138,6 +139,58 @@ func TestHalfFloat(t *testing.T) {
 	for h, want := range map[uint16]float32{0: 0, 0x3c00: 1, 0xc000: -2, 0x3555: .33325195, 1: 5.9604645e-8, 0x7bff: 65504} {
 		if got := halfFloat(h); got != want {
 			t.Errorf("%#x: %g, want %g", h, got, want)
+		}
+	}
+}
+
+// The network comes closer to the reference tracer than the hand-made
+// filter, on a scene that training never saw. cmd/rays -judge measures more.
+func TestNeuralBetter(t *testing.T) {
+	s := neuralStage(t)
+	v := &s.p.Views[0]
+	v.Width, v.Height = 240, 180
+	s.p.Environment.LightTracing = gfx.LightTracing{Mode: gfx.TracedFull, Bounces: 5}
+	frames := func(neural bool, n int) (psnr float64) {
+		s.p.Environment.LightTracing.Neural = neural
+		for i := 0; s.r.LightTracingActive(0) != gfx.TracedFull || i < 3; i++ {
+			if err := s.r.Render(s.p); err != nil || i > 600 {
+				t.Fatal("no traced light", err)
+			}
+		}
+		want, err := s.r.TraceReference(context.Background(), s.p, ReferenceSettings{Scene: true, Centred: true, Samples: 256, Bounces: 10, Seed: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const takes = 4
+		for range takes {
+			v.Lens.Cut = true
+			for range n - 1 {
+				if err := s.r.Render(s.p); err != nil {
+					t.Fatal(err)
+				}
+				v.Lens.Cut = false
+			}
+			im, err := s.r.CaptureTracedLight(s.p, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, px := range want.Pixels {
+				c := px.Direct.Add(px.Indirect)
+				if im.Surface[i].Glass {
+					c = px.Beauty()
+				}
+				im.Want[i] = c
+			}
+			p, _, _ := im.Error()
+			psnr += p / takes
+		}
+		return psnr
+	}
+	for _, n := range []int{1, 4, 16} {
+		hand, net := frames(false, n), frames(true, n)
+		t.Logf("%d frames: %.2f dB by hand, %.2f dB with the network", n, hand, net)
+		if net < hand+.1 {
+			t.Errorf("%d frames: the network reaches %.2f dB, the filter %.2f dB", n, net, hand)
 		}
 	}
 }

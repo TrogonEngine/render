@@ -208,7 +208,11 @@ fn path_smooth(px: vec2<i32>, reach: i32, source: u32, dest: u32) {
         let level = vec2<f32>(path_luma(sum.diffuse), path_luma(sum.specular));
         let solid = here.kind == PATH_OPAQUE;
         // Glass shows edges that its own surface says nothing about.
-        let tolerance = select(1.2, 3.0, solid) * sqrt(max(sum.extra, vec2<f32>(0.0))) + 0.002 * abs(level) + 0.00001;
+        // Reservoirs carry a choice through some frames, so that the noise
+        // falls later than the variance of independent samples would.
+        var alike = 1.0;
+        if (path_flag(PATH_REUSE)) { alike = clamp(unpack2x16float(path_word(path_at(path_history(false), 6u, px) + 4u)).x, 1.0, 6.0); }
+        let tolerance = select(1.2, 3.0, solid) * sqrt(max(sum.extra, vec2<f32>(0.0)) * alike) + 0.002 * abs(level) + 0.00001;
         // A polished surface shows a sharp picture: smooth it less widely.
         let glossy = f32(reach) <= 1.0 + 40.0 * here.rough;
         let facing_power = mix(256.0, 32.0, min(1.0, 2.0 * here.rough));
