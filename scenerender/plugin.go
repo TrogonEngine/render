@@ -172,8 +172,10 @@ type Plugin struct {
 	textures   map[assets.GUID]*textureEntry
 	shaders    []*shaderEntry // Config.Shaders, by program name
 	impostors  map[impostorKey]*impostorEntry
-	bake       *impostorBake   // the picture being made, or nil
-	tasks      *core.TaskGroup // nil in tests: bake at once
+	// What the gfx.screen of each entity shows.
+	screenPictures map[uuid.UUID]*screenEntry
+	bake           *impostorBake   // the picture being made, or nil
+	tasks          *core.TaskGroup // nil in tests: bake at once
 
 	// Per-frame state, kept here so a frame allocates nothing. The
 	// world's store and views are borrowed: draw sets them and clears
@@ -191,6 +193,8 @@ type Plugin struct {
 	lenses      world.View[gfx.SceneLens, *gfx.SceneLens]                 //god3:borrowed
 	pictures    world.View[gfx.SceneImpostor, *gfx.SceneImpostor]         //god3:borrowed
 	capsules    world.View[gfx.CapsuleShadow, *gfx.CapsuleShadow]         //god3:borrowed
+	portals     world.View[gfx.ScenePortal, *gfx.ScenePortal]             //god3:borrowed
+	screens     world.View[gfx.SceneScreen, *gfx.SceneScreen]             //god3:borrowed
 	global      world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
 	eye         mgl32.Vec3                                                // the camera's position, with hasEye
 	hasEye      bool
@@ -200,12 +204,14 @@ type Plugin struct {
 	withSun     []core.ComponentID
 	withFog     []core.ComponentID
 	withDecal   []core.ComponentID
+	withPortal  []core.ComponentID
 	visitMesh   func(world.Entity) bool
 	visitLight  func(world.Entity) bool
 	visitCamera func(world.Entity) bool
 	visitSun    func(world.Entity) bool
 	visitFog    func(world.Entity) bool
 	visitDecal  func(world.Entity) bool
+	visitPortal func(world.Entity) bool
 	viewRect    image.Rectangle // the camera's physical rectangle this frame
 	alpha       float32         // the blend from previous to current; 1 draws current
 	play        bool            // a play world: draw only what a tick has placed
@@ -247,6 +253,7 @@ func New(cfg Config) *Plugin {
 		withSun:    []core.ComponentID{gfx.SunComponentID, world.GlobalTransformComponentID},
 		withFog:    []core.ComponentID{gfx.SceneFogComponentID, world.GlobalTransformComponentID},
 		withDecal:  []core.ComponentID{gfx.SceneDecalComponentID, world.GlobalTransformComponentID},
+		withPortal: []core.ComponentID{gfx.ScenePortalComponentID, world.GlobalTransformComponentID},
 	}
 	p.visitMesh = p.drawMesh
 	p.visitLight = p.drawLight
@@ -254,6 +261,7 @@ func New(cfg Config) *Plugin {
 	p.visitSun = p.drawSun
 	p.visitFog = p.drawFog
 	p.visitDecal = p.drawDecal
+	p.visitPortal = p.drawPortal
 	p.textureID = p.uploadedTexture
 	return p
 }
@@ -280,6 +288,8 @@ func RegisterComponents(app *core.App) error {
 		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()),
 		world.Define[gfx.SceneImpostor](gfx.DefaultSceneImpostor()),
 		world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()),
+		world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()),
+		world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()),
 	)
 }
 
@@ -328,7 +338,7 @@ func (p *Plugin) Build(app *core.App) error {
 			After:  []string{"world.propagate_edit"},
 			Before: []string{"render.publish"},
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
-				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](), core.T[gfx.CapsuleShadow](),
+				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](), core.T[gfx.CapsuleShadow](), core.T[gfx.ScenePortal](), core.T[gfx.SceneScreen](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -430,6 +440,10 @@ func (p *Plugin) Shutdown(*core.App) error {
 		p.freeImpostor(i)
 	}
 	clear(p.impostors)
+	for _, e := range p.screenPictures {
+		p.freeScreen(e)
+	}
+	clear(p.screenPictures)
 	for _, e := range p.materials {
 		p.freeMaterial(e)
 	}
@@ -589,6 +603,8 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.lenses = world.Read[gfx.SceneLens](ctx, s)
 	p.pictures = world.Read[gfx.SceneImpostor](ctx, s)
 	p.capsules = world.Read[gfx.CapsuleShadow](ctx, s)
+	p.portals = world.Read[gfx.ScenePortal](ctx, s)
+	p.screens = world.Read[gfx.SceneScreen](ctx, s)
 	p.global = world.Read[world.GlobalTransform](ctx, s)
 	if !p.viewRect.Empty() {
 		if p.cfg.Camera == (uuid.UUID{}) {
@@ -608,10 +624,13 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	}
 	s.Each(p.withLight, p.visitLight)
 	s.Each(p.withDecal, p.visitDecal)
+	s.Each(p.withPortal, p.visitPortal)
 	p.flushColors()
 	p.packet, p.store = nil, nil
 	p.pictures = world.View[gfx.SceneImpostor, *gfx.SceneImpostor]{}
 	p.capsules = world.View[gfx.CapsuleShadow, *gfx.CapsuleShadow]{}
+	p.portals = world.View[gfx.ScenePortal, *gfx.ScenePortal]{}
+	p.screens = world.View[gfx.SceneScreen, *gfx.SceneScreen]{}
 	p.morphs = world.View[gfx.MorphWeights, *gfx.MorphWeights]{}
 	p.inst, p.lights, p.cameras = world.View[gfx.MeshInstance, *gfx.MeshInstance]{}, world.View[gfx.SceneLight, *gfx.SceneLight]{}, world.View[gfx.Camera, *gfx.Camera]{}
 	p.suns, p.global = world.View[gfx.Sun, *gfx.Sun]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
@@ -852,9 +871,13 @@ func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 	if me.stream != nil || p.virtual {
 		motion = p.motionFor(&me.motion, palette, morphs)
 	}
+	shown := p.screenFor(e)
 	for i, own := range me.mats {
 		g := cmp.Or(mi.Material, own)
 		mat := p.materialFor(g)
+		if shown != 0 {
+			mat = shown
+		}
 		waiting = waiting || (mat == 0 && p.loadingMaterial(g))
 		in := gfx.Instance{
 			Entity:    entity,

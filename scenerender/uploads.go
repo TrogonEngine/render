@@ -112,6 +112,7 @@ func (p *Plugin) renderer(r gfx.Renderer) {
 		e.retry = uploadRetry{}
 		e.id, e.rev, e.tex = 0, 0, gfx.MaterialTextures{}
 	}
+	clear(p.screenPictures)
 	for _, i := range p.impostors {
 		i.image, i.stamp = render.Impostor{}, 0
 	}

@@ -118,7 +118,12 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
     let ray = normalize(v.xyz);
     // Rotate the ray into world space without subtracting large camera positions.
     let dir = (vec4<f32>(ray, 0.0) * frame.view).xyz;
+#ifdef CLIPPED_VIEW
+    // Depth 0 lies past infinity here, except in a corner of the image.
+    let scene = length(v.xyz) / max(v.w, 1e-8);
+#else
     let scene = length(v.xyz) / max(abs(v.w), 1e-8);
+#endif
     let mu = clamp(dot(dir, -frame.sun_dir.xyz), -1.0, 1.0);
     var far_air = cloud_bank(dir,scene,jitter);
     // A depth of zero is sky, which already supplies the horizon radiance.

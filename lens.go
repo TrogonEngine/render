@@ -130,7 +130,7 @@ func (r *Renderer) fillLens(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 	} else {
 		t.lens.measured = false
 	}
-	if l.FStop > 0 && l.FocusDistance > 0 && finite(l.FStop, l.FocusDistance) && !r.low() && v.Proj[5] > 0 {
+	if l.FStop > 0 && l.FocusDistance > 0 && v.Clip == (mgl32.Vec4{}) && finite(l.FStop, l.FocusDistance) && !r.low() && v.Proj[5] > 0 {
 		// The thin lens: the focal length that gives the view's angle on the
 		// sensor, and the disk a point at infinity spreads to.
 		focal := sensor / 2 * v.Proj[5]

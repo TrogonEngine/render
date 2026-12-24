@@ -600,6 +600,7 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 	}
 	r.invalidateResident()
 	delete(r.textures, id)
+	r.live.forget(r, id)
 	r.looks.forget(r, id)
 	delete(r.autoGI.src.Textures, id)
 	delete(r.rt.alpha, id)

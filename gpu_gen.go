@@ -239,6 +239,26 @@ func (s *gpuRayPose) Encode(b []byte) {
 	}
 }
 
+// gpuReduceStep is WGSL struct ReduceStep (reduce_pass.wgsl:2).
+type gpuReduceStep struct {
+	Scale  mgl32.Vec4
+	Bounds mgl32.Vec4
+}
+
+// gpuReduceStepSize is the size of ReduceStep in bytes.
+const gpuReduceStepSize = 32
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuReduceStepSize bytes; padding is left as it is.
+func (s *gpuReduceStep) Encode(b []byte) {
+	_ = b[gpuReduceStepSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Scale[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Bounds[i]))
+	}
+}
+
 // gpuRippleParams is WGSL struct RippleParams (ripple_compute.wgsl:3).
 type gpuRippleParams struct {
 	Dimensions [4]uint32
@@ -1285,6 +1305,10 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "wind_phase", Offset: 176, Size: 16},
 			{Name: "wind_paths", Offset: 192, Size: 64},
 			{Name: "wind_flows", Offset: 256, Size: 64},
+		}},
+		{Name: "ReduceStep", Size: 32, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "scale", Offset: 0, Size: 16},
+			{Name: "bounds", Offset: 16, Size: 16},
 		}},
 		{Name: "RippleParams", Size: 1056, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "dimensions", Offset: 0, Size: 16},
@@ -2397,6 +2421,37 @@ func (r *pixelGiComputeBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupPortalPass is the bind group portal_pass.wgsl declares its bindings in.
+const groupPortalPass = 1
+
+// layoutPortalPass is the layout of the bindings declared in portal_pass.wgsl.
+func layoutPortalPass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "portal_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingSampler},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingSampler},
+	}}
+}
+
+// portalPassBindings are the resources of the bindings declared in portal_pass.wgsl.
+type portalPassBindings struct {
+	PortalView    gfx.TextureID // @binding(0) portal_view: texture_2d<f32>
+	PortalBend    gfx.TextureID // @binding(1) portal_bend: texture_2d<f32>
+	PortalSampler gfx.SamplerID // @binding(2) portal_sampler: sampler
+	PortalRepeat  gfx.SamplerID // @binding(3) portal_repeat: sampler
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *portalPassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Texture: r.PortalView},
+		{Binding: 1, Texture: r.PortalBend},
+		{Binding: 2, Sampler: r.PortalSampler},
+		{Binding: 3, Sampler: r.PortalRepeat},
+	}
+}
+
 // groupPoseCompute is the bind group pose_compute.wgsl declares its bindings in.
 const groupPoseCompute = 0
 
@@ -2536,6 +2591,34 @@ func (r *rayTextureComputeBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 1, Sampler: r.SourceSampler},
 		{Binding: 2, Buffer: r.Tile, Size: 0},
 		{Binding: 3, Buffer: r.TileMaterial, Size: 224},
+	}
+}
+
+// groupReducePass is the bind group reduce_pass.wgsl declares its bindings in.
+const groupReducePass = 0
+
+// layoutReducePass is the layout of the bindings declared in reduce_pass.wgsl.
+func layoutReducePass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "reduce_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 32},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingSampler},
+	}}
+}
+
+// reducePassBindings are the resources of the bindings declared in reduce_pass.wgsl.
+type reducePassBindings struct {
+	Reduce        gfx.BufferID  // @binding(0) reduce: ReduceStep
+	ReduceSrc     gfx.TextureID // @binding(1) reduce_src: texture_2d<f32>
+	ReduceSampler gfx.SamplerID // @binding(2) reduce_sampler: sampler
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *reducePassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Reduce, Size: 32},
+		{Binding: 1, Texture: r.ReduceSrc},
+		{Binding: 2, Sampler: r.ReduceSampler},
 	}
 }
 
