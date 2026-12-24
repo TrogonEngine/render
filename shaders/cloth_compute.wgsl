@@ -115,10 +115,10 @@ fn cs_cloth_predict(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let h = cloth.gravity.w;
     let v = (cloth_state[2u*n+i].xyz + cloth.gravity.xyz + cloth_state[3u*n+i].xyz)*cloth.air.w;
-    var move = v*h;
-    let l = length(move);
-    move *= min(1.0,cloth.contact.z/max(l,1e-20));
-    cloth_state[i] = vec4<f32>(p.xyz+move,p.w);
+    var way = v*h;
+    let l = length(way);
+    way *= min(1.0,cloth.contact.z/max(l,1e-20));
+    cloth_state[i] = vec4<f32>(p.xyz+way,p.w);
 }
 
 // No two constraints of one run share a particle.
