@@ -83,8 +83,31 @@ fn vs_main(
     }
     out.uv = in.uv;
 #endif
+#ifdef FUZZ
+    // Fine hair (gfx.ShaderFuzz): find the size of a pixel across the strip
+    // as for a cable, and make the strip as wide as that.
+    let along = normalize(out.tangent.xyz);
+    let look = select(vec3<f32>(frame.view[0].z,frame.view[1].z,frame.view[2].z),frame.camera_pos.xyz-out.world,abs(frame.proj[2].w)>0.0);
+    let beside = cross(along,look);
+    let aside = beside*inverseSqrt(max(dot(beside,beside),1e-20));
+    let lens = vec2<f32>(frame.proj[0].x,frame.proj[1].y)*frame.viewport.xy*0.5;
+    let shift = (frame.view*vec4<f32>(aside,0.0)).xy/lens;
+    let grade = max(length(shift),1e-10);
+    let dot_size = max(abs(out.clip.w)*grade,1e-9);
+    // One hair in k is left where a pixel is k times 0.4 mm (gfx.FuzzPixel).
+    let kept = min(1.0,0.0004/dot_size)*(1.0-smoothstep(0.004,0.008,dot_size));
+    let thin = abs(in.uv.y)*length((model*vec4<f32>(in.tangent.xyz,0.0)).xyz)*(1.0-0.7*in.uv.x);
+    let wide = max(thin,0.6*dot_size);
+    out.uv = vec2<f32>(in.uv.x,sign(in.uv.y));
+    out.clip += vec4<f32>(shift*(out.uv.y*wide/grade/grade)*2.0*frame.viewport.zw,0.0,0.0);
+    let covered = thin/wide/max(kept,1e-4)*clamp((1.15*kept-in.tangent.w)/max(0.15*kept,1e-6),0.0,1.0);
+    if (in.tangent.w >= 1.15*kept) { out.clip = vec4<f32>(0.0,0.0,2.0,1.0); }
+#endif
     out.fade = in.fade;
     out.color = in.color;
+#ifdef FUZZ
+    out.color.a *= covered;
+#endif
 #ifdef TROGON_VERTEX_EXTRA
     // COLOR_0 multiplies the base colour, as the instance colour does.
     out.uv1 = extra_uv1(extra);

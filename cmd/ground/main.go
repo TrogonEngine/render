@@ -43,12 +43,15 @@ type scene struct {
 }
 
 var cache = flag.String("cache", "", "a baked mesh file with a motion, for the scene of a cache")
+var fuzzFile = flag.String("fuzz", "", "the down on the head, for the scene of a face")
+var headFile = flag.String("head", "", "write the head as a baked mesh and stop")
 
 var scenes = []scene{
 	{name: "01-tracks", setup: (*set).soils3, frame: trackStage, seconds: 6},
 	{name: "02-grass", setup: (*set).grow, frame: meadowStage, seconds: 3.1},
 	{name: "03-hair", setup: (*set).style, frame: headStage, seconds: .3},
 	{name: "04-cloth", setup: (*set).linens, frame: sheetStage, seconds: 2.45, one: true},
+	{name: "05-fuzz", setup: (*set).down, frame: faceStage, seconds: .3},
 	{name: "06-cache", setup: (*set).played, frame: playedStage, seconds: 1.05, one: true},
 	{name: "07-crowd", setup: (*set).people, frame: square(14400), seconds: .5, one: true},
 	{name: "07-crowd-skinned", setup: (*set).people, frame: square(5400), seconds: .5},
@@ -69,6 +72,7 @@ type set struct {
 	tracks
 	meadow
 	heads
+	face
 }
 
 func newSet(r *render.Renderer) (*set, error) {
@@ -283,6 +287,9 @@ func run() error {
 	only := flag.String("scene", "", "the one scene to draw")
 	times := flag.Bool("time", false, "print times at 1920x1080")
 	flag.Parse()
+	if *headFile != "" {
+		return saveHead(*headFile)
+	}
 	if *out == "" && !*times {
 		return errors.New("give -out or -time")
 	}
@@ -297,7 +304,7 @@ func run() error {
 		if !strings.HasSuffix(sc.name, *only) {
 			continue
 		}
-		if sc.name == "06-cache" && *cache == "" {
+		if sc.name == "06-cache" && *cache == "" || sc.name == "05-fuzz" && *fuzzFile == "" {
 			continue
 		}
 		found = true

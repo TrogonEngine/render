@@ -220,7 +220,15 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 			return material{}, err
 		}
 	}
+	if shader == gfx.ShaderFuzz {
+		if err := r.fuzzProgram(d); err != nil {
+			return material{}, err
+		}
+	}
 	names := slices.Clone(d.Features)
+	if shader == gfx.ShaderFuzz {
+		names = append(names, "FUZZ")
+	}
 	if neural.encoded != 0 {
 		names = append(names, "NEURAL_BASE_COLOR")
 	}

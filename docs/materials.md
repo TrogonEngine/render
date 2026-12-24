@@ -51,6 +51,12 @@ use these lobes. Area lights keep the surface approximation.
 Use separate lit PBR materials for strands, irises and glass.
 Thick hair can [shade itself](ground.md#hair-that-shades-itself).
 
+## Peach fuzz
+
+The shader `gfx.ShaderFuzz` (`"shader": "trogon.fuzz"` in a material file) draws hairs far thinner than a pixel, such as the down on a face. `appearance.Fuzz` in the characters module makes the mesh and the material. The vertex stage makes each hair 1.2 pixels wide and lowers its opacity to what it really covers, so the down neither flickers nor breaks up. Above 0.4 mm a pixel (`gfx.FuzzPixel`) it leaves hairs out, and the others cover their share. Above 8 mm there are none.
+
+The hairs take the sun, lamps, sky, baked light and fog, but cast no shadows and are not in ray tracing. They need alpha blend. 94,000 hairs on a head that fills the picture take 0.5 ms of the GPU on an RTX 3070 Ti at 1920x1080. The shader is built when the first material asks for it.
+
 ## Thin cables
 
 For a rope, power line or string of lights, pass an open centreline and a physical radius to `render.CableMesh`. Batch independent lines that share an appearance in one call. Add points along a bend and at each attachment. The renderer expands the mesh for each eye and computes how much of each pixel the line covers, even when its projected width falls below one pixel.
