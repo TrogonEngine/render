@@ -3965,6 +3965,31 @@ func (r *liquidPassBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupLiquidShowCompute is the bind group liquid_show_compute.wgsl declares its bindings in.
+const groupLiquidShowCompute = 0
+
+// layoutLiquidShowCompute is the layout of the bindings declared in liquid_show_compute.wgsl.
+func layoutLiquidShowCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "liquid_show_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// liquidShowComputeBindings are the resources of the bindings declared in liquid_show_compute.wgsl.
+type liquidShowComputeBindings struct {
+	ShownFrom gfx.BufferID // @binding(0) shown_from: array<vec4<f32>, 0>
+	Shown     gfx.BufferID // @binding(1) shown: array<vec4<f32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *liquidShowComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.ShownFrom, Size: 0},
+		{Binding: 1, Buffer: r.Shown, Size: 0},
+	}
+}
+
 // groupLitPass is the bind group lit_pass.wgsl declares its bindings in.
 const groupLitPass = 1
 

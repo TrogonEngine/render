@@ -39,8 +39,9 @@ func (a *liquidAsync) create(r *Renderer, l *Liquid) error {
 			Usage: gfx.BufferStorage | gfx.BufferVertex, Tag: gfx.MemMesh, Async: true}); err != nil {
 			return err
 		}
+		b := liquidShowComputeBindings{ShownFrom: l.place, Shown: a.copies[i]}
 		if a.groups[i], err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "liquid.shown", Layout: r.liquids.programs.showLayout,
-			Entries: []gfx.BindGroupEntry{{Binding: 0, Buffer: l.place}, {Binding: 1, Buffer: a.copies[i]}}}); err != nil {
+			Entries: b.entries()}); err != nil {
 			return err
 		}
 	}
@@ -124,9 +125,8 @@ func (s *liquidPrograms) buildShow(r *Renderer) (err error) {
 		return nil
 	}
 	if s.showLayout == 0 {
-		if s.showLayout, err = r.dev.CreateBindGroupLayout(&gfx.BindGroupLayoutDesc{Label: "liquid_show", Entries: []gfx.BindingLayout{
-			{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
-			{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer}}}); err != nil {
+		desc := layoutLiquidShowCompute()
+		if s.showLayout, err = r.dev.CreateBindGroupLayout(&desc); err != nil {
 			return err
 		}
 	}
