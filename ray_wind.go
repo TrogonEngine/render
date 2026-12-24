@@ -21,7 +21,7 @@ type rayWind struct {
 func (r *Renderer) rayWind(p *gfx.FramePacket, i int) *rayWind {
 	in := &p.Instances[i]
 	mat, ok := r.material(in.Material)
-	if !ok || mat.margin == 0 {
+	if !ok || mat.margin == 0 || mat.wind == (gfx.WindBend{Push: mat.wind.Push}) { // rays see plants upright
 		return nil
 	}
 	return &rayWind{uint32(i + 1), in.Transform, in.Transform.Inv(), mat.wind, windfield.Pack(p.Environment.Wind)}

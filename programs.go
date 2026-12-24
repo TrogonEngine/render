@@ -191,6 +191,9 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.reducePass, layoutReducePass()}, {&l.portalPass, layoutPortalPass()},
 		{&l.skyAir, layoutSkyAirPass()}, {&l.skyAirDepth, layoutSkyAirDepth()}, {&l.fogVolume, layoutFogVolumePass()}, {&l.cloudPass, layoutCloudPass()}, {&l.cloudDepth, layoutCloudDepth()}, {&l.opticsPass, layoutOpticsPass()}, {&l.auroraPass, layoutAuroraPass()}, {&l.layersPass, layoutLayersPass()},
 	} {
+		if e.dst == &l.frame {
+			e.desc.Entries[1].Visibility = gfx.StageVertex
+		}
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
 			return err

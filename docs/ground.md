@@ -75,3 +75,24 @@ The map has `Config.TrailGrid` cells a side, 1024 by default, with 8 bytes each.
 In a scene, `gfx.tracks` makes the field around the camera, and `gfx.track_source` marks what presses. Put it on an entity at the sole of each foot or under each wheel.
 
 Two walkers, a ball and two wheels, with three materials that fill the picture, take 1.8 ms more on an RTX 3070 Ti at 1920x1080. The shading is 0.25 ms of that. The rest are half a million triangles of relief.
+
+## Grass that bends away
+
+Plants part around legs, wheels and rolling stones, swing back when they are free, and stay low for a while where somebody walked. This comes on top of the [wind](../ATMOSPHERE.md).
+
+```go
+grass := gfx.MaterialDesc{Wind: gfx.WindBend{Bend: .2, Flutter: .02, Push: 4}, DoubleSided: true}
+
+packet.Grass = gfx.GrassField{Size: 32, Center: eye, Seconds: seconds, Recovery: 6}
+packet.Grass.Pushers = append(packet.Grass.Pushers, gfx.GrassPusher{ID: 1, At: shin, Radius: .12})
+```
+
+`WindBend.Push` says how many radians a metre of the plant leans when it is pressed flat. The mesh must stand on its own origin, with Y upwards. A blade bends into an arc and keeps its length, and its normals turn with it. Shadows and motion vectors follow.
+
+Each cell of a square around the camera has a spring. `Swing`, `Damping` and `Recovery` set how it comes back. The renderer solves only the cells that somebody touched, on the processor, and exactly for the time that passed. So it works on every backend and at any frame rate, and costs nothing once all plants stand. The map has `Config.GrassGrid` cells a side, 256 by default: 12.5 cm each for a field of 32 m. All vertices read the same map, so the number of blades does not matter to it.
+
+In a scene, a material file has `"wind": {"bend": 0.2, "flutter": 0.02, "push": 4}`, `gfx.grass` makes the field around the camera, and `gfx.grass_pusher` goes on shins, wheels and stones.
+
+A pusher works on everything above and below it: leave out those that are high in the air. Ray tracing sees the plants upright.
+
+115,000 blades with a walker and a ball take 0.1 ms more of the GPU and 0.4 ms more of the CPU on an RTX 3070 Ti at 1920x1080.

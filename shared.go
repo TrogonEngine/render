@@ -193,7 +193,7 @@ func (r *Renderer) createShared() error {
 			Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
 			return err
 		}
-		fb := frameBindings{Frame: s.capFrameU[f]}
+		fb := frameBindings{Frame: s.capFrameU[f], BendField: r.grass.texture}
 		if s.capFrameG[f], err = dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "capture.frame", Layout: r.lay.frame,
 			Entries: fb.entries()}); err != nil {
 			return err

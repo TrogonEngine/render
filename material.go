@@ -273,7 +273,10 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 	}
 	bend := d.Wind
 	margin := bend.Sway + bend.Bend + bend.Flutter
-	if !(bend.Sway >= 0 && bend.Bend >= 0 && bend.Flutter >= 0 && margin <= 10000) {
+	if bend.Push > 0 {
+		margin++ // the bent metre lies down at most
+	}
+	if !(bend.Push >= 0 && bend.Push <= 100 && bend.Sway >= 0 && bend.Bend >= 0 && bend.Flutter >= 0 && margin <= 10000) {
 		return material{}, fmt.Errorf("render: invalid wind displacement for material %q", d.Label)
 	}
 	o := p.Optics
@@ -297,6 +300,7 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 		Params:       mgl32.Vec4{p.Metallic, p.Roughness, orOne(p.NormalScale), orOne(p.Occlusion)},
 		Alpha:        mgl32.Vec4{p.AlphaCutoff, 0, 0, p.GlassIOR},
 		UvSets:       [4]uint32{uint32(d.Textures.UV1)},
+		Push:         mgl32.Vec4{bend.Push},
 	}
 	if o.Film > 0 {
 		u.Film = mgl32.Vec4{o.Film, o.FilmIOR, o.FilmThickness, 0}

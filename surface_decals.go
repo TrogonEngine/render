@@ -53,6 +53,10 @@ func (r *Renderer) SetSurfaceDecals(selectBox func(gfx.Decal) bool) error {
 			return fmt.Errorf("render: %w: surface decals require the opaque pass", gfx.ErrUnsupported)
 		}
 		desc := layoutSurfaceDecals()
+		for i := range desc.Entries {
+			// The vertex stage has no use for them, and needs the place.
+			desc.Entries[i].Visibility = gfx.StageFragment
+		}
 		desc.Entries = append(layoutMaterial().Entries, desc.Entries...)
 		layout, err := r.dev.CreateBindGroupLayout(&desc)
 		if err != nil {

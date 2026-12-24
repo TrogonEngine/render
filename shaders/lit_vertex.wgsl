@@ -75,6 +75,12 @@ fn vs_main(
     let surface = surface_normal(model,in.normal);
     out.normal = surface.xyz;
     out.tangent = vec4<f32>((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, in.tangent.w*surface.w);
+    if (material.push.x > 0.0 && frame.grass_info.z != 0u) {
+        let lean = grass_at((model * vec4<f32>(in.pos, 1.0)).xz, frame.grass_area.xy).xy;
+        let height = in.pos.y * length(model[1].xyz);
+        out.normal = grass_turn(out.normal, lean, height);
+        out.tangent = vec4<f32>(grass_turn(out.tangent.xyz, lean, height), out.tangent.w);
+    }
     out.uv = in.uv;
 #endif
     out.fade = in.fade;

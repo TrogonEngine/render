@@ -141,6 +141,9 @@ struct Frame {
     trail_area: vec4<f32>, // ground tracks (trails.wgsl): XZ of the first cell's corner, cells per metre
     trail_info: vec4<u32>, // where they are in ltc_table, the first cell's place, cells a side (0: none)
     trail_look: vec4<f32>, // the height of the world's origin
+    grass_area: vec4<f32>, // trodden plants (grass.wgsl): XZ of the first cell's middle, cells per metre
+    grass_info: vec4<u32>, // the first cell's place in bend_field, cells a side (0: none)
+    grass_prior: vec4<f32>, // XZ of the same cell in the coordinates of the last frame
 };
 
 // A material's parameters: bind group 2.
@@ -159,6 +162,7 @@ struct Material {
     fibre: vec4<f32>,          // normalized sheen tint and roughness
     coating: vec4<f32>,        // tangent rotation cos/sin, coat roughness, custom dielectric flag
     film: vec4<f32>,           // thin film strength, IOR and thickness in nanometres
+    push: vec4<f32>,           // x: radians a metre of a plant leans when pressed flat
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children

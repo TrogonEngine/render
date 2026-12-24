@@ -60,7 +60,11 @@ struct MotionOut {
     var v:MotionOut;
     v.clip=clip_position(in);
     let old_world = model_of(before)*vec4<f32>(before.pos,1.0);
-    v.previous=frame.motion_previous*prior_wind_position(old_world,before.pos.y,before.uv.y,material.wind_bend);
+    var old_place = prior_wind_position(old_world,before.pos.y,before.uv.y,material.wind_bend);
+    if (material.push.x > 0.0 && frame.grass_info.z != 0u) {
+        old_place += vec4<f32>(grass_lean(grass_at(old_world.xz,frame.grass_prior.xy).zw,before.pos.y*length(model_of(before)[1].xyz)),0.0);
+    }
+    v.previous=frame.motion_previous*old_place;
     v.uv=in.uv;
     v.alpha=in.color.a;
 #ifdef TROGON_VERTEX_EXTRA

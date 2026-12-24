@@ -210,6 +210,8 @@ type Plugin struct {
 	trackFields      world.View[gfx.SceneTracks, *gfx.SceneTracks]           //god3:borrowed
 	trackSources     world.View[gfx.SceneTrackSource, *gfx.SceneTrackSource] //god3:borrowed
 	tracks           sceneTracks
+	grassFields      world.View[gfx.SceneGrass, *gfx.SceneGrass]               //god3:borrowed
+	grassPushers     world.View[gfx.SceneGrassPusher, *gfx.SceneGrassPusher]   //god3:borrowed
 	portals          world.View[gfx.ScenePortal, *gfx.ScenePortal]             //god3:borrowed
 	screens          world.View[gfx.SceneScreen, *gfx.SceneScreen]             //god3:borrowed
 	videos           world.View[gfx.SceneVideo, *gfx.SceneVideo]               //god3:borrowed
@@ -224,6 +226,8 @@ type Plugin struct {
 	withClothBody    []core.ComponentID
 	withTracks       []core.ComponentID
 	withTrackSource  []core.ComponentID
+	withGrass        []core.ComponentID
+	withGrassPusher  []core.ComponentID
 	withDecal        []core.ComponentID
 	withPortal       []core.ComponentID
 	withVideo        []core.ComponentID
@@ -235,6 +239,8 @@ type Plugin struct {
 	visitClothBody   func(world.Entity) bool
 	visitTracks      func(world.Entity) bool
 	visitTrackSource func(world.Entity) bool
+	visitGrass       func(world.Entity) bool
+	visitGrassPusher func(world.Entity) bool
 	visitDecal       func(world.Entity) bool
 	visitPortal      func(world.Entity) bool
 	visitVideo       func(world.Entity) bool
@@ -283,6 +289,8 @@ func New(cfg Config) *Plugin {
 		withClothBody:   []core.ComponentID{gfx.SceneClothColliderComponentID, world.GlobalTransformComponentID},
 		withTracks:      []core.ComponentID{gfx.SceneTracksComponentID},
 		withTrackSource: []core.ComponentID{gfx.SceneTrackSourceComponentID, world.GlobalTransformComponentID},
+		withGrass:       []core.ComponentID{gfx.SceneGrassComponentID},
+		withGrassPusher: []core.ComponentID{gfx.SceneGrassPusherComponentID, world.GlobalTransformComponentID},
 		withFog:         []core.ComponentID{gfx.SceneFogComponentID, world.GlobalTransformComponentID},
 		withDecal:       []core.ComponentID{gfx.SceneDecalComponentID, world.GlobalTransformComponentID},
 		withPortal:      []core.ComponentID{gfx.ScenePortalComponentID, world.GlobalTransformComponentID},
@@ -295,6 +303,7 @@ func New(cfg Config) *Plugin {
 	p.visitFog = p.drawFog
 	p.visitClothBody = p.drawClothBody
 	p.visitTracks, p.visitTrackSource = p.drawTracks, p.drawTrackSource
+	p.visitGrass, p.visitGrassPusher = p.drawGrass, p.drawGrassPusher
 	p.visitDecal = p.drawDecal
 	p.visitPortal = p.drawPortal
 	p.visitVideo = p.playFilm
@@ -329,6 +338,8 @@ func RegisterComponents(app *core.App) error {
 		world.Define[gfx.SceneClothCollider](gfx.DefaultSceneClothCollider()),
 		world.Define[gfx.SceneTracks](gfx.DefaultSceneTracks()),
 		world.Define[gfx.SceneTrackSource](gfx.DefaultSceneTrackSource()),
+		world.Define[gfx.SceneGrass](gfx.DefaultSceneGrass()),
+		world.Define[gfx.SceneGrassPusher](gfx.DefaultSceneGrassPusher()),
 		world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()),
 		world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()),
 		world.Define[gfx.SceneVideo](gfx.DefaultSceneVideo()),
@@ -381,7 +392,7 @@ func (p *Plugin) Build(app *core.App) error {
 			Before: []string{"render.publish"},
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
 				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](), core.T[gfx.CapsuleShadow](), core.T[gfx.ScenePortal](), core.T[gfx.SceneScreen](), core.T[gfx.SceneVideo](),
-				core.T[gfx.SceneFogVolume](), core.T[gfx.SceneAir](), core.T[gfx.SceneAurora](), core.T[gfx.SceneSkyOptics](), core.T[gfx.SceneClouds](), core.T[gfx.SceneClipPlay](), core.T[gfx.SceneCloth](), core.T[gfx.SceneClothCollider](), core.T[gfx.SceneTracks](), core.T[gfx.SceneTrackSource](),
+				core.T[gfx.SceneFogVolume](), core.T[gfx.SceneAir](), core.T[gfx.SceneAurora](), core.T[gfx.SceneSkyOptics](), core.T[gfx.SceneClouds](), core.T[gfx.SceneClipPlay](), core.T[gfx.SceneCloth](), core.T[gfx.SceneClothCollider](), core.T[gfx.SceneTracks](), core.T[gfx.SceneTrackSource](), core.T[gfx.SceneGrass](), core.T[gfx.SceneGrassPusher](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -660,6 +671,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.plays = world.Read[gfx.SceneClipPlay](ctx, s)
 	p.clothes = world.Read[gfx.SceneCloth](ctx, s)
 	p.trackFields, p.trackSources = world.Read[gfx.SceneTracks](ctx, s), world.Read[gfx.SceneTrackSource](ctx, s)
+	p.grassFields, p.grassPushers = world.Read[gfx.SceneGrass](ctx, s), world.Read[gfx.SceneGrassPusher](ctx, s)
 	p.clothBodies = world.Read[gfx.SceneClothCollider](ctx, s)
 	p.portals = world.Read[gfx.ScenePortal](ctx, s)
 	p.screens = world.Read[gfx.SceneScreen](ctx, s)
@@ -693,6 +705,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	s.Each(p.withDecal, p.visitDecal)
 	s.Each(p.withPortal, p.visitPortal)
 	p.emitTracks(s)
+	p.emitGrass(s)
 	p.flushColors()
 	p.packet, p.store = nil, nil
 	p.pictures = world.View[gfx.SceneImpostor, *gfx.SceneImpostor]{}
@@ -700,6 +713,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.plays = world.View[gfx.SceneClipPlay, *gfx.SceneClipPlay]{}
 	p.clothes, p.clothBodies = world.View[gfx.SceneCloth, *gfx.SceneCloth]{}, world.View[gfx.SceneClothCollider, *gfx.SceneClothCollider]{}
 	p.trackFields, p.trackSources = world.View[gfx.SceneTracks, *gfx.SceneTracks]{}, world.View[gfx.SceneTrackSource, *gfx.SceneTrackSource]{}
+	p.grassFields, p.grassPushers = world.View[gfx.SceneGrass, *gfx.SceneGrass]{}, world.View[gfx.SceneGrassPusher, *gfx.SceneGrassPusher]{}
 	p.portals = world.View[gfx.ScenePortal, *gfx.ScenePortal]{}
 	p.screens = world.View[gfx.SceneScreen, *gfx.SceneScreen]{}
 	p.videos = world.View[gfx.SceneVideo, *gfx.SceneVideo]{}

@@ -78,6 +78,10 @@ type Config struct {
 	// ([gfx.TrailField]): a power of two from 128 to 4096, and 0 is
 	// [DefaultTrailGrid]. The first field makes the map, with 8 bytes a cell.
 	TrailGrid int
+	// GrassGrid is the number of cells a side of the map of bent plants
+	// ([gfx.GrassField]): a power of two from 32 to 1024, and 0 is
+	// [DefaultGrassGrid].
+	GrassGrid int
 	// RayReservoirs samples many-light reflections and filters the result.
 	// Temporal AA enables reuse across frames. Adds 32 bytes per trace cell.
 	RayReservoirs bool
@@ -334,6 +338,7 @@ type Renderer struct {
 	lightExtras               lightExtras
 	displaced                 displacements
 	trails                    trailField
+	grass                     grassField
 	moon                      moonShadows
 	cull                      cullState   // cluster culling
 	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
@@ -601,6 +606,9 @@ func (r *Renderer) init() error {
 		if err := r.cache.registerBuiltin(p); err != nil {
 			return err
 		}
+	}
+	if err := r.grass.create(r, 1); err != nil {
+		return fmt.Errorf("render: %w", err)
 	}
 	if err := r.createShared(); err != nil {
 		return fmt.Errorf("render: %w", err)
@@ -1273,6 +1281,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		return err
 	}
 	if err := r.trails.prepare(r, p); err != nil {
+		return err
+	}
+	if err := r.grass.prepare(r, p); err != nil {
 		return err
 	}
 	r.prepareLightExtras(p)
@@ -2313,6 +2324,7 @@ func (r *Renderer) Close() error {
 	}
 	r.displaced.free(r)
 	r.trails.free(r)
+	r.grass.free(r)
 	r.cloths.free(r)
 	r.live.free(r)
 	r.portals.free(r)

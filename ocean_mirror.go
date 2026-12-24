@@ -20,6 +20,7 @@ type oceanMirror struct {
 	views        []mirrorCamera
 	upper        *oceanMirror
 	heights      mgl32.Vec2
+	bends        gfx.TextureID // in the groups of the views
 	blended      []transparentDraw
 }
 
@@ -60,12 +61,19 @@ func (m *oceanMirror) free(r *Renderer) {
 }
 
 func (m *oceanMirror) camera(r *Renderer, i int) (mirrorCamera, error) {
+	if m.bends != r.grass.texture {
+		for _, v := range m.views {
+			r.Defer(v.group.Resource())
+			r.Defer(v.frame.Resource())
+		}
+		m.views, m.bends = m.views[:0], r.grass.texture
+	}
 	for len(m.views) <= i {
 		u, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "ocean.frame", Size: gpuFrameSize, Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform})
 		if err != nil {
 			return mirrorCamera{}, err
 		}
-		b := frameBindings{Frame: u}
+		b := frameBindings{Frame: u, BendField: r.grass.texture}
 		g, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "ocean.frame", Layout: r.lay.frame, Entries: b.entries()})
 		if err != nil {
 			r.Defer(u.Resource())

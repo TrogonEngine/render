@@ -1,10 +1,14 @@
 #include "mesh_input.wgsl"
 #include "material.wgsl"
 #include "wind.wgsl"
+#include "grass.wgsl"
 
 fn world_position(in: VSIn) -> vec4<f32> {
-    let world = model_of(in) * vec4<f32>(in.pos, 1.0);
-    return wind_position(world,in.pos.y,in.uv.y,material.wind_bend);
+    let model = model_of(in);
+    let world = model * vec4<f32>(in.pos, 1.0);
+    let place = wind_position(world,in.pos.y,in.uv.y,material.wind_bend);
+    if (material.push.x <= 0.0 || frame.grass_info.z == 0u) { return place; }
+    return place+vec4<f32>(grass_lean(grass_at(world.xz,frame.grass_area.xy).xy,in.pos.y*length(model[1].xyz)),0.0);
 }
 
 // material_uv is the UV set a material texture samples: uv1 when bit slot
