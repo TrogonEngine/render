@@ -10,6 +10,7 @@ import (
 // A roof out of the camera's line of sight shades the centre of a
 // horizontal floor. Look straight down, varying only view depth.
 func TestSunRange(t *testing.T) {
+	sideBySide(t)
 	r := cloudRenderer(t)
 	quad := func(w float32) gfx.MeshID {
 		id, err := r.CreateMesh(&gfx.MeshData{Label: "tile", Vertices: []float32{

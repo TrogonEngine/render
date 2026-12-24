@@ -78,6 +78,7 @@ func film(size int) *gfx.ColorTable {
 }
 
 func TestColorTablesImage(t *testing.T) {
+	sideBySide(t)
 	const w, h = 96, 32
 	colors := []mgl32.Vec3{{.02, .05, .11}, {.9, .3, .05}, {.18, .18, .18}, {.05, .2, 1.6}, {.4, .02, .3}, {4, 3, .2}}
 	a, b := film(17), film(5)

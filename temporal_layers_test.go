@@ -88,6 +88,7 @@ func TestTemporalTransparentLayers(t *testing.T) {
 }
 
 func TestTemporalTransparentTransitions(t *testing.T) {
+	sideBySide(t)
 	s := layeredStage(t)
 	p := s.p
 	front, rear, wall := p.Instances[0], p.Instances[1], p.Instances[2]
@@ -127,6 +128,7 @@ func TestTemporalTransparentTransitions(t *testing.T) {
 }
 
 func TestTemporalTransparentMixed(t *testing.T) {
+	sideBySide(t)
 	s := layeredStage(t)
 	if s.r.dev.Caps().Backend != gfx.BackendSoftware {
 		if err := s.r.SetAntiAliasing(AATemporal4x); err != nil {
@@ -181,6 +183,7 @@ func paneStack(s *stage) ([]gfx.Instance, gfx.Instance) {
 }
 
 func TestTemporalTransparentFourLayers(t *testing.T) {
+	sideBySide(t)
 	s := layeredStage(t)
 	p := s.p
 	panes, wall := paneStack(s)
@@ -330,6 +333,7 @@ func TestTemporalTransparentLayerLimit(t *testing.T) {
 }
 
 func TestTemporalTransparentMixedOverflow(t *testing.T) {
+	sideBySide(t)
 	s := layeredStage(t)
 	panes, wall := paneStack(s)
 	p := s.p

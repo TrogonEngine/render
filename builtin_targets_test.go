@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/trogonengine/core/contracts/gfx"
@@ -106,71 +107,75 @@ func moduleBindings(m *ir.Module) map[ir.ResourceBinding]ir.AddressSpace {
 // those steps are exercised separately by the parity tests.
 func TestBuiltinShaderTargets(t *testing.T) {
 	sources := builtinTargetSources(t)
-	var morphs, skinnedMorphs, stages int
-	for text, name := range sources {
-		t.Run(name, func(t *testing.T) {
-			original, _, err := wgsl.Parse(text, wgsl.ParseOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := valid.Validate(original, valid.Options{}); err != nil {
-				t.Fatal(err)
-			}
-			code, err := builtinshader.Compile(gfx.BackendDX12, true, text)
-			if err != nil {
-				t.Fatal(err)
-			}
-			metal, err := builtinshader.Compile(gfx.BackendMetal, true, text)
-			if err != nil || !slices.Equal(code, metal) {
-				t.Fatal("backend inputs differ", err)
-			}
-			if len(code) == 0 {
-				t.Fatal("unexpected WGSL fallback")
-			}
-			if strings.Contains(name, ".morph") {
-				morphs++
-				if strings.Contains(name, ".skin.morph") {
-					skinnedMorphs++
+	var morphs, skinnedMorphs, stages atomic.Int64
+	// The shaders compile side by side. This group ends when all have.
+	t.Run("shaders", func(t *testing.T) {
+		for text, name := range sources {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				original, _, err := wgsl.Parse(text, wgsl.ParseOptions{})
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			data := make([]byte, 4*len(code))
-			for i, w := range code {
-				binary.LittleEndian.PutUint32(data[i*4:], w)
-			}
-			m, _, err := spirv.Parse(data, spirv.ParseOptions{KeepCoordinateSpace: true})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := valid.Validate(m, valid.Options{Capabilities: valid.CapAll}); err != nil {
-				t.Fatal(err)
-			}
-			if !maps.Equal(moduleBindings(original), moduleBindings(m)) {
-				t.Fatal("resource bindings changed in SPIR-V")
-			}
-			if len(m.EntryPoints) == 0 || len(m.EntryPoints) != len(original.EntryPoints) {
-				t.Fatal("missing entry points")
-			}
-			for _, ep := range original.EntryPoints {
-				if !slices.ContainsFunc(m.EntryPoints, func(got ir.EntryPoint) bool {
-					return ep.Stage == got.Stage && ep.Name == got.Name && (ep.Stage != ir.StageCompute || ep.Workgroup == got.Workgroup)
-				}) {
-					t.Fatal("stage or workgroup changed", ep.Name)
+				if _, err := valid.Validate(original, valid.Options{}); err != nil {
+					t.Fatal(err)
 				}
-				selector := &backend.EntryPointSelector{Name: ep.Name, Stage: ep.Stage}
-				checkNativeTargets(t, m, selector)
-				// Desktop compute defaults to WGSL. Exercise that IR directly
-				// as well as the optional SPIR-V round trip.
-				if ep.Stage == ir.StageCompute {
-					checkNativeTargets(t, original, selector)
+				code, err := builtinshader.Compile(gfx.BackendDX12, true, text)
+				if err != nil {
+					t.Fatal(err)
 				}
-				stages++
-			}
-		})
-	}
-	if skinnedMorphs == 0 || morphs == skinnedMorphs {
+				metal, err := builtinshader.Compile(gfx.BackendMetal, true, text)
+				if err != nil || !slices.Equal(code, metal) {
+					t.Fatal("backend inputs differ", err)
+				}
+				if len(code) == 0 {
+					t.Fatal("unexpected WGSL fallback")
+				}
+				if strings.Contains(name, ".morph") {
+					morphs.Add(1)
+					if strings.Contains(name, ".skin.morph") {
+						skinnedMorphs.Add(1)
+					}
+				}
+				data := make([]byte, 4*len(code))
+				for i, w := range code {
+					binary.LittleEndian.PutUint32(data[i*4:], w)
+				}
+				m, _, err := spirv.Parse(data, spirv.ParseOptions{KeepCoordinateSpace: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := valid.Validate(m, valid.Options{Capabilities: valid.CapAll}); err != nil {
+					t.Fatal(err)
+				}
+				if !maps.Equal(moduleBindings(original), moduleBindings(m)) {
+					t.Fatal("resource bindings changed in SPIR-V")
+				}
+				if len(m.EntryPoints) == 0 || len(m.EntryPoints) != len(original.EntryPoints) {
+					t.Fatal("missing entry points")
+				}
+				for _, ep := range original.EntryPoints {
+					if !slices.ContainsFunc(m.EntryPoints, func(got ir.EntryPoint) bool {
+						return ep.Stage == got.Stage && ep.Name == got.Name && (ep.Stage != ir.StageCompute || ep.Workgroup == got.Workgroup)
+					}) {
+						t.Fatal("stage or workgroup changed", ep.Name)
+					}
+					selector := &backend.EntryPointSelector{Name: ep.Name, Stage: ep.Stage}
+					checkNativeTargets(t, m, selector)
+					// Desktop compute defaults to WGSL. Exercise that IR directly
+					// as well as the optional SPIR-V round trip.
+					if ep.Stage == ir.StageCompute {
+						checkNativeTargets(t, original, selector)
+					}
+					stages.Add(1)
+				}
+			})
+		}
+	})
+	if skinnedMorphs.Load() == 0 || morphs.Load() == skinnedMorphs.Load() {
 		t.Fatal("missing static or skinned morph coverage")
 	}
-	t.Logf("%d distinct SPIR-V modules including %d morph variants, %d entry points compiled to each target", len(sources), morphs, stages)
+	t.Logf("%d distinct SPIR-V modules including %d morph variants, %d entry points compiled to each target", len(sources), morphs.Load(), stages.Load())
 }
 
 // DX12 supplies dispatch dimensions and draw offsets as root constants.

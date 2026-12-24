@@ -156,6 +156,7 @@ func TestMotionAnimationLifetime(t *testing.T) {
 // A steady 10 m/s field with no gust moves the whole panel by a known
 // distance. It should generate velocity only on the start and stop frames.
 func TestMotionWindHistory(t *testing.T) {
+	sideBySide(t)
 	const w, h = 96, 64
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
 	r, p := s.r, s.p

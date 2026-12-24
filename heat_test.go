@@ -45,6 +45,7 @@ func change(a, b *image.NRGBA, area image.Rectangle) (sum float32) {
 // Hot air moves what is behind it, and neither what stands before it nor what
 // is beside it.
 func TestHeatVolumeImage(t *testing.T) {
+	sideBySide(t)
 	const w, h = 192, 108
 	hot := gfx.HeatVolume{Shape: gfx.FogBox, Transform: mgl32.Translate3D(2, 0, -8).Mul4(mgl32.Scale3D(4, 6, 2)), Strength: 1.5, Size: .3}
 	for name, cfg := range lookModes() {
@@ -86,6 +87,7 @@ func TestHeatVolumeImage(t *testing.T) {
 // What touches the air hardly moves, and does not smear over the sky beside it.
 // It is a seventh here of what something far away moves.
 func TestHeatDepth(t *testing.T) {
+	sideBySide(t)
 	// Outlines blur by a pixel, which counts for more in a small picture.
 	w, h, most := 960, 540, float32(.3)
 	if !onVulkan() {

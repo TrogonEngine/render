@@ -411,6 +411,7 @@ func TestClothRefuses(t *testing.T) {
 // A cloth is drawn where it is, lit from its live normals, with a shadow and
 // with the velocity of its own points.
 func TestClothIsDrawn(t *testing.T) {
+	sideBySide(t)
 	const w, h = 96, 96
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal})
 	r := s.r

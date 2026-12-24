@@ -117,6 +117,7 @@ var debugConfigs = map[string]render.Config{
 }
 
 func TestDebugDrawDepthTest(t *testing.T) {
+	render.SideBySide(t)
 	for name, cfg := range debugConfigs {
 		t.Run(name, func(t *testing.T) {
 			if cfg.AntiAliasing == render.AAMSAA4x && os.Getenv("GOD3_GFX_BACKEND") == "" {

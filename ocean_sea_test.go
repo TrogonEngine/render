@@ -100,6 +100,7 @@ func TestSeaTransform(t *testing.T) {
 
 // A sea repeats for a time and a seed, runs with the wind and does not tile.
 func TestSeaDeterminism(t *testing.T) {
+	sideBySide(t)
 	a, b, c := testSea(t, SeaConfig{Seed: 7}), testSea(t, SeaConfig{Seed: 7}), testSea(t, SeaConfig{Seed: 8})
 	differs, repeated, all := 0., 0., 0.
 	with, against := 0., 0.

@@ -103,6 +103,7 @@ func TestVignetteAndGrain(t *testing.T) {
 // The edge of a bright wall against a black background keeps its place and
 // spreads by the thin lens's disk, unless the wall is in focus.
 func TestDepthOfField(t *testing.T) {
+	sideBySide(t)
 	const w, h = 200, 200
 	s := newStage(t, w, h, Config{AntiAliasing: AAOff})
 	s.p.Instances = []gfx.Instance{{Mesh: s.mesh(solid()), Material: s.unlit(mgl32.Vec4{1, 1, 1, 1}), Color: mgl32.Vec4{.5, .5, .5, 1},

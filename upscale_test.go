@@ -100,6 +100,7 @@ func TestUpscalePolicy(t *testing.T) {
 }
 
 func TestUpscaleImage(t *testing.T) {
+	sideBySide(t)
 	b := gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))
 	if b == "" {
 		b = gfx.BackendSoftware

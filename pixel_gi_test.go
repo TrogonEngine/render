@@ -201,6 +201,7 @@ func TestPixelGIHistory(t *testing.T) {
 
 // Turning the setting off gives back its memory and the exact old picture.
 func TestPixelGIToggle(t *testing.T) {
+	sideBySide(t)
 	s := newStage(t, 32, 24, Config{NoBackgroundPrewarm: true, AntiAliasing: AAOff})
 	indirectRoom(s)
 	before := s.settle(4)

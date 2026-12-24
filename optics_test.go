@@ -76,6 +76,7 @@ func TestRainbow(t *testing.T) {
 }
 
 func TestHalo(t *testing.T) {
+	sideBySide(t)
 	s := opticsStage(t)
 	s.p.Environment.Optics = gfx.SkyOptics{Rainbow: 1, Halo: 1, Ice: .5}
 	s.settle(3)

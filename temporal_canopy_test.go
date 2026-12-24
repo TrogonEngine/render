@@ -12,6 +12,7 @@ import (
 // Keep their projected speeds below .07 pixels per frame, so a large
 // change in coverage cannot be explained by the movement of either leaf.
 func TestTemporalCanopy(t *testing.T) {
+	sideBySide(t)
 	const w, h = 96, 16
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
 	p := s.p

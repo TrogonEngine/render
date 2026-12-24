@@ -132,6 +132,7 @@ func bladeMesh() *gfx.MeshData {
 // A blade bends to the side in the picture and in the shadow map, and the
 // velocity says so.
 func TestGrassIsDrawn(t *testing.T) {
+	sideBySide(t)
 	const w, h = 128, 128
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, DisableRayTracing: true, GrassGrid: 64})
 	mat, err := s.r.CreateMaterial(&gfx.MaterialDesc{Label: "blade", DoubleSided: true, Wind: gfx.WindBend{Push: 3}, Features: []string{"UNLIT"},

@@ -11,6 +11,7 @@ import (
 // A flat surface with painted stripes. Both colours have the same depth,
 // so no silhouette motion vector can help the camera reprojection.
 func TestTemporalPan(t *testing.T) {
+	sideBySide(t)
 	widths := [...]float64{2, 3, 5, 9}
 	// One scanline per pattern plus space for temporal and presentation filters.
 	const band = 8
@@ -90,6 +91,7 @@ func TestTemporalPan(t *testing.T) {
 // A smoothly varying diagonal texture also exercises both components of
 // reprojection. Its contrast should survive without overshooting the input.
 func TestTemporalPanTexture(t *testing.T) {
+	sideBySide(t)
 	const w, h = 104, 68
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
 	p := s.p

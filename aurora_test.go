@@ -22,6 +22,7 @@ func (s *stage) band(around, up float64) mgl32.Vec3 {
 }
 
 func TestAuroraInTheSky(t *testing.T) {
+	sideBySide(t)
 	s := newStage(t, 64, 64, Config{AntiAliasing: AAOff, DisableRayTracing: true})
 	dark := mgl32.Vec3{.001, .001, .001}
 	s.p.Environment.Sky = gfx.Sky{Zenith: dark, Horizon: dark, Ground: dark}

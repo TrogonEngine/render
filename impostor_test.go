@@ -228,6 +228,7 @@ func overlap(a, b []bool) float64 {
 }
 
 func TestImpostorMatchesMesh(t *testing.T) {
+	render.SideBySide(t)
 	f := newImpostorFixture(t, render.Config{})
 	turn := mgl32.HomogRotate3DY(1.1).Mul4(mgl32.Scale3D(.8, 1.1, .8))
 	flip := mgl32.Scale3D(-1, 1, 1)
@@ -309,6 +310,7 @@ func TestImpostorShadow(t *testing.T) {
 // The depth prepass, colour, motion and picking passes must agree on the
 // picture, so other objects cover it and picking finds its outline.
 func TestImpostorPasses(t *testing.T) {
+	render.SideBySide(t)
 	for name, cfg := range map[string]render.Config{"plain": {}, "temporal": {AntiAliasing: render.AATemporal}} {
 		t.Run(name, func(t *testing.T) {
 			f := newImpostorFixture(t, cfg)
@@ -342,6 +344,7 @@ func TestImpostorPasses(t *testing.T) {
 }
 
 func TestImpostorCell(t *testing.T) {
+	render.SideBySide(t)
 	f := newImpostorFixture(t, render.Config{})
 	cell, err := f.r.NewStaticCell(f.mesh, render.CellLOD{Near: 8, Far: 10, CrossFade: true, Instances: []gfx.Instance{f.quad}})
 	if err != nil {
