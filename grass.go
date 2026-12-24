@@ -121,7 +121,7 @@ func (g *grassField) grow(r *Renderer) error {
 
 func (g *grassField) cell() float64 { return float64(g.size) / float64(g.side) }
 
-func checkGrass(f *gfx.GrassField) error {
+func checkGrass(f *gfx.GrassField, pushers []gfx.GrassPusher) error {
 	if f.Size == 0 {
 		return nil
 	}
@@ -130,8 +130,8 @@ func checkGrass(f *gfx.GrassField) error {
 	for _, o := range f.Origin {
 		ok = ok && math.Abs(o) <= 1e9
 	}
-	for i := range f.Pushers {
-		b := &f.Pushers[i]
+	for i := range pushers {
+		b := &pushers[i]
 		ok = ok && finite(b.At[:]...) && b.Radius >= 0 && b.Radius <= 100 && b.Strength >= 0 && b.Strength <= 1
 	}
 	if !ok {
@@ -155,7 +155,7 @@ func (g *grassField) forget() {
 func (g *grassField) prepare(r *Renderer, p *gfx.FramePacket) error {
 	f := &p.Grass
 	g.moved = false
-	if err := checkGrass(f); err != nil {
+	if err := checkGrass(f, p.GrassPushers); err != nil {
 		return err
 	}
 	if f.Size == 0 {
@@ -186,7 +186,7 @@ func (g *grassField) prepare(r *Renderer, p *gfx.FramePacket) error {
 	steps := int(min(30, max(1, math.Ceil(dt*60-.01))))
 	for i := range steps {
 		g.swing(f, float32(dt/float64(steps)))
-		g.push(f, i, steps, dt)
+		g.push(f, p.GrassPushers, i, steps, dt)
 	}
 	g.show()
 	if !g.moved && !g.stale {
@@ -278,7 +278,7 @@ func (g *grassField) swing(f *gfx.GrassField, dt float32) {
 
 // push bends what lies on one of the steps of the way of each pusher since
 // the last frame.
-func (g *grassField) push(f *gfx.GrassField, step, steps int, dt float64) {
+func (g *grassField) push(f *gfx.GrassField, pushers []gfx.GrassPusher, step, steps int, dt float64) {
 	if g.last == nil {
 		g.last = make(map[uint64]grassStep)
 	}
@@ -287,8 +287,8 @@ func (g *grassField) push(f *gfx.GrassField, step, steps int, dt float64) {
 	}
 	cell := g.cell()
 	n := int64(g.side)
-	for i := range f.Pushers {
-		b := &f.Pushers[i]
+	for i := range pushers {
+		b := &pushers[i]
 		now := [2]float64{f.Origin[0] + float64(b.At[0]), f.Origin[2] + float64(b.At[2])}
 		was, known := g.last[b.ID]
 		if !known || math.Hypot(now[0]-was.at[0], now[1]-was.at[1]) > 4 {

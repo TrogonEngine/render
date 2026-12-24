@@ -29,9 +29,9 @@ func grassWalk(t *testing.T, rate, walk, total float64) (*Renderer, *gfx.FramePa
 	for k := 0; float64(k)/rate <= total+1e-9; k++ {
 		at := float64(k) / rate
 		p.Grass.Seconds = at
-		p.Grass.Pushers = p.Grass.Pushers[:0]
+		p.GrassPushers = p.GrassPushers[:0]
 		if at <= walk+1e-9 {
-			p.Grass.Pushers = append(p.Grass.Pushers, gfx.GrassPusher{ID: 1, At: mgl32.Vec3{float32(at) - 1, 0, 0}, Radius: .3})
+			p.GrassPushers = append(p.GrassPushers, gfx.GrassPusher{ID: 1, At: mgl32.Vec3{float32(at) - 1, 0, 0}, Radius: .3})
 		}
 		if err := r.grass.prepare(r, p); err != nil {
 			t.Fatal(err)
@@ -165,7 +165,8 @@ func TestGrassIsDrawn(t *testing.T) {
 	}
 	step := func(x float32, seconds float64) []uint8 {
 		s.p.Frame++
-		s.p.Grass = gfx.GrassField{Size: 8, Seconds: seconds, Pushers: []gfx.GrassPusher{{ID: 1, At: mgl32.Vec3{x, 0, 0}, Radius: .2}}}
+		s.p.Grass = gfx.GrassField{Size: 8, Seconds: seconds}
+		s.p.GrassPushers = []gfx.GrassPusher{{ID: 1, At: mgl32.Vec3{x, 0, 0}, Radius: .2}}
 		return append([]uint8(nil), s.draw().Pix...)
 	}
 	step(-.6, 0)
@@ -179,7 +180,7 @@ func TestGrassIsDrawn(t *testing.T) {
 
 	// One more frame, without waiting for anything.
 	s.p.Frame++
-	s.p.Grass.Seconds, s.p.Grass.Pushers[0].At = .23, mgl32.Vec3{-.14, 0, 0}
+	s.p.Grass.Seconds, s.p.GrassPushers[0].At = .23, mgl32.Vec3{-.14, 0, 0}
 	if err := s.r.Render(s.p); err != nil {
 		t.Fatal(err)
 	}

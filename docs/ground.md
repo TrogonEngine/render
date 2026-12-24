@@ -84,7 +84,7 @@ Plants part around legs, wheels and rolling stones, swing back when they are fre
 grass := gfx.MaterialDesc{Wind: gfx.WindBend{Bend: .2, Flutter: .02, Push: 4}, DoubleSided: true}
 
 packet.Grass = gfx.GrassField{Size: 32, Center: eye, Seconds: seconds, Recovery: 6}
-packet.Grass.Pushers = append(packet.Grass.Pushers, gfx.GrassPusher{ID: 1, At: shin, Radius: .12})
+packet.GrassPushers = append(packet.GrassPushers, gfx.GrassPusher{ID: 1, At: shin, Radius: .12})
 ```
 
 `WindBend.Push` says how many radians a metre of the plant leans when it is pressed flat. The mesh must stand on its own origin, with Y upwards. A blade bends into an arc and keeps its length, and its normals turn with it. Shadows and motion vectors follow.

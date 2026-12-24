@@ -25,7 +25,7 @@ func TestExtractGrass(t *testing.T) {
 	s.at(mgl32.Vec3{3, 2, 1}, gfx.CameraComponentID, &camera)
 	s.at(mgl32.Vec3{1, 0, 4}, gfx.SceneGrassPusherComponentID, &leg)
 	s.at(mgl32.Vec3{}, gfx.SceneGrassPusherComponentID, &wrong)
-	if f := draw(); f.Size != 0 || len(f.Pushers) != 0 {
+	if f := draw(); f.Size != 0 || len(out.GrassPushers) != 0 {
 		t.Error("plants bend without a field")
 	}
 	s.at(mgl32.Vec3{}, gfx.SceneGrassComponentID, &field)
@@ -33,11 +33,11 @@ func TestExtractGrass(t *testing.T) {
 	if f.Size != 32 || f.Seconds != 3 || f.Recovery != 4 || f.Center.Sub(mgl32.Vec3{3, 2, 1}).Len() > 1e-4 {
 		t.Errorf("the field is %+v", *f)
 	}
-	if len(f.Pushers) != 1 || f.Pushers[0].At != (mgl32.Vec3{1, 0, 4}) || f.Pushers[0].Radius != .15 || f.Pushers[0].ID == 0 {
-		t.Errorf("the pushers are %+v", f.Pushers)
+	if len(out.GrassPushers) != 1 || out.GrassPushers[0].At != (mgl32.Vec3{1, 0, 4}) || out.GrassPushers[0].Radius != .15 || out.GrassPushers[0].ID == 0 {
+		t.Errorf("the pushers are %+v", out.GrassPushers)
 	}
 	leg.Up = true
-	if f := draw(); len(f.Pushers) != 0 {
+	if draw(); len(out.GrassPushers) != 0 {
 		t.Error("a leg in the air bends plants")
 	}
 }

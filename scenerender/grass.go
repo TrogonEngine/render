@@ -21,7 +21,7 @@ func (p *Plugin) drawGrassPusher(e world.Entity) bool {
 		return true
 	}
 	id := p.store.ID(e)
-	p.packet.Grass.Pushers = append(p.packet.Grass.Pushers, gfx.GrassPusher{ID: binary.LittleEndian.Uint64(id[8:]), At: g.Position, Radius: b.Radius, Strength: b.Strength})
+	p.packet.GrassPushers = append(p.packet.GrassPushers, gfx.GrassPusher{ID: binary.LittleEndian.Uint64(id[8:]), At: g.Position, Radius: b.Radius, Strength: b.Strength})
 	return true
 }
 

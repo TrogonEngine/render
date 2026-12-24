@@ -103,8 +103,8 @@ func meadowStage(s *set, p *gfx.FramePacket, on bool) {
 		p.Grass = gfx.GrassField{Size: 28, Center: vec{0, 0, 0}, Seconds: t, Recovery: 9}
 		for i, j := range [2]int{shinL, shinR} {
 			knee := where.Mul4(joints[j]).Mul4x1(skeleton[j].b.Vec4(1)).Vec3()
-			p.Grass.Pushers = append(p.Grass.Pushers, gfx.GrassPusher{ID: uint64(i + 1), At: knee, Radius: .12})
+			p.GrassPushers = append(p.GrassPushers, gfx.GrassPusher{ID: uint64(i + 1), At: knee, Radius: .12})
 		}
-		p.Grass.Pushers = append(p.Grass.Pushers, gfx.GrassPusher{ID: 9, At: ball, Radius: r})
+		p.GrassPushers = append(p.GrassPushers, gfx.GrassPusher{ID: 9, At: ball, Radius: r})
 	}
 }
