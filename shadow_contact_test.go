@@ -44,3 +44,38 @@ func TestLowCasterContact(t *testing.T) {
 		})
 	}
 }
+
+// The sun shines on the front of a pillar. The floor it stands on must not
+// shade its lowest pixels: nothing hides them from the sun.
+func TestWallFootStaysLit(t *testing.T) {
+	r := areaShadowRenderer(t, false)
+	p := &gfx.FramePacket{Environment: gfx.Environment{NoAO: true, NoContactShadows: true, NoBloom: true, Intensity: .001}}
+	s := stage{t, r, p, 480, 270}
+	p.Views = []gfx.View{{Width: 480, Height: 270, View: mgl32.LookAtV(mgl32.Vec3{0, 2.5, 4.5}, mgl32.Vec3{0, .5, 0}, mgl32.Vec3{0, 1, 0}), Proj: gfx.PerspectiveReverseZ(.96, 480./270, .1)}}
+	white := mgl32.Vec4{1, 1, 1, 1}
+	cube := s.mesh(testscene.CubeMesh())
+	p.Instances = []gfx.Instance{{Mesh: s.mesh(testscene.QuadMesh()), Color: white, Transform: mgl32.Scale3D(30, 1, 30)}}
+	for x := range 3 {
+		p.Instances = append(p.Instances, gfx.Instance{Mesh: cube, Color: white,
+			Transform: mgl32.Translate3D(float32(x-1)*1.5, 1, 0).Mul4(mgl32.Scale3D(.6, 2, .6))})
+	}
+	p.Sun = gfx.DirectionalLight{Direction: mgl32.Vec3{-.4, -.45, -.8}, Color: mgl32.Vec3{1, 1, 1}, ShadowDistance: 40}
+	open := s.draw()
+	p.Sun.Shadows = true
+	shaded := s.draw()
+	// The columns of the middle pillar's front, down to the floor.
+	dark, seen := 0, 0
+	for y := 100; y < 270; y++ {
+		for x := 215; x < 265; x++ {
+			a, b := int(open.NRGBAAt(x, y).R), int(shaded.NRGBAAt(x, y).R)
+			seen++
+			if b < a*9/10 {
+				dark++
+				t.Logf("%d,%d: %d without shadows, %d with them", x, y, a, b)
+			}
+		}
+	}
+	if dark > 0 {
+		t.Errorf("%d of %d sunlit pixels are in shadow", dark, seen)
+	}
+}
