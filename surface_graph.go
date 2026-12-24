@@ -24,6 +24,7 @@ func surfaceWGSL(s *gfx.SurfaceGraph) (string, error) {
 	leaves := map[string]string{
 		"mask_g": "occ_tex.g", "mask_b": "occ_tex.b", "mask_a": "occ_tex.a",
 		"u": "surface_uv0.x", "v": "surface_uv0.y", "world_x": "in.world.x", "world_y": "in.world.y", "world_z": "in.world.z",
+		"surface_x": "geometric.x", "surface_y": "geometric.y", "surface_z": "geometric.z",
 		"slope": "1.0-abs(geometric.y)", "facing": "abs(dot(n,normalize(frame.camera_pos.xyz-in.world)))",
 		"height": "mr_tex.r", "roughness_map": "mr_tex.g", "metallic_map": "mr_tex.b", "ao": "occ_tex.r", "normal_x": "normal_texel.r", "normal_y": "normal_texel.g",
 		"base_r": "base_tex.r", "base_g": "base_tex.g", "base_b": "base_tex.b", "vertex_r": "in.color.r", "vertex_g": "in.color.g", "vertex_b": "in.color.b",
@@ -50,6 +51,12 @@ func surfaceWGSL(s *gfx.SurfaceGraph) (string, error) {
 			x = a + "-" + b
 		case "min", "max":
 			x = node.Op + "(" + a + "," + b + ")"
+		case "divide":
+			x = "select(" + a + "/select(" + b + ",1.0," + b + "==0.0),0.0," + b + "==0.0)"
+		case "power":
+			x = "pow(max(" + a + ",1e-6)," + b + ")"
+		case "step":
+			x = "step(" + a + "," + b + ")"
 		case "smoothstep":
 			x = "smoothstep(0.0,1.0," + a + ")"
 		case "fract", "abs", "sin":
