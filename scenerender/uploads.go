@@ -5,6 +5,7 @@ import (
 
 	"github.com/trogonengine/core/contracts/assets"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render"
 	"github.com/trogonengine/render/virtualtexture"
 )
 
@@ -110,6 +111,9 @@ func (p *Plugin) renderer(r gfx.Renderer) {
 		e.retry = uploadRetry{}
 		e.id, e.rev, e.tex = 0, 0, gfx.MaterialTextures{}
 	}
+	for _, i := range p.impostors {
+		i.image, i.stamp = render.Impostor{}, 0
+	}
 	p.resetShaders()
 }
 
@@ -136,7 +140,7 @@ func (p *Plugin) refresh() bool {
 	for g, e := range p.materials {
 		changed = p.updateMaterial(g, e) || changed
 	}
-	return changed
+	return p.finishBake() || changed
 }
 
 // meshFor returns the upload entry for a mesh GUID, requesting the mesh

@@ -324,8 +324,9 @@ type Renderer struct {
 	looks                     particleLooks                 // textures, atlases, flipbooks and softness of the looks
 	instLOD                   []uint8                       // each instance's level this frame
 	mirror                    []bool                        // each instance's transform mirrors (negative determinant) this frame
-	spheres                   []mgl32.Vec4                  // each instance's world bounding sphere this frame
-	rt                        rtScene                       // ray tracing
+	outlines                  outlineState
+	spheres                   []mgl32.Vec4 // each instance's world bounding sphere this frame
+	rt                        rtScene      // ray tracing
 	pixelGI                   pixelGIPipelines
 	gi                        giState // the irradiance volume
 	decals                    decalState
@@ -1152,6 +1153,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		r.cache.inFrame.Store(false)
 	}()
 
+	r.outlines.ready = false
 	r.incomplete = false
 	r.stats.Lights, r.stats.Morphs = gfx.LightStats{}, gfx.MorphStats{}
 	if r.temporal() {
@@ -2092,6 +2094,7 @@ func (r *Renderer) Close() error {
 		errs = append(errs, r.fidelity.close())
 		r.fidelity = nil
 	}
+	r.outlines.release(r)
 	errs = append(errs, r.autoGI.stop(), r.cache.close(), r.rt.bvh.close())
 	r.autoGI = automaticGI{}
 	var handles []core.Handle[mesh]

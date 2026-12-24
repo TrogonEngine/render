@@ -90,6 +90,7 @@ type viewTargets struct {
 	feedbackKey        feedbackKey
 	taa                temporalTargets
 	edges              edgeTargets
+	outline            outlineTargets
 	volume             volumeTargets
 	history            lensHistory
 	msColor, msDepth   gfx.TextureID
@@ -324,8 +325,8 @@ func (r *Renderer) surfaceTargets(i int, st gfx.SurfaceTexture, v *gfx.View) (*v
 // surfaceDirect reports whether a surface view draws its output straight
 // into the swapchain image. The swapchain image is the window's size and
 // the view's other targets are its bucket's, and a render pass's
-// attachments must all be one size: only the built-in bloom and tone
-// mapping, which draw colour alone, may run from PassPost on. With passes
+// attachments must all be one size: only the built-in bloom, tone mapping
+// and outlines, which draw colour alone, may run from PassPost on. With passes
 // of the application there (they draw with the view's depth), or without
 // the built-in passes, the view draws into an output of its own and a
 // last pass copies it into the swapchain image.
@@ -336,7 +337,7 @@ func (r *Renderer) surfaceDirect() bool {
 	for k := range r.passes.entries {
 		if e := &r.passes.entries[k]; e.order >= gfx.PassPost {
 			switch e.pass.(type) {
-			case lensPass, bloomPass, tonemapPass:
+			case lensPass, bloomPass, tonemapPass, outlinePass:
 			default:
 				return false
 			}
@@ -598,6 +599,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	}
 	t.taa.release(r)
 	t.edges.release(r)
+	t.outline.release(r)
 	t.volume.release(r)
 	r.Defer(t.airSamples.Resource())
 	t.airSamples = 0

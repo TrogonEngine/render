@@ -101,6 +101,8 @@ The nearest active camera controls detail using its distance to the full cell's 
 
 For a continuous transition, set `CrossFade: true` on the incoming level and use a nonzero interval. Both models render inside that interval with complementary pixel masks. The blend depends only on distance, so travel direction and saved camera history make no difference. A final empty level such as `render.CellLOD{Near: 142, Far: 166, CrossFade: true}` retires the scenery. Budget for both levels during overlaps. Thin features can show a fine grain.
 
+For single objects such as trees, `BakeImpostor` makes the last level from the object itself. See [impostors](docs/impostors.md).
+
 ### Independent transitions in a large cell
 
 Set `cell.PivotLOD = true` and `CrossFade: true` on the first incoming level to transition trees independently. Use the same translation for a tree's trunk, foliage and replacement. The level arrays can have different lengths and orders. A detail without a replacement, such as grass, fades to empty space. An empty final level also works as the first transition. Leave the option off for grouped proxies that represent many different origins.

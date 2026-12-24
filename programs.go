@@ -44,6 +44,7 @@ const (
 	envIrrShader        = "god3.env_irradiance"
 	errorShader         = "god3.error"
 	blitShader          = "god3.blit"
+	outlineShader       = "trogon.outline"
 )
 
 // Feature keys of [LitShader], as bits of [gfx.PipelineKey.Features].
@@ -154,7 +155,7 @@ type layouts struct {
 	morph, skinMorph                                                           gfx.BindGroupLayoutID // created with the first mesh that has targets
 	frame, litPass, material, shadowPass, aoPass, postPass, envPass, bloomPass gfx.BindGroupLayoutID
 	pixelGI, rtCompute, rtResolvePass, cullCompute                             gfx.BindGroupLayoutID
-	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass                gfx.BindGroupLayoutID
+	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass, outlinePass   gfx.BindGroupLayoutID
 	particleLook, particleScene                                                gfx.BindGroupLayoutID
 }
 
@@ -168,7 +169,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.envPass, layoutEnvPass()}, {&l.bloomPass, layoutBloomPass()},
 		{&l.pixelGI, layoutPixelGiCompute()}, {&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
-		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()},
+		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()}, {&l.outlinePass, layoutOutlinePass()},
 		{&l.particleLook, layoutParticleLook()}, {&l.particleScene, layoutParticleScene()},
 	} {
 		var err error
@@ -180,7 +181,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.particleLook, &l.particleScene} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -221,6 +222,9 @@ func builtinPrograms() []builtinProgram {
 		{shadowClear, "shadow_clear.wgsl", "vs_main", "", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.shadowPass}
 		}, false, nil},
+		{outlineShader, "outline.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.outlinePass}
+		}, false, []string{"LINEAR_OUT"}},
 		{ssaoShader, "ssao.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.aoPass}
 		}, false, nil},
