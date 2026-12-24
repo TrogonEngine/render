@@ -19,6 +19,7 @@ type lightExtras struct {
 	on    bool // the variant
 	skips bool // a light with shadows leaves some instances out
 	fog   bool // a light in the fog has a picture
+	media bool // transparent things have air or fog volumes in front
 }
 
 // unshared returns the channels a light or an instance is not in. Every
@@ -39,7 +40,7 @@ func probeWord(probe uint32, in *gfx.Instance) uint32 {
 const channelByte = 83
 
 func (r *Renderer) prepareLightExtras(p *gfx.FramePacket) {
-	x := lightExtras{}
+	x := lightExtras{media: r.air.on}
 	if r.builtins {
 		x.on = unshared(p.Sun.Channels) != 0
 		x.skips = x.on && r.sunShadows(p)

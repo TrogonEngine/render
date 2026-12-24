@@ -1,0 +1,267 @@
+// Command sky renders the sky and weather features over one landscape: the
+// physically based atmosphere and what goes with it.
+//
+//	go run ./cmd/sky -out pictures
+//	go run ./cmd/sky -scene air -time
+//
+// Each picture is a grid of views of one feature. -time prints the GPU time
+// of the first view at 1920x1080 without and with the feature.
+package main
+
+import (
+	"cmp"
+	"errors"
+	"flag"
+	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-gl/mathgl/mgl32"
+	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render"
+	"github.com/trogonengine/render/wgpu"
+)
+
+// A scene is a grid of shots. A shot fills the packet, with the feature or
+// without.
+type scene struct {
+	name    string
+	columns int
+	setup   func(*render.Config)
+	shots   []shot
+}
+
+type shot func(s *set, p *gfx.FramePacket, on bool)
+
+var scenes = []scene{
+	{"01-atmosphere", 2, nil, []shot{airShot(-1), airShot(0), airShot(1), airShot(2), airShot(3), airShot(4)}},
+}
+
+// airShot is the bay under the physical atmosphere at some hour, or for -1
+// under the authored sky.
+func airShot(which int) shot {
+	return func(s *set, p *gfx.FramePacket, on bool) {
+		s.bay(p)
+		s.eye, s.at, s.fov = vec{-20, 34, 60}, vec{40, 40, -300}, 1.05
+		p.Environment.Daylight = gfx.Daylight{StarAngle: .6}
+		p.Environment.Air = gfx.Air{Density: 1}
+		sun := func(azimuth, elevation float64) {
+			p.Sun = gfx.DirectionalLight{Direction: light(azimuth, elevation), Color: vec{2.6, 2.5, 2.4}, Shadows: true, ShadowDistance: 900}
+		}
+		switch which {
+		case -1, 0:
+			sun(60, 42)
+		case 1:
+			sun(24, 7.5)
+			p.Environment.Exposure = 1.2
+		case 2:
+			sun(14, -4)
+			p.Environment.Exposure = 20
+		case 3:
+			s.eye, s.at, s.fov = vec{0, 11000, 0}, vec{8000, 9400, -30000}, 1.1
+			sun(60, 30)
+		case 4:
+			s.eye, s.at, s.fov = vec{0, 420000, 0}, vec{40, 420000 - 145, -400}, .9
+			sun(-60, 12)
+		}
+		if which < 0 || !on {
+			p.Environment.Air = gfx.Air{}
+			p.Environment.Sky = gfx.Sky{Zenith: vec{.055, .28, .65}, Horizon: vec{.4, .6, .78}, Ground: vec{.1, .1, .08}}
+			p.Environment.Daylight.SunRadius, p.Environment.Daylight.Haze = .01, .00004
+			p.Sun.Color = vec{2.3, 2.1, 1.9}
+		}
+	}
+}
+
+func (s *set) packet(sh shot, w, h uint32, on bool) *gfx.FramePacket {
+	p := &gfx.FramePacket{}
+	p.Environment = gfx.Environment{Bloom: .05}
+	sh(s, p, on)
+	p.Views = []gfx.View{{Width: w, Height: h, View: mgl32.LookAtV(s.eye, s.at, vec{0, 1, 0}),
+		Proj: gfx.PerspectiveReverseZ(s.fov, float32(w)/float32(h), .5)}}
+	return p
+}
+
+// settle renders until every pipeline and texture is in place, and then the
+// frames that temporal filters need.
+func settle(r *render.Renderer, p *gfx.FramePacket) error {
+	deadline := time.Now().Add(80 * time.Second)
+	for more := 40; more > 0; {
+		p.Frame++
+		if err := r.Render(p); err != nil {
+			return err
+		}
+		if s := r.Settled(0); !s.Incomplete && s.PendingPipelines == 0 && s.PendingProbes == 0 {
+			more--
+		} else if time.Now().After(deadline) {
+			return errors.New("pipelines did not settle")
+		} else {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	return nil
+}
+
+func open(sc *scene) (*set, func() error, error) {
+	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.Backend(cmp.Or(os.Getenv("GOD3_GFX_BACKEND"), "vulkan"))})
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg := render.Config{ShadowSize: 2048, ProbeSize: 256, AntiAliasing: render.AATemporal}
+	if sc.setup != nil {
+		sc.setup(&cfg)
+	}
+	r, err := render.New(dev, cfg)
+	if err != nil {
+		return nil, nil, errors.Join(err, dev.Close())
+	}
+	done := func() error { return errors.Join(r.Close(), dev.Close()) }
+	if err := r.PrewarmBuiltins(); err != nil {
+		return nil, nil, errors.Join(err, done())
+	}
+	s, err := newSet(r)
+	if err != nil {
+		return nil, nil, errors.Join(err, done())
+	}
+	return s, done, nil
+}
+
+func picture(sc *scene, dir string, only int) (err error) {
+	s, done, err := open(sc)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, done()) }()
+	const w, h, gap = 1280, 720, 8
+	shots, columns, name := sc.shots, sc.columns, sc.name
+	if only >= 0 {
+		shots, columns, name = shots[only:only+1], 1, fmt.Sprintf("%s-%d", name, only)
+	}
+	rows := (len(shots) + columns - 1) / columns
+	sheet := image.NewNRGBA(image.Rect(0, 0, columns*(w+gap)-gap, rows*(h+gap)-gap))
+	for i, sh := range shots {
+		p := s.packet(sh, w, h, true)
+		if err := settle(s.r, p); err != nil {
+			return fmt.Errorf("%s: %w", sc.name, err)
+		}
+		img := image.NewNRGBA(image.Rect(0, 0, w, h))
+		if err := s.r.ReadView(0, img.Pix); err != nil {
+			return err
+		}
+		at := image.Pt(i%columns*(w+gap), i/columns*(h+gap))
+		draw.Draw(sheet, img.Bounds().Add(at), img, image.Point{}, draw.Src)
+	}
+	f, err := os.Create(filepath.Join(dir, name+".png"))
+	if err != nil {
+		return err
+	}
+	return errors.Join(png.Encode(f, sheet), f.Close())
+}
+
+// measure prints the median GPU time of a frame without and with the
+// feature, and of the passes it changes.
+func measure(sc *scene, only int) (err error) {
+	s, done, err := open(sc)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, done()) }()
+	var passes [2]map[string]float64
+	var names []string
+	for i, on := range []bool{false, true} {
+		p := s.packet(sc.shots[max(only, min(1, len(sc.shots)-1))], 1920, 1080, on)
+		if err := settle(s.r, p); err != nil {
+			return err
+		}
+		times := map[string][]float64{}
+		for range 41 {
+			p.Frame++
+			got, err := s.r.ProfileFrame(p)
+			if err != nil {
+				return err
+			}
+			total := 0.
+			sums := map[string]float64{}
+			for _, x := range got {
+				ms := x.GPU.Seconds() * 1000
+				sums[x.Name] += ms
+				total += ms
+			}
+			sums["frame"] = total
+			for n, ms := range sums {
+				times[n] = append(times[n], ms)
+			}
+		}
+		passes[i] = map[string]float64{}
+		for name, t := range times {
+			slices.Sort(t)
+			passes[i][name] = t[len(t)/2]
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		a, b := passes[0][name], passes[1][name]
+		if name == "frame" || math.Abs(a-b) > .02 {
+			fmt.Printf("%-16s %-16s %6.2f -> %6.2f ms\n", sc.name, name, a, b)
+		}
+	}
+	return nil
+}
+
+func run() error {
+	out := flag.String("out", "", "directory for the pictures")
+	only := flag.String("scene", "", "the one scene to draw")
+	index := flag.Int("shot", -1, "the one shot of it")
+	times := flag.Bool("time", false, "print GPU times at 1920x1080")
+	flag.Parse()
+	if *out == "" && !*times {
+		return errors.New("give -out or -time")
+	}
+	if *out != "" {
+		if err := os.MkdirAll(*out, 0o755); err != nil {
+			return err
+		}
+	}
+	found := false
+	for i := range scenes {
+		sc := &scenes[i]
+		if !strings.Contains(sc.name, *only) {
+			continue
+		}
+		if *index >= len(sc.shots) {
+			return fmt.Errorf("%s has %d shots", sc.name, len(sc.shots))
+		}
+		found = true
+		if *out != "" {
+			if err := picture(sc, *out, *index); err != nil {
+				return err
+			}
+		}
+		if *times {
+			if err := measure(sc, *index); err != nil {
+				return err
+			}
+		}
+	}
+	if !found {
+		return fmt.Errorf("no scene %q", *only)
+	}
+	return nil
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

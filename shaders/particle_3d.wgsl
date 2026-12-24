@@ -8,6 +8,9 @@
 #include "particle_scene.wgsl"
 #include "pbr.wgsl"
 #include "fog.wgsl"
+#ifdef TROGON_LIGHT_EXTRAS
+#include "air_media.wgsl"
+#endif
 #include "particle.wgsl"
 #include "particle_atlas.wgsl"
 
@@ -396,6 +399,9 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
     return vec4<f32>(prior_ndc.xy-now,prior_ndc.z,tag);
 #endif
 #else
+#ifdef TROGON_LIGHT_EXTRAS
+    color = in_air(color, select(select(1.0, alpha, premultiplied), 0.0, additive), in.world);
+#endif
     if (frame.fog.x > 0.0) {
         // What an additive particle is laid over has its fog already.
         let ray = in.world - frame.camera_pos.xyz;

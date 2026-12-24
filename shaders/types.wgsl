@@ -127,6 +127,7 @@ struct Frame {
     moon_dir: vec4<f32>, // the second directional light: where it shines, and its shadow cascades
     moon_color: vec4<f32>, // w: twice the tangent of its angular radius
     moon_cascades: array<mat4x4<f32>,4>, // by the sun's slices
+    air_veil: vec4<f32>, // what the physical sky's air at the camera takes from light a metre, w its falloff with height (air_media.wgsl)
 };
 
 // A material's parameters: bind group 2.
@@ -265,4 +266,21 @@ struct ShadowFace {
 };
 struct ShadowTable {
     faces: array<ShadowFace,96>,
+};
+
+// Bind group 1 of the physically based sky (sky_air.wgsl). Lengths are in
+// kilometres.
+struct SkyAir {
+    eye: vec4<f32>,       // which way is up at the camera, and its height
+    shape: vec4<f32>,     // planet radius, thickness of the air, 1/height of the air and of the haze
+    rayleigh: vec4<f32>,  // scattering at sea level, w asymmetry of the haze
+    haze: vec4<f32>,      // scattering, w kilometres per unit of the packet
+    haze_loss: vec4<f32>, // scattering and absorption, w reach of the aerial table
+    ozone: vec4<f32>,     // absorption, w 1 when the tables of the view are drawn
+    ground: vec4<f32>,    // what the planet reflects
+    sun: vec4<f32>,       // toward the sun, w angular radius
+    sun_light: vec4<f32>, // above the air, w radius of the disc that is drawn, 0 for none
+    moon: vec4<f32>,      // the same of the second light
+    moon_light: vec4<f32>,
+    side: vec4<f32>,      // where the azimuth of the sky table starts
 };

@@ -368,6 +368,7 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	f.LightExtra[1] = uint32(unshared(p.Sun.Channels))
 	fillMoon(f, p)
 	fillDaylight(f, &p.Environment)
+	r.air.fillFrame(f, p)
 	fillFog(f, p.Environment.Fog)
 	fillWeather(f, p.Environment.Wind, p.Environment.Clouds)
 	fillClimate(f, p.Environment.Climate)

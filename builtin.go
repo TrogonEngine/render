@@ -555,6 +555,9 @@ func (skyPass) OwnTargets() bool { return true }
 
 func (p skyPass) Encode(ctx *gfx.PassContext) error {
 	r, t := p.r, p.r.cur
+	if t.air.on {
+		return r.drawSkyAir(ctx, t)
+	}
 	if !r.shared.envReady || ctx.Packet.Environment.IBL == nil && ctx.Packet.Environment.Sky == (gfx.Sky{}) {
 		return nil
 	}

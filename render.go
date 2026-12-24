@@ -400,6 +400,7 @@ type Renderer struct {
 	incomplete bool   // the frame being drawn left something out
 	lastIncomp bool   // the last submitted frame did
 	capsules   capsuleState
+	air        airState
 	rayLights  rayLightExtras
 }
 
@@ -599,7 +600,9 @@ func (r *Renderer) init() error {
 			{passCull, cullPass{r}},
 			{gfx.PassOpaque, opaquePass{r}},
 			{passDecals, decalPass{r}},
+			{passSkyAir, skyAirPass{r}},
 			{gfx.PassSky, skyPass{r}},
+			{passSkyVeil, skyVeilPass{r}},
 			{passFog, fogPass{r}},
 			{passParticleDepth, particleDepthPass{r}},
 			{gfx.PassTransparent, effectPass{r}},
@@ -1124,6 +1127,11 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		p.Lights = lights
 		defer func() { p.Lights = given }()
 	}
+	restore, err := r.applyAir(p)
+	if err != nil {
+		return err
+	}
+	defer restore()
 	r.autoGI.active = false
 	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend.DesktopCompute() {
 		original := p.Environment.Irradiance
@@ -1948,6 +1956,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 	if err := r.prepareCaustics(p, v, t, i); err != nil {
 		return err
 	}
+	if err := r.prepareSkyAir(p, v, t, i); err != nil {
+		return err
+	}
 	if err := r.preparePixelGI(t, i); err != nil {
 		return err
 	}
@@ -2197,6 +2208,7 @@ func (r *Renderer) Close() error {
 	r.clusterCompute.free(r)
 	r.decals.free(r)
 	r.capsules.free(r)
+	r.air.free(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {
 		r.Defer(r.casters.buf.Resource())

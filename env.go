@@ -127,9 +127,9 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 		sky = skyOf(p)
 	}
 	period := uint64(p.Environment.SkyRefreshFrames)
-	animated := asset == nil && period > 1 && p.Environment.Daylight.SunRadius > 0
+	animated := asset == nil && period > 1 && (p.Environment.Daylight.SunRadius > 0 || r.air.on)
 	due := !animated || r.stats.Frames+1-s.envFrame >= period
-	if !s.envReady || asset != s.envIBL || sky != s.envSky && due {
+	if !s.envReady || asset != s.envIBL || r.skyChanged(sky) && due {
 		switchingIBL := asset != nil || s.envIBL != nil
 		if asset != nil {
 			if err := r.uploadIBL(asset); err != nil {
@@ -162,7 +162,7 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 				}
 			}
 		}
-		s.envReady, s.envSky, s.envIBL = true, sky, asset
+		s.envReady, s.envSky, s.envIBL, r.air.captured = true, sky, asset, r.air.stamp
 	}
 	// Explicit requests have priority. Otherwise refresh the most overdue
 	// room so that a fast probe cannot starve later placements.
@@ -313,7 +313,11 @@ func mirrorKey(key gfx.PipelineKey) gfx.PipelineKey {
 // envPipelines returns the three environment pipelines, or ok false.
 func (r *Renderer) envPipelines() (sky, spec, irr gfx.PipelineID, ok bool, err error) {
 	var ok1, ok2, ok3, f1, f2, f3 bool
-	sky, ok1, f1 = r.ready(fullscreenKey(envSkyShader, 0, hdrFormat))
+	if r.air.on {
+		sky, ok1, f1 = r.optional(r.envSkyKey())
+	} else {
+		sky, ok1, f1 = r.ready(r.envSkyKey())
+	}
 	spec, ok2, f2 = r.ready(fullscreenKey(envSpecShader, 0, hdrFormat))
 	irr, ok3, f3 = r.ready(fullscreenKey(envIrrShader, 0, hdrFormat))
 	if f1 || f2 || f3 {
@@ -338,6 +342,9 @@ func (r *Renderer) captureSky(sky gfx.Sky) (bool, error) {
 		c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: s.capCube, Layer: face}})
 		c.SetPipeline(skyP)
 		c.SetBindGroup(0, s.envSkyG)
+		if r.air.on {
+			c.SetBindGroup(1, r.air.envG)
+		}
 		c.Draw(3, 1, 0, face)
 		c.EndPass()
 	}

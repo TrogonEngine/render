@@ -205,6 +205,7 @@ type viewTargets struct {
 	picked, favored []uint64
 	frames          uint64
 	capsules        bool
+	air             airTargets
 }
 
 // Check the destination even if tracing or culling was just enabled
@@ -636,6 +637,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	t.indirect.free(r)
 	t.path.free(r)
 	t.caustics.free(r)
+	t.air.free(r)
 	if t.rtOut != 0 {
 		r.Defer(t.rtOut.Resource())
 		t.rtOut = 0
