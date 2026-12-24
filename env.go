@@ -295,13 +295,16 @@ func (r *Renderer) ready(key gfx.PipelineKey) (id gfx.PipelineID, ok, failed boo
 // first time one is drawn, and the batch waits for it like any pending
 // pipeline.
 func (r *Renderer) readyFor(key gfx.PipelineKey, mirrored bool) (id gfx.PipelineID, ok, failed bool) {
+	if mirrored {
+		key = mirrorKey(key)
+	}
+	if key.ShadingRate {
+		return r.rated(key)
+	}
 	if !mirrored {
-		if key.ShadingRate {
-			return r.rated(key)
-		}
 		return r.ready(key)
 	}
-	key, _ = r.readyLight(mirrorKey(key))
+	key, _ = r.readyLight(key)
 	if _, st := r.cache.state(key); st == pipeMissing {
 		r.cache.Request(key)
 		r.incomplete = true

@@ -8,6 +8,8 @@ import (
 	"github.com/go-gl/mathgl/mgl32"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/null"
+	"github.com/trogonengine/render/testscene"
 )
 
 // rateStage shows two walls side by side: the left one is plain, the right one
@@ -237,5 +239,68 @@ func TestVulkanAdaptiveShadingStart(t *testing.T) {
 	}
 	if s.r.stats.Draws == draws {
 		t.Log("no draws counted")
+	}
+}
+
+// rateDev is a null device with shading rates.
+type rateDev struct{ *null.Device }
+
+func (rateDev) ShadingRateTile() (w, h uint32) { return 16, 16 }
+
+func rateRenderer(t *testing.T, cfg Config) (r *Renderer, cube gfx.MeshID) {
+	t.Helper()
+	cfg.Logger, cfg.NoBackgroundPrewarm = quietLogger(), true
+	r, err := New(rateDev{null.New(null.Config{Features: gfx.FeatureVariableRateShading | gfx.FeatureBindlessTextures})}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeAll(t, r, r.dev.(rateDev).Device) })
+	m, err := testscene.Upload(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, m.Cube
+}
+
+func rateFrame(t *testing.T, r *Renderer, p *gfx.FramePacket) {
+	t.Helper()
+	p.Frame++
+	p.Revision++
+	p.Views = []gfx.View{{View: mgl32.Ident4(), Proj: mgl32.Perspective(1, 1, .1, 100), Width: 64, Height: 64}}
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A mirrored object draws with pipelines of its own. While those for a pass
+// with rates are built, the pass has to go without rates for it too.
+func TestAdaptiveShadingStartMirrored(t *testing.T) {
+	r, cube := rateRenderer(t, Config{})
+	p := &gfx.FramePacket{Instances: []gfx.Instance{{Mesh: cube, Transform: mgl32.Translate3D(0, 0, -5).Mul4(mgl32.Scale3D(-1, 1, 1)), Color: mgl32.Vec4{1, 1, 1, 1}}}}
+	for range 3 {
+		rateFrame(t, r, p)
+		waitSettled(t, r.Pipelines())
+	}
+	frame := func() uint64 {
+		before := r.stats
+		rateFrame(t, r, p)
+		if r.stats.SkippedDraws != before.SkippedDraws {
+			t.Error("a draw was skipped")
+		}
+		return uint64(r.stats.Draws - before.Draws)
+	}
+	draws := frame()
+	if err := r.SetAdaptiveShading(.01); err != nil {
+		t.Fatal(err)
+	}
+	waitSettled(t, r.Pipelines())
+	for i := range 3 {
+		if n := frame(); n < draws {
+			t.Errorf("frame %d has %d draws, and had %d without rates", i, n, draws)
+		}
+		waitSettled(t, r.Pipelines())
+	}
+	if r.rates.missing {
+		t.Error("the pipelines with rates never came")
 	}
 }
