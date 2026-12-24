@@ -380,7 +380,7 @@ func (r *Renderer) tonemapKey(out gfx.TextureFormat) gfx.PipelineKey {
 
 func tonemapKey(out gfx.TextureFormat, fxaa bool) gfx.PipelineKey {
 	var f uint32
-	if !out.IsSRGB() && out != hdrFormat {
+	if !out.IsSRGB() && out != hdrFormat && out != gfx.FormatRGB10A2Unorm {
 		f = 1 // SRGB_OUT: encode in the shader
 	}
 	if fxaa {

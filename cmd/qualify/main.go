@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/trogonengine/render/internal/gpupolicy"
+	"github.com/trogonengine/render/internal/physical"
 )
 
 var bundled, revision, testDigest string // set at build time by bundle.sh
@@ -188,7 +188,7 @@ func (s suite) check(log, backend string) (string, error) {
 	}
 	for _, line := range reports {
 		name, err := strconv.Unquote(line[4])
-		if err != nil || !gpupolicy.PhysicalAdapter(line[3], name) {
+		if err != nil || !physical.Adapter(line[3], name) {
 			return "", fmt.Errorf("expected a physical GPU: %s", line[0])
 		}
 		if line[2] != backend || line[1] != reports[0][1] {

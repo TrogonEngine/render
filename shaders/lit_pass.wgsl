@@ -23,4 +23,6 @@
 // The area lights' LTC tables (ltc.go): in layer 0 the terms m00, m02, m20
 // and m22 of the inverse transform, in layer 1 the GGX lobe's norm and its
 // Fresnel part, by roughness and the square root of 1 - n.v.
+// Projector maps follow the LTC entries. Ground columns occupy the tail
+// starting at frame.ground_offset, keeping skinned morphs at eight buffers.
 @group(1) @binding(13) var<storage, read> ltc_table: array<vec4<u32>>;

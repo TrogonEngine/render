@@ -969,7 +969,7 @@ func (s *rtScene) free(r *Renderer) {
 // rtTargets makes the view's ray-tracing results buffer and its groups.
 func (r *Renderer) rtTargets(t *viewTargets, label string) error {
 	var err error
-	if t.rtOut, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".rt", Size: traceBytes(t.bw, t.bh),
+	if t.rtOut, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".rt", Size: r.traceBytes(t.bw, t.bh),
 		Usage: gfx.BufferStorage, Tag: gfx.MemRenderTarget}); err != nil {
 		return err
 	}

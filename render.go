@@ -68,6 +68,15 @@ const (
 
 // Config configures a Renderer.
 type Config struct {
+	// SmokeGrid enables a cubic desktop GPU fluid volume (8..64 voxels
+	// per axis). Zero skips allocation and compute pipeline creation.
+	SmokeGrid int
+	// GroundGrid reserves one square catchment (2..512 samples per side).
+	// Zero leaves the ground simulation off. Storms work independently.
+	GroundGrid int
+	// RayReservoirs samples many-light reflections and filters the result.
+	// Temporal AA enables reuse across frames. Adds 32 bytes per trace cell.
+	RayReservoirs bool
 	// Projectors are immutable image and IES distributions for raster lighting.
 	Projectors []*Projector
 	DynamicGI  GIConfig
@@ -279,6 +288,7 @@ type Renderer struct {
 	adapter                   TemporalAdapter
 	fidelity                  *fidelityProvider
 	reference                 [2]gfx.PipelineID
+	neural                    neuralPipelines
 	effects                   effectPipeline
 	feedback                  feedbackPipeline
 	clusterCompute            clusterPipeline
@@ -2018,7 +2028,7 @@ func (r *Renderer) ReadView(i int, dst []byte) error {
 		return fmt.Errorf("%w: view %d draws to the window surface and cannot be read back", gfx.ErrUnsupported, i)
 	}
 	t := &r.views[i]
-	if t.outFormat == hdrFormat {
+	if t.outFormat == hdrFormat || t.outFormat == gfx.FormatRGB10A2Unorm {
 		return r.readSDR(i, dst)
 	}
 	return gfx.ReadPixelsRegion(r.dev, t.out, t.outFormat, t.nativeW, t.nativeH, dst) // the view's part of its bucket-sized output
@@ -2115,6 +2125,7 @@ func (r *Renderer) Close() error {
 	r.Defer(r.hud.texture.Resource())
 	r.looks.free(r)
 	r.shared.free(r)
+	r.neural.free(r)
 	for _, id := range r.reference {
 		r.Defer(id.Resource())
 	}

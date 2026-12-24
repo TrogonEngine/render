@@ -119,6 +119,10 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 			s.SetProbe(i, v)
 		}
 	}
+	if syncArray(&q.GaussianSH, p.GaussianSH) {
+		s.billboardsChanged = true
+		s.version++
+	}
 	if len(q.Billboards) != len(p.Billboards) {
 		q.Billboards = append(q.Billboards[:0], p.Billboards...)
 		s.billboardsChanged = true

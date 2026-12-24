@@ -264,7 +264,7 @@ func (m *oceanMirror) capture(r *Renderer, ctx *gfx.PassContext, level float32) 
 					break
 				}
 				c.SetPipeline(pipe)
-				c.SetBindGroup(2, mat.group)
+				c.SetBindGroup(2, mat.colorGroup(false))
 				bound = true
 			}
 			run := b
@@ -294,7 +294,7 @@ func (m *oceanMirror) capture(r *Renderer, ctx *gfx.PassContext, level float32) 
 			continue
 		}
 		c.SetPipeline(pipe)
-		c.SetBindGroup(2, mat.group)
+		c.SetBindGroup(2, mat.colorGroup(false))
 		r.drawBatch(b, mesh, drawDirect)
 	}
 	c.EndPass()

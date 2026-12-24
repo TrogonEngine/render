@@ -50,22 +50,30 @@ fn surface_detail(a:vec4<f32>,b:vec4<f32>,amount:f32)->vec4<f32>{
     return vec4<f32>(normal*0.5+0.5,a.a);
 }
 
-// March a tangent-space ray through the packed height profile. Interpolate
-// the two samples bracketing the crossing to suppress layer stepping.
+// Parallax occlusion mapping. Increase the sample count at grazing
+// angles, then bisect the first crossing with the original gradients.
 fn surface_parallax(p:LitOut, uv:vec2<f32>, height:f32)->vec2<f32>{
     let n=normalize(p.normal);
     let t=normalize(p.tangent.xyz-n*dot(p.tangent.xyz,n));
     let b=cross(n,t)*p.tangent.w;
     let v=normalize(frame.camera_pos.xyz-p.world);
-    let step_uv=vec2<f32>(dot(v,t),dot(v,b))*(-height/16.0)/max(0.18,dot(v,n));
+    let cosine=clamp(dot(v,n),0.0,1.0);
+    let ray=vec2<f32>(dot(v,t),dot(v,b))*(-height)/max(0.18,cosine);
     let dx=dpdx(uv);
     let dy=dpdy(uv);
-    var previous=1.0;
-    for(var i=0;i<=16;i++){
-        let d=f32(i);
-        let gap=1.0-d/16.0-textureSampleGrad(metal_rough_tex,material_sampler,uv+d*step_uv,dx,dy).r;
-        if gap<=0.0 {return step_uv*max(0.0,d+gap/max(previous-gap,0.00001));}
-        previous=gap;
+    let layers=i32(ceil(mix(32.0,8.0,cosine)));
+    var lo=0.0;
+    var hi=0.0;
+    for(var i=0;i<=layers;i++){
+        hi=f32(i)/f32(layers);
+        if hi+textureSampleGrad(metal_rough_tex,material_sampler,uv+hi*ray,dx,dy).r>=1.0 {break;}
+        lo=hi;
     }
-    return step_uv*16.0;
+    for(var j=0;j<4;j++){
+        let mid=(lo+hi)*0.5;
+        if mid+textureSampleGrad(metal_rough_tex,material_sampler,uv+mid*ray,dx,dy).r>=1.0 {
+            hi=mid;
+        } else {lo=mid;}
+    }
+    return ray*(lo+hi)*0.5;
 }

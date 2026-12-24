@@ -553,7 +553,7 @@ func (p *Plugin) prepare(r gfx.Renderer) {
 }
 
 func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, meshes bool) {
-	p.snapshot.sun, p.snapshot.fog, p.snapshot.transient = false, false, false
+	p.snapshot.sun, p.snapshot.fog, p.snapshot.volume, p.snapshot.transient = false, false, false, false
 	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
 	p.streaming = false
 	p.partition.active = false
@@ -717,6 +717,16 @@ func (p *Plugin) drawFog(e world.Entity) bool {
 	}
 	f := p.fogs.Get(e)
 	p.snapshot.fog = true
+	if f.Volumetric {
+		p.snapshot.volume = true
+		p.packet.Fog = gfx.Fog{}
+		p.packet.Environment.Fog = gfx.VolumetricFog{
+			Color: f.Color, Density: f.Density, Falloff: f.Falloff, BaseHeight: g.Position[1],
+			Start: f.Start, Distance: f.Distance, Sun: f.Sun, Anisotropy: f.Anisotropy, Steps: int(f.Steps),
+			SunShafts: f.SunShafts, SunShaftDistance: f.SunShaftDistance,
+		}
+		return false
+	}
 	p.packet.Fog = gfx.Fog{Color: f.Color, Density: f.Density, Falloff: f.Falloff, Height: g.Position[1],
 		Start: f.Start, MaxOpacity: f.MaxOpacity, Sun: f.Sun}
 	return false

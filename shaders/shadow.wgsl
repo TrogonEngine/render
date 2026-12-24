@@ -88,7 +88,7 @@ fn fs_mask(in: ShadowOut) {
     // Stable stratified thresholds in shadow texels. Depth-dependent phase
     // avoids aligned holes in overlapping transparent sheets.
     if (abs(material.alpha.z) > 0.5) {
-        let a = material.base_color.a * in.color.a * textureSample(base_color_tex, material_sampler, uv).a;
+        let a = material.base_color.a * in.color.a * material_alpha(uv);
         if (material.alpha.z < 0.0) {
             let phase = fract(in.clip.z * 241.0);
             let r = fract(52.9829189 * fract(dot(floor(in.clip.xy),vec2<f32>(0.06711056,0.00583715))) + phase);

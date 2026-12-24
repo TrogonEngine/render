@@ -104,6 +104,8 @@ struct Frame {
     fog_lamp_count: u32,
     fog_lamps: array<Light,16>,
     ray_light_count: u32, // includes the off-camera tail of the light buffer
+    reservoir_bank: u32, // 0 disabled, 1 or 2 current write bank
+    reservoir_seed: u32,
     climate: vec4<f32>, // wetness, snow, puddles, seconds
     immersion: vec4<f32>, // extinction and submerged fraction
     water_tint: vec4<f32>, // inscatter and water level
@@ -111,6 +113,13 @@ struct Frame {
     optics: vec4<f32>, // distortion, glare, metering, curves enabled
     tone_curve: array<vec4<f32>,17>,
     fog_slots: array<vec4<u32>,4>, // four one-based shadow addresses per uniform row
+    iris: vec4<f32>, // blade count, rotation, roundness, horizontal squeeze
+    smoke_box: vec4<f32>,
+    smoke_side: u32,
+    ground_offset: u32, // end of the projector table in vec4s
+    ground_patch: vec4<f32>,
+    storms: array<vec4<f32>,4>,
+    precipitation: array<vec4<f32>,4>,
     water_light: vec4<f32>, // caustic gain, rain intensity, puddle reflection gain
 };
 
@@ -125,7 +134,7 @@ struct Material {
     transmission: vec4<f32>, // RGB absorption per metre, w slab thickness
     surface: vec4<f32>,      // wetness, anisotropy, sheen, coating
     subsurface: vec4<f32>,   // RGB diffusion distances, w maximum
-    uv_sets: vec4<u32>,        // x: UV1, y: virtual root, z: two-sided, w: packed coat (1), glass (2), strand (4), iris recess in upper 16 bits
+    uv_sets: vec4<u32>,        // x: UV1, y: virtual root, z: two-sided, w: packed coat (1), glass (2), strand (4), R8 coverage (8), iris recess in upper 16 bits
     dielectric: vec4<f32>,     // RGB normal-incidence reflectance, transmission fraction
     fibre: vec4<f32>,          // normalized sheen tint and roughness
     coating: vec4<f32>,        // tangent rotation cos/sin, coat roughness, custom dielectric flag

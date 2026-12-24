@@ -1,11 +1,17 @@
 #include "weather_noise.wgsl"
+#include "storms.wgsl"
 
 // Shared by the camera and sunlight rays. p.y is height within the
 // bank, from 0 to 1. Return density, broad noise and billow for lighting.
 fn cloud_field(p: vec3<f32>, billowWeight: f32, detailWeight: f32) -> vec3<f32> {
     let h = p.y;
-    let threshold = max(0.0,0.86-frame.cloud_layer.w);
-    let solid = 1.10-frame.cloud_layer.w;
+    var coverage = frame.cloud_layer.w;
+    if frame.storms[0].z>0.0 {
+        let local = storm_at(p.xz/frame.cloud_flow.z-frame.cloud_flow.xy).x;
+        coverage = mix(coverage,1.0,local);
+    }
+    let threshold = max(0.0,0.86-coverage);
+    let solid = 1.10-coverage;
     let top = 1.0-smoothstep(0.50,1.0,h);
     // Reject empty space before evaluating billows or self-shadowing.
     // The base ramp ends at 0.27 + 1.25*billow >= 0.1075.

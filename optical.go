@@ -15,7 +15,7 @@ func (r *Renderer) canAccumulate(p *gfx.FramePacket) bool {
 		return false
 	}
 	for _, b := range r.blended {
-		if m, ok := r.material(b.material); !ok || (m.lit.Shader != LitShader && m.lit.Shader != cableShader) {
+		if m, ok := r.material(b.material); !ok || (!m.builtinPBR() && m.lit.Shader != cableShader) {
 			return false
 		}
 	}
@@ -70,7 +70,7 @@ func (r *Renderer) drawOptical(ctx *gfx.PassContext) error {
 			continue
 		}
 		c.SetPipeline(pipe)
-		c.SetBindGroup(2, mat.group)
+		c.SetBindGroup(2, mat.colorGroup(false))
 		mode := drawDirect
 		if r.resident.indirect(b) {
 			mode = drawCulled

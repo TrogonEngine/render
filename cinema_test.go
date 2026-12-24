@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image"
 	"math"
 	"os"
@@ -82,28 +83,34 @@ func TestVulkanCinema(t *testing.T) {
 
 // Device-backed surface image. This covers target selection, compositing
 // and transfer values without assuming the host has an HDR compositor.
-type floatSurface struct {
+type hdrTestSurface struct {
 	gfx.Device
-	image gfx.TextureID
+	image  gfx.TextureID
+	format gfx.TextureFormat
 }
 
-func (d floatSurface) SurfaceFormat() gfx.TextureFormat { return gfx.FormatRGBA16Float }
-func (d floatSurface) AcquireSurface() (gfx.SurfaceTexture, bool, error) {
+func (d hdrTestSurface) SurfaceFormat() gfx.TextureFormat { return d.format }
+func (d hdrTestSurface) AcquireSurface() (gfx.SurfaceTexture, bool, error) {
 	return gfx.SurfaceTexture{Texture: d.image, Width: 96, Height: 96, Format: d.SurfaceFormat()}, true, nil
 }
 func TestVulkanSurfaceLevels(t *testing.T) {
 	if testing.Short() || os.Getenv("GOD3_GFX_BACKEND") != "vulkan" {
 		t.Skip("Vulkan")
 	}
+	for _, format := range []gfx.TextureFormat{hdrFormat, gfx.FormatRGB10A2Unorm} {
+		t.Run(format.String(), func(t *testing.T) { checkSurfaceLevels(t, format) })
+	}
+}
+func checkSurfaceLevels(t *testing.T, format gfx.TextureFormat) {
 	s := newStage(t, 96, 96, Config{NoBackgroundPrewarm: true, AntiAliasing: AATemporal, DisableRayTracing: true, Display: Display{200, 800, 120}})
 	r, p := s.r, s.p
-	tex, err := r.dev.CreateTexture(&gfx.TextureDesc{Label: "surface test", Width: 96, Height: 96, Format: hdrFormat, Usage: gfx.TextureRenderTarget | gfx.TextureCopySrc})
+	tex, err := r.dev.CreateTexture(&gfx.TextureDesc{Label: "surface test", Width: 96, Height: 96, Format: format, Usage: gfx.TextureRenderTarget | gfx.TextureCopySrc})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Defer(tex.Resource())
-	r.surf = floatSurface{r.dev, tex}
-	if err = r.PrewarmBuiltins(hdrFormat); err != nil {
+	r.surf = hdrTestSurface{r.dev, tex, format}
+	if err = r.PrewarmBuiltins(format); err != nil {
 		t.Fatal(err)
 	}
 	img := image.NewRGBA(image.Rect(0, 0, 12, 12))
@@ -126,18 +133,29 @@ func TestVulkanSurfaceLevels(t *testing.T) {
 			waitSettled(t, r.Pipelines())
 		}
 	}
-	raw := make([]byte, 96*96*8)
+	raw := make([]byte, 96*96*format.BytesPerPixel())
 	if err = r.dev.ReadTextureRegion(tex, 96, 96, raw); err != nil {
 		t.Fatal(err)
 	}
-	read := func(y, channel int) float32 { return halfValue(raw[(y*96+48)*8+channel*2:]) * 80 }
+	read := func(y, channel int) float32 {
+		pixel := raw[(y*96+48)*format.BytesPerPixel():]
+		if format == gfx.FormatRGB10A2Unorm {
+			return decodeHDR10(binary.LittleEndian.Uint32(pixel))[channel] * 80
+		}
+		return halfValue(pixel[channel*2:]) * 80
+	}
 	white, ui, peak := read(44, 0), read(56, 0), read(44, 2)
 	sdr := make([]byte, 96*96*4)
 	if err = r.ReadView(1, sdr); err != nil {
 		t.Fatal(err)
 	}
 	t.Log("surface nits, white / UI / peak", white, ui, peak, "SDR red", sdr[(56*96+48)*4])
-	if mgl32.Abs(white-200) > 2 || mgl32.Abs(peak-800) > 2 || mgl32.Abs(ui-120) > 2 || sdr[(56*96+48)*4] != shown(1) {
+	tolerance := float32(2)
+	if format == gfx.FormatRGB10A2Unorm {
+		// PQ and the inverse primary matrix amplify channel quantization.
+		tolerance = 6
+	}
+	if mgl32.Abs(white-200) > tolerance || mgl32.Abs(peak-800) > tolerance || mgl32.Abs(ui-120) > tolerance || sdr[(56*96+48)*4] != shown(1) {
 		t.Fatal("display calibration")
 	}
 }

@@ -302,16 +302,16 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
     let polygon = area_shape(to, right, up, kind, n, v);
     let nv = dot(n, v);
     // The table's cells, bilinearly: 64 roughnesses by 64 view angles.
-    let at = clamp(vec2<f32>(rough, sqrt(1.0 - clamp(nv, 0.0, 1.0))), vec2<f32>(0.0), vec2<f32>(1.0)) * 63.0;
-    let c0 = vec2<u32>(floor(at));
+    let cell = clamp(vec2<f32>(rough, sqrt(1.0 - clamp(nv, 0.0, 1.0))), vec2<f32>(0.0), vec2<f32>(1.0)) * 63.0;
+    let c0 = vec2<u32>(floor(cell));
     let c1 = min(c0 + vec2<u32>(1u), vec2<u32>(63u));
-    let w = at - floor(at);
+    let part = cell - floor(cell);
     let a = ltc_table[c0.x + c0.y * 64u];
     let b = ltc_table[c1.x + c0.y * 64u];
     let c = ltc_table[c0.x + c1.y * 64u];
     let d = ltc_table[c1.x + c1.y * 64u];
-    let m = mix(mix(ltc_cell(a), ltc_cell(b), w.x), mix(ltc_cell(c), ltc_cell(d), w.x), w.y);
-    let lobe = mix(mix(unpack2x16float(a.z), unpack2x16float(b.z), w.x), mix(unpack2x16float(c.z), unpack2x16float(d.z), w.x), w.y);
+    let m = mix(mix(ltc_cell(a), ltc_cell(b), part.x), mix(ltc_cell(c), ltc_cell(d), part.x), part.y);
+    let lobe = mix(mix(unpack2x16float(a.z), unpack2x16float(b.z), part.x), mix(unpack2x16float(c.z), unpack2x16float(d.z), part.x), part.y);
     let minv = mat3x3<f32>(vec3<f32>(m.x, 0.0, m.y), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(m.z, 0.0, m.w));
     let spec = area_form_factor(minv, polygon, front) * (f0 * lobe.x + (vec3<f32>(1.0) - f0) * lobe.y) * (vec3<f32>(1.0) + recovered);
     let diff = area_form_factor(mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0)), polygon, front);

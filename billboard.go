@@ -179,6 +179,9 @@ func compareQuads(a, b quadDepth) int {
 // sprite has a fixed diagonal. A card can be angled and a streak's side
 // vector can fall back to +X, so use the sum of their axis lengths.
 func quadRadius(q *gfx.Billboard, view *mgl32.Mat4) float32 {
+	if q.GaussianDepth > 0 {
+		return 3 * max(q.HalfSize[0], q.HalfSize[1], q.GaussianDepth)
+	}
 	if q.Right.LenSqr() == 0 && q.Up.LenSqr() == 0 {
 		return q.HalfSize.Len()
 	}
@@ -274,6 +277,16 @@ func (r *Renderer) packQuads(p *gfx.FramePacket, uploads *instanceUploads, oldVa
 				shading |= 1 << 30
 			}
 			putBillboard(out, q, look.Params, slot, shading)
+			if q.GaussianDepth > 0 && q.GaussianSH.Count != 0 {
+				// Each eye sees a different lobe. Keep the original packet
+				// immutable, including the tint shared with motion passes.
+				direction := q.Position.Sub(eye)
+				if v.Proj[15] != 0 {
+					direction = z.Vec3().Mul(-1)
+				}
+				rgb := gaussianColor(q, p.GaussianSH, direction)
+				putFloats(out[20:], rgb[:])
+			}
 			offset := (len(r.order) + count) * instanceStride
 			dst := (*[instanceStride]byte)(r.instData[offset:])
 			if offset >= oldValid || *dst != record {
@@ -335,6 +348,10 @@ func (r *Renderer) drawQuads(ctx *gfx.PassContext, run *quadRun, first int, coun
 }
 
 func putBillboard(out []byte, q *gfx.Billboard, params mgl32.Vec4, slot, shading uint32) {
+	if q.GaussianDepth > 0 {
+		shading |= 1 << 28
+		params[0] = q.GaussianDepth
+	}
 	putFloats(out, q.Position[:])
 	putFloats(out[12:], q.HalfSize[:])
 	putFloats(out[20:], q.Color[:])

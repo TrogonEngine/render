@@ -8,3 +8,4 @@
 @group(1) @binding(6) var fog_compare: sampler_comparison;
 @group(1) @binding(7) var air_buffer: texture_2d<f32>;
 @group(1) @binding(8) var auto_exposure: texture_2d<f32>; // one texel, in EV (LENS)
+@group(1) @binding(9) var<storage,read> smoke_volume: array<vec4<f32>>;

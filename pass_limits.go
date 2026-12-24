@@ -44,10 +44,14 @@ func (r *Renderer) checkWorkgroup(pass string, x, y uint64) error {
 	return nil
 }
 
-// Every cell of the half-resolution trace has three words. Check against
+// Three resolve words plus two optional four-word reservoirs per cell. Check against
 // both limits before allocating any replacement targets for this bucket.
-func traceBytes(w, h uint32) uint64 {
-	return ((uint64(w) + 1) / 2) * ((uint64(h) + 1) / 2) * 12
+func (r *Renderer) traceBytes(w, h uint32) uint64 {
+	stride := uint64(12)
+	if r.cfg.RayReservoirs {
+		stride += 32
+	}
+	return ((uint64(w) + 1) / 2) * ((uint64(h) + 1) / 2) * stride
 }
 
 func (r *Renderer) checkViewLimits(i int, w, h uint32) error {
@@ -76,7 +80,7 @@ func (r *Renderer) checkViewLimitsAtScale(i int, w, h uint32, scale float32) err
 		if uint64(w)*uint64(h) > math.MaxUint32 {
 			return fmt.Errorf("render: %w: view %d ray tracing %dx%d exceeds 32-bit indexing", gfx.ErrUnsupported, i, w, h)
 		}
-		if n := traceBytes(w, h); n > min(l.MaxBufferSize, l.MaxStorageBufferBindingSize) {
+		if n := r.traceBytes(w, h); n > min(l.MaxBufferSize, l.MaxStorageBufferBindingSize) {
 			return fmt.Errorf("render: %w: view %d ray tracing needs %d bytes, MaxBufferSize %d, MaxStorageBufferBindingSize %d", gfx.ErrUnsupported, i, n, l.MaxBufferSize, l.MaxStorageBufferBindingSize)
 		}
 	}

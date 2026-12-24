@@ -273,6 +273,11 @@ func (r *Renderer) surfaceTargets(i int, st gfx.SurfaceTexture, v *gfx.View) (*v
 			return nil, err
 		}
 	}
+	if st.Format == gfx.FormatRGB10A2Unorm {
+		if hdr, ok := r.dev.(interface{ SetHDR10Peak(float32) }); ok {
+			hdr.SetHDR10Peak(r.cfg.Display.Peak)
+		}
+	}
 	t.out, t.outFormat, t.swap = st.Texture, st.Format, 0 // borrowed for this frame
 	t.originX, t.originY = 0, 0
 	if panel {
@@ -724,6 +729,10 @@ func internalSizeAtScale(w, h uint32, scale float32) (uint32, uint32) {
 }
 
 func (r *Renderer) postBindings(t *viewTargets, prompt gfx.TextureID) postPassBindings {
-	return postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
+	smoke := r.shared.smoke.buffer[0]
+	if smoke == 0 {
+		smoke = r.shared.ltc
+	}
+	return postPassBindings{SmokeVolume: smoke, Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
 		AutoExposure: r.shared.white, AirBuffer: r.shared.white, FogDepth: t.depth, FogShadows: r.shared.shadowMap, FogCompare: r.shared.shadowSampler}
 }

@@ -1282,3 +1282,20 @@ func (d *Device) ProfileCounters() (uint64, uint64, time.Duration) {
 	defer d.mu.Unlock()
 	return d.uploaded.Load(), d.stats.Memory.Total(), time.Duration(d.waited.Load())
 }
+
+// SetHDR10Peak supplies optional mastering metadata to the acquired swapchain.
+func (d *Device) SetHDR10Peak(nits float32) {
+	if native, ok := any(d.dev).(interface{ SetHDR10Peak(float32) }); ok {
+		native.SetHDR10Peak(nits)
+	}
+}
+
+// VulkanScalerDevice returns the borrowed instance and the XeSS bridge,
+// if any, whose extensions were enabled at device creation.
+func (d *Device) VulkanScalerDevice() (uintptr, string) {
+	var path string
+	if v, ok := any(d.dev).(interface{ XeSSProvider() string }); ok {
+		path = v.XeSSProvider()
+	}
+	return d.dev.HAL().Vulkan.Instance, path
+}

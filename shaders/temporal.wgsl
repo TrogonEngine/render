@@ -47,14 +47,16 @@ fn silhouette(p:vec2<i32>, last:vec2<i32>, uv:vec2<f32>, depth:f32, old:vec4<f32
         }
         back = min(back,z);
     }
-    // A slanted blade can leave all four neighbours on the sky.
-    // Only expand that empty footprint, so a diagonal foreground object
-    // cannot override a motion vector already found on the edge.
-    if front==0.0 {
+    // A slanted blade or a narrow gap between blades may touch only a
+    // corner. On a tracked foreground, look behind the blade without
+    // replacing its velocity with a different blade's diagonal sample.
+    let empty = front==0.0;
+    if empty || (old.w==1.0 && front-back<=0.12*front) {
         for (var i=0;i<4;i=i+1) {
             let q = clamp(p+vec2<i32>(2*(i&1)-1,2*(i>>1)-1),vec2<i32>(0),last);
             let z = textureLoad(taa_depth,q,0);
-            if z>front {
+            back = min(back,z);
+            if empty && z>front {
                 front = z;
                 nearest = q;
             }
@@ -164,6 +166,15 @@ fn recenter(p:vec2<i32>, last:vec2<i32>, c:vec4<f32>) -> vec4<f32> {
         total += k*agreement;
         mismatch += tap.rgb*(k*(1.0-agreement));
         missed += k*(1.0-agreement);
+    }
+    // At overlapping silhouettes, jitter can sample a third layer that
+    // matches neither depth. A tiny accepted tap must not outweigh the
+    // previous pixel's coverage. Recover it only on tracked edges at
+    // subpixel speeds, still bounded by this frame's colours below.
+    if silhouette_motion && missed>0.0 {
+        let coverage = 1.0-smoothstep(0.15,0.5,motion);
+        accum += mismatch*coverage;
+        total += missed*coverage;
     }
     // On a stationary camera an edge may alternate foreground and sky
     // solely due to projection jitter. Accept that coverage change only

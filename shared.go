@@ -24,6 +24,8 @@ const (
 
 // shared are the GPU objects every view and material uses.
 type shared struct {
+	smoke                                               smokeField
+	ground                                              groundField
 	airNoise                                            gfx.TextureID
 	joints                                              gfx.BufferID
 	skinGroup                                           gfx.BindGroupID
@@ -32,7 +34,7 @@ type shared struct {
 
 	white, whiteLinear, flatNormal gfx.TextureID // 1x1 material defaults
 	brdf                           gfx.TextureID // split-sum BRDF table
-	ltc                            gfx.BufferID  // the area lights' tables (ltc.go)
+	ltc                            gfx.BufferID  // LTC entries, projector maps, optional ground grid
 	shadowMap                      gfx.TextureID // 2D array: cascades, then spots
 
 	// Environment: cube arrays, cube 0 the sky and cube 1+i probe slot i.
@@ -61,6 +63,9 @@ func (r *Renderer) createShared() error {
 	s := &r.shared
 	dev := r.dev
 	var err error
+	if err = s.smoke.init(r); err != nil {
+		return err
+	}
 	if r.cfg.TemporalAtmosphere {
 		if s.airNoise, err = dev.CreateTexture(&gfx.TextureDesc{Label: "atmosphere.noise", Width: noiseSize, Height: noiseSize, Format: gfx.FormatR8Unorm, Usage: gfx.TextureSampled | gfx.TextureCopyDst, Tag: gfx.MemTexture}); err != nil {
 			return err
@@ -115,7 +120,10 @@ func (r *Renderer) createShared() error {
 	if err != nil {
 		return err
 	}
-	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: uint64(len(ltc)),
+	if err = s.ground.init(r, len(ltc)); err != nil {
+		return err
+	}
+	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: uint64(len(ltc) + len(s.ground.data)),
 		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemProbe}); err != nil {
 		return err
 	}
@@ -217,6 +225,7 @@ func (r *Renderer) writeEnvUniforms(sky gfx.Sky) error {
 }
 
 func (s *shared) free(r *Renderer) {
+	s.smoke.free(r)
 	for _, id := range []gfx.SamplerID{s.matSampler, s.clampSampler, s.shadowSampler, s.envSampler} {
 		r.Defer(id.Resource())
 	}

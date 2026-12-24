@@ -14,7 +14,11 @@ import (
 // ReferenceSettings configures a bounded offline capture. Previous is
 // optional. Match parts by MotionID, never by transient draw order.
 type ReferenceSettings struct {
-	ResetHistory     bool
+	ResetHistory bool
+	// Spectral samples 16 visible bands. Use complete multiples of 16 paths per pixel.
+	Spectral bool
+	// ThinLens samples the view aperture in world space for the beauty passes.
+	ThinLens         bool
 	Samples, Bounces int
 	Seed             uint32
 	Previous         *gfx.FramePacket
@@ -88,6 +92,9 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	}
 	if p == nil || len(p.Views) != 1 || p.Views[0].Target != gfx.TargetOffscreen || p.Views[0].Proj[15] != 0 || len(p.Instances) == 0 || c.Samples < 1 || c.Samples > 1024 || c.Bounces < 1 || c.Bounces > 12 {
 		return nil, fmt.Errorf("render: reference needs a populated offscreen perspective view, 1–1024 samples and 1–12 bounces")
+	}
+	if c.Spectral && c.Samples%16 != 0 {
+		return nil, fmt.Errorf("render: spectral capture needs a multiple of 16 samples")
 	}
 	v := p.Views[0]
 	if v.Width == 0 || v.Height == 0 || uint64(v.Width)*uint64(v.Height) > 1<<26 {
@@ -198,6 +205,17 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	}
 	motion := r.previousSurfaces(c.Previous, result.Instances, v)
 	raw := make([]byte, size)
+	var flags uint32
+	if c.Spectral {
+		flags |= 1
+	}
+	if c.ThinLens {
+		if !(r.frame.Focus[1] > 0) {
+			return nil, fmt.Errorf("render: thin lens requires enabled depth of field, aperture and focus")
+		}
+		flags |= 2
+	}
+	binary.LittleEndian.PutUint32(raw[28:], flags)
 	for y := 0; y < height; y += rows {
 		if err := ctx.Err(); err != nil {
 			return nil, err

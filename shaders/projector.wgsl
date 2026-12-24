@@ -10,7 +10,7 @@ fn projector_tap(start:u32,p:vec2<u32>)->f32 {
 fn projector_gain(light:Light,dir:vec3<f32>)->f32{
     if light.cone.w>=0.0 {return beam_attenuation(light,dir);}
     let start=4096u+(u32(-light.cone.w)-1u)*4097u;
-    if start+4096u>=arrayLength(&ltc_table){return 1.0;}
+    if start+4096u>=frame.ground_offset {return 1.0;}
     let axis=light.direction_type.xyz;
     let basis=select(vec3<f32>(0,1,0),vec3<f32>(0,0,1),abs(axis.y)>0.99);
     let right=normalize(cross(axis,basis));

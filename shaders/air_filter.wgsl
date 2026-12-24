@@ -73,7 +73,13 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> FilteredAir {
         weight += k;
     }
     if weight<0.01 { return current; }
-    let old = clamp(history/weight,lo,hi);
-    let confidence = 1.0-smoothstep(0.015,0.1,abs(filtered.w-old.w));
-    return FilteredAir(mix(filtered,old,frame.air_filter.x*weight*confidence),depth);
+    // Test the unclipped sample. Neighbourhood clipping alone can leave
+    // the old beam behind when a spotlight sweeps across uniform fog.
+    let prior = history/weight;
+    let delta = prior.rgb-filtered.rgb;
+    let power = max(0.0004,max(dot(filtered.rgb,filtered.rgb),dot(prior.rgb,prior.rgb)));
+    let lighting = 1.0-smoothstep(0.05*0.05,0.25*0.25,dot(delta,delta)/power);
+    let transmission = 1.0-smoothstep(0.015,0.1,abs(filtered.w-prior.w));
+    let reuse = frame.air_filter.x*weight*lighting*transmission;
+    return FilteredAir(mix(filtered,clamp(prior,lo,hi),reuse),depth);
 }

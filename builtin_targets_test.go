@@ -39,13 +39,16 @@ func builtinTargetSources(t *testing.T) map[string]string {
 	if err := r.RegisterVirtualTextures(); err != nil {
 		t.Fatal(err)
 	}
+	if err := r.registerNeuralMaterial(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := r.CreateCableMaterial(gfx.MaterialParams{Roughness: .6}); err != nil {
 		t.Fatal(err)
 	}
 	src := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(r.cache.programs)) {
 		p := r.cache.programs[name]
-		if !p.where.builtin && name != virtualtexture.Shader && name != cableShader {
+		if !p.where.builtin && name != virtualtexture.Shader && name != cableShader && name != neuralShader {
 			continue
 		}
 		for mask := uint32(0); mask < 1<<len(p.src.Features); mask++ {
@@ -64,7 +67,7 @@ func builtinTargetSources(t *testing.T) map[string]string {
 	src[deformationShader+streamEffect(new(int)).WGSL] = "mesh.deformation"
 	for _, file := range []string{
 		"cull.wgsl", "hzb.wgsl", "page_request.wgsl", "rt.wgsl", "effect_compute.wgsl",
-		"cluster_compute.wgsl", "light_rank_compute.wgsl", "reference.wgsl",
+		"cluster_compute.wgsl", "light_rank_compute.wgsl", "reference.wgsl", "smoke_compute.wgsl", "neural_decode.wgsl",
 		"camera_lod.wgsl", "camera_sort_compute.wgsl", "caster_compute.wgsl",
 		"pose_compute.wgsl", "motion_snapshot_compute.wgsl", "pixel_gi.wgsl", "pixel_gi_filter.wgsl",
 	} {

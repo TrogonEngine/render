@@ -25,6 +25,7 @@ fn surface_fog(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 #endif
 
 #include "rain_ripples.wgsl"
+#include "ground.wgsl"
 
 #ifdef CABLE
 #include "cable_coverage.wgsl"
@@ -51,6 +52,13 @@ fn fs_main(in: LitOut) ->
     let mr_tex = vec4<f32>(1.0);
 #endif
 #else
+#ifdef NEURAL_BASE_COLOR
+    let base_uv = lit_uv(in, 0u);
+    var base_tex = neural_base_color(base_uv);
+    if (material.uv_sets.w & 8u) != 0u {
+        base_tex.a = material_alpha(base_uv);
+    }
+#else
     var base_tex = textureSample(base_color_tex, material_sampler, lit_uv(in, 0u));
     let iris_depth = f32(material.uv_sets.w >> 16u) / 65535.0;
     if iris_depth > 0.0 {
@@ -58,6 +66,7 @@ fn fs_main(in: LitOut) ->
         let eye = iris_uv(uv,in.normal,in.tangent,in.world,iris_depth);
         base_tex = textureSampleGrad(base_color_tex,material_sampler,eye,dpdx(uv),dpdy(uv));
     }
+#endif
     let mr_tex = textureSample(metal_rough_tex, material_sampler, lit_uv(in, 1u));
 #endif
 #ifndef VIRTUAL_DETAIL
@@ -235,47 +244,57 @@ fn fs_main(in: LitOut) ->
     rough = mix(rough, min(rough, 0.12), layers.finish.x);
     var cover_color=albedo;
     var cover_metal=metallic;
+    let local_ground = sample_ground(in.world.xz);
+    var coverage_weather = frame.climate.xyz;
+    var rain_rate = max(frame.water_light.y,storm_at(in.world.xz).y);
+    var sun_focus = 1.0;
+    if local_ground.water.y>=0.0 && abs(local_ground.water.x-in.world.y)<0.18 {
+        let pool = smoothstep(0.0004,0.006,local_ground.water.y);
+        coverage_weather = vec3<f32>(local_ground.film.xy,pool);
+        rain_rate *= local_ground.film.w;
+        sun_focus = mix(1.0,clamp(local_ground.water.z,0.0,5.0),smoothstep(0.002,0.025,local_ground.water.y));
+    }
     var standing_water=0.0;
-    if (weather_exposure>0.0 && any(frame.climate.xyz>vec3<f32>(0.0)) && material.alpha.z>=0.0) {
+    if (weather_exposure>0.0 && any(coverage_weather.xyz>vec3<f32>(0.0)) && material.alpha.z>=0.0) {
         let slope=smoothstep(0.12,0.94,geometric.y);
         let drift=in.world.xz+frame.wind_phase.xy;
         let flatness=smoothstep(0.91,1.0,geometric.y);
         // Use a fixed horizontal field for depressions. A rotated second
         // octave breaks up the grid without moving the water as rain falls.
         var pockets=0.0;
-        if (frame.climate.y>0.0 || (frame.climate.z>0.0 && flatness>0.0)) {
+        if (coverage_weather.y>0.0 || (coverage_weather.z>0.0 && flatness>0.0)) {
             let low=drift*vec2<f32>(0.84,1.08)+vec2<f32>(3.21,7.4);
             let mid=vec2<f32>(low.x*2.24-low.y*1.62,low.y*2.24+low.x*1.62);
             pockets=3.6*(fog_noise3(vec3<f32>(low,0.0))-0.5)+1.54*(fog_noise3(vec3<f32>(mid,0.0))-0.5);
         }
         var pooling=0.0;
-        let snow=weather_exposure*clamp(frame.climate.y*slope*(1.0+0.22*pockets),0.0,1.0);
-        if (frame.climate.z>0.0 && flatness>0.0) {
+        let snow=weather_exposure*clamp(coverage_weather.y*slope*(1.0+0.22*pockets),0.0,1.0);
+        if (coverage_weather.z>0.0 && flatness>0.0) {
             // Break up the waterline. Submerged grit contributes less to the
             // surface normal than exposed grout at the rim of each puddle.
             let fine = fog_noise3(vec3<f32>(drift*10.3,0.0))-0.5;
             // Retain water in the material's occluded cavities as the exposed
             // surface drains. Smooth metal sheds most of this local film.
             let cavity = clamp(1.0 - occlusion, 0.0, 1.0) * (1.0-metallic);
-            let cover = smoothstep(0.56,0.9,frame.climate.z+pockets*0.23+fine*0.21+0.15*cavity);
-            pooling = weather_exposure * flatness * cover * smoothstep(0.0,0.18,frame.climate.z);
+            let cover = smoothstep(0.56,0.9,coverage_weather.z+pockets*0.23+fine*0.21+0.15*cavity);
+            pooling = weather_exposure * flatness * cover * smoothstep(0.0,0.18,coverage_weather.z);
             let dist = distance(in.world,frame.camera_pos.xyz);
             let film = pooling*(1.0-snow);
             standing_water = film*smoothstep(0.985,0.9995,geometric.y)*(1.0-metallic);
             if (film > 0.0) {
                 var slope_xz=vec2<f32>(0.0);
-                if (frame.water_light.y > 0.0 && dist < 13.0) {
+                if (rain_rate > 0.0 && dist < 13.0) {
                     let t = frame.climate.w;
                     let a = drop_slope(drift*2.08,t*1.25);
                     let b = drop_slope(drift*2.62+vec2<f32>(2.72,0.18),t*1.5);
-                    slope_xz = (a+b)*(0.074*frame.water_light.y*(1.0-smoothstep(5.0,13.0,dist)));
+                    slope_xz = (a+b)*(0.074*rain_rate*(1.0-smoothstep(5.0,13.0,dist)));
                 }
                 n = normalize(mix(n,geometric,film*0.87)+vec3<f32>(slope_xz.x,0.0,slope_xz.y)*film);
             }
         }
         // A thin film on porous stone remains rougher than a standing pool.
         let retention = clamp((1.0-occlusion)*rough*(1.0-metallic),0.0,1.0);
-        let damp = weather_exposure*frame.climate.x*min(1.0,0.2+0.56*slope+0.24*retention);
+        let damp = weather_exposure*coverage_weather.x*min(1.0,0.2+0.56*slope+0.24*retention);
         layers.finish.x=max(layers.finish.x,max(pooling,damp))*(1.0-snow);
         cover_color=mix(albedo,vec3<f32>(0.81,0.87,0.96),snow);
         cover_metal=metallic*(1.0-snow);
@@ -378,7 +397,7 @@ fn fs_main(in: LitOut) ->
         // of the small variations in a normal map.
         let bias_normal = select(-geometric, geometric, dot(geometric, sun_l) >= 0.0);
         let sun_vis = sun_shadow(in.world, bias_normal, view_dist, spin) * screen.y;
-        let direct = shade_scatter(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough, material.scatter, layers);
+        let direct = shade_scatter(n, v, sun_l, frame.sun_color.rgb * (sun_vis*sun_focus), diffuse, f0, rough, material.scatter, layers);
         color += direct.rgb;
         diffuse_energy += direct.w;
     }

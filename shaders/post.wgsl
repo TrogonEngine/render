@@ -9,6 +9,7 @@
 #include "volume_resolve.wgsl"
 #include "weather_lens.wgsl"
 #include "puddles.wgsl"
+#include "smoke.wgsl"
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -123,7 +124,11 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         }
         hdr_c+=frame.optics.y*streak*0.18;
     }
-    let fog = resolve_air(screen_uv,radiance);
+    var fog = resolve_air(screen_uv,radiance);
+    if frame.smoke_box.w>0.0 {
+        let plume=smoke_ray(screen_uv);
+        fog=vec4<f32>(plume.rgb+plume.w*fog.rgb,plume.w*fog.w);
+    }
     let tap_air = vec4<f32>(fog.rgb + reflection_delta*((1.0-frame.post.x)*fog.w),fog.w);
     var linear_scene=hdr_c*fog.w+fog.rgb;
     if (frame.immersion.w>0.0) {
@@ -140,7 +145,9 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         let t=frame.climate.w;
         let uv=point.xz*4.3;
         let band=sin(uv.x+sin(uv.y+t)+t)+cos(uv.y*1.4+sin(uv.x-t));
-        let caustic=frame.water_light.x*exp(-abs(band)*7.0)*exp(-0.23*max(0.0,frame.water_tint.w-point.y));
+        let cell=(point.xz-frame.ground_patch.xy)*frame.ground_patch.z;
+        let simulated=frame.ground_patch.w>0.0 && all(cell>=vec2<f32>(0.0)) && all(cell<=vec2<f32>(frame.ground_patch.w-1.0));
+        let caustic=select(frame.water_light.x,0.0,simulated)*exp(-abs(band)*7.0)*exp(-0.23*max(0.0,frame.water_tint.w-point.y));
         let water=linear_scene*(1.0+caustic*frame.sun_color.rgb)*extinction+frame.water_tint.rgb*(1.0-extinction);
         linear_scene=mix(linear_scene,water,frame.immersion.w);
     }
@@ -192,6 +199,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let linear = shade_scene(uv,textureLoad(hdr,vec2<i32>(uv*frame.viewport.xy),0).rgb);
     // EASU expects perceptual colour. Store gamma 2 and undo after filtering.
     var m = sqrt(max(linear,vec3<f32>(0.0)));
+    if frame.temporal_upscale==3u {m=linear;}
     if frame.temporal_upscale==2u {m=srgb(clamp(linear,vec3<f32>(0.0),vec3<f32>(1.0)));}
 #else
     let screen_uv = optical_uv(reconstruction_uv(pos.xy * frame.output_size.zw));

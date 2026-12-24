@@ -22,8 +22,12 @@ type OceanConfig struct {
 	Workers int
 	// ReflectionSize enables planar reflections of instances marked ReflectInWater.
 	// Width in pixels, 64 to 4096. Zero keeps the sky-only reflection.
-	ReflectionSize               uint32
-	RayTracing                   bool // include the moving wave surface in ray queries
+	ReflectionSize uint32
+	RayTracing     bool // include the moving wave surface in ray queries
+	// CellSize selects a uniformly spaced local mesh, in metres, instead
+	// of the camera-centred ocean. Leave Radius zero. Amplitude zero
+	// keeps its vertices on the simulated surface without wind swell.
+	CellSize                     float32
 	Grid                         int
 	Radius, Amplitude, WindAngle float32 // wind angle in radians in XZ
 }
@@ -32,6 +36,9 @@ type OceanConfig struct {
 // XZ coordinate of the packet origin, keeping swells stable across rebases.
 // Bed returns terrain Y at packet coordinates x,z. Nil means deep water.
 type OceanFrame struct {
+	// Water uses simulated bed and surface samples inside a local patch.
+	// Hold it immutable through Append, including worker reads.
+	Water *Catchment
 	// Impacts are one-shot visual disturbances on an enabled ripple patch.
 	Impacts []WaterImpact
 	// Calm attenuates locally wind-driven waves and capillary detail from
@@ -82,16 +89,19 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 	if cfg.Grid == 0 {
 		cfg.Grid = 128
 	}
+	if cfg.CellSize != 0 && (!(cfg.CellSize >= .1 && cfg.CellSize <= 1000) || cfg.Radius != 0) {
+		return nil, fmt.Errorf("render: local water needs CellSize in [0.1,1000] and no Radius")
+	}
 	if cfg.Radius == 0 {
 		cfg.Radius = 2500
 	}
-	if cfg.Amplitude == 0 {
+	if cfg.Amplitude == 0 && cfg.CellSize == 0 {
 		cfg.Amplitude = 1
 	}
 	if cfg.ReflectionSize != 0 && (cfg.ReflectionSize < 64 || cfg.ReflectionSize > 4096) {
 		return nil, fmt.Errorf("render: invalid ocean reflection size")
 	}
-	if cfg.Grid < 16 || cfg.Grid > 512 || !(cfg.Radius >= 64 && cfg.Radius <= 100000 && cfg.Amplitude > 0 && cfg.Amplitude <= 10 && math.Abs(float64(cfg.WindAngle)) < 1e6) {
+	if cfg.Grid < 16 || cfg.Grid > 512 || !(cfg.Radius >= 64 && cfg.Radius <= 100000 && cfg.Amplitude >= 0 && cfg.Amplitude <= 10 && math.Abs(float64(cfg.WindAngle)) < 1e6) {
 		return nil, fmt.Errorf("render: invalid ocean grid or wave parameters")
 	}
 	if !r.oceanRegistered {
@@ -124,10 +134,16 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 		o.waves[j] = swell{math.Cos(a), math.Sin(a), k, speed, h, band.phase, ls, lc}
 		steepness += k * h
 	}
-	o.chop = min(1.15, .93/steepness)
+	if steepness > 0 {
+		o.chop = min(1.15, .93/steepness)
+	}
 	// Power spacing concentrates samples around the camera. Keep the same
 	// topology, buffer capacity and draw call throughout the flight.
 	for i := range o.axis {
+		if cfg.CellSize > 0 {
+			o.axis[i] = float32(i-n) * cfg.CellSize
+			continue
+		}
 		x := float64(i-n) / float64(n)
 		o.axis[i] = float32(x * (44 + .17*(float64(cfg.Radius)-44)*math.Pow(x, 6) + .83*(float64(cfg.Radius)-44)*math.Pow(x, 30)))
 	}
@@ -313,12 +329,17 @@ func (o *Ocean) rows(f OceanFrame, start, end int) {
 			if px >= active.left && px <= active.right {
 				local.Wakes = active.items[:active.count]
 			}
-			if len(local.Wakes)+len(local.Channel) > 0 {
+			if local.Water != nil || len(local.Wakes)+len(local.Channel) > 0 {
 				level, churn = local.surface(px, pz)
 			}
 			depth := float32(60)
 			if f.Bed != nil {
 				depth = level - f.Bed(px, pz)
+			}
+			if f.Water != nil {
+				if top, d, _, ok := f.Water.Sample(px, pz); ok {
+					depth = level - top + d
+				}
 			}
 			var y, dx, dz, sx, sz, xx, zz, xz, trail float64
 			r2 := float64(x*x + z*z)
@@ -351,7 +372,7 @@ func (o *Ocean) rows(f OceanFrame, start, end int) {
 				sx *= factor * factor * factor
 				sz *= factor * factor * factor
 			}
-			if len(local.Wakes)+len(local.Channel) > 0 {
+			if local.Water != nil || len(local.Wakes)+len(local.Channel) > 0 {
 				y += float64(level - c[1])
 				sx += float64((local.Surface(px+surfaceStep, pz) - local.Surface(px-surfaceStep, pz)) / (2 * surfaceStep))
 				sz += float64((local.Surface(px, pz+surfaceStep) - local.Surface(px, pz-surfaceStep)) / (2 * surfaceStep))
@@ -392,7 +413,10 @@ func (o *Ocean) HeightAt(x, z float32) (float32, bool) {
 	}
 	cells := func(p float32) (int, int) {
 		lo, _ := slices.BinarySearch(o.axis, p-bound)
-		hi, _ := slices.BinarySearch(o.axis, p+bound)
+		hi, exact := slices.BinarySearch(o.axis, p+bound)
+		if exact {
+			hi++
+		}
 		return max(0, lo-1), min(len(o.axis)-1, hi)
 	}
 	w := len(o.axis)

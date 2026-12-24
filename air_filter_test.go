@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/environment"
 	"github.com/trogonengine/render/null"
 	"github.com/trogonengine/render/wgpu"
 )
@@ -141,6 +142,76 @@ func TestAirFilterTargets(t *testing.T) {
 	}
 }
 
+// A 36-second day changes the sun, mist, haze and cloud cover every tick.
+func TestAirHistoryWeight(t *testing.T) {
+	h := airHistory{density: .1, direction: mgl32.Vec4{0, -1, 0, 1}}
+	if w := h.weight(&h); w != .8 {
+		t.Fatalf("stationary history weight %g", w)
+	}
+	next := h
+	next.density = .09
+	// A 10% change is halfway to the cutoff, with quadratic falloff.
+	if w := h.weight(&next); math.Abs(float64(w)-.6) > 1e-5 || w != next.weight(&h) {
+		t.Fatalf("density fade weights %g and %g", w, next.weight(&h))
+	}
+	next = h
+	next.direction[0] = .0175
+	if w := h.weight(&next); math.Abs(float64(w)-.6) > 1e-5 {
+		t.Fatalf("sun turn weight %g", w)
+	}
+	next.direction[0] = .04
+	if w := h.weight(&next); w != 0 {
+		t.Fatalf("sun jump retained weight %g", w)
+	}
+}
+
+// A rotating beam should only affect history in the pixels it lights.
+func TestAirHistoryAtSunset(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{TemporalAtmosphere: true})
+	defer closeAll(t, r, dev)
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	p := packet(nil, 0)
+	p.Environment.HalfResolutionAtmosphere = true
+	p.Environment.Fog = gfx.VolumetricFog{Start: 2.4, Falloff: .13, Distance: 95, Steps: 36,
+		SunShafts: mgl32.Vec3{1.55, 1.41, 1.26}, SunShaftDistance: 24}
+	p.Environment.Clouds = gfx.CloudLayer{BaseHeight: 42, Thickness: 60}
+	p.Lights = []gfx.Light{{Type: gfx.LightSpot, Color: mgl32.Vec3{1, .81, .54}, Position: mgl32.Vec3{0, 2, -4},
+		Direction: mgl32.Vec3{0, 0, -1}, Inner: .052, Outer: .113, Range: 49, Intensity: 156, Volumetric: .82}}
+	draw := func(reuse bool) {
+		t.Helper()
+		p.Frame++
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+		if (r.frame.AirFilter[0] > 0) != reuse {
+			t.Fatalf("frame %d: history weight %g, expected reuse %t", p.Frame, r.frame.AirFilter[0], reuse)
+		}
+	}
+	for i := range 42 {
+		sky := environment.Illuminate(p, 17.08+float64(i)/90, 0)
+		p.Lights[0].Direction[0] = float32(i) * .01
+		p.Lights[0].Intensity = 156 * sky.Lamps
+		draw(i != 0)
+	}
+	if r.frame.FogLampCount != 1 || r.frame.SunShafts[3] == 0 {
+		t.Fatal("test requires an active spotlight and sun shafts")
+	}
+	p.Lights = nil
+	draw(true)
+	p.Environment.Fog.SunShafts = mgl32.Vec3{}
+	draw(false)
+	draw(true)
+	p.Environment.Fog.Density *= 3
+	draw(false)
+	p.Sun.Direction = mgl32.Vec3{0, -1, 0}
+	draw(false)
+	p.Sun.Color = p.Sun.Color.Mul(.25)
+	draw(false)
+	draw(true)
+}
+
 // With fully opaque blue fog behind a close red triangle, the sky and
 // triangle must remain pure when the foreground appears and disappears.
 func TestAirFilterImage(t *testing.T) {
@@ -200,5 +271,42 @@ func TestAirFilterImage(t *testing.T) {
 				t.Fatalf("frame %d pixel %d: %v", i, q, rgb)
 			}
 		}
+	}
+}
+
+// A lamp moves a few pixels across an otherwise unchanged volume. At pixels
+// swept by the edge, stale light must not drag the beam behind its source.
+func TestAirFilterMovingBeam(t *testing.T) {
+	s := newStage(t, 96, 64, Config{AntiAliasing: AAOff, TemporalAtmosphere: true, NoBackgroundPrewarm: true})
+	p := s.p
+	p.Sun = gfx.DirectionalLight{Direction: mgl32.Vec3{0, -.2, 1}.Normalize(), Color: mgl32.Vec3{.1, .1, .1}, Shadows: true}
+	p.Environment.HalfResolutionAtmosphere = true
+	p.Environment.Fog = gfx.VolumetricFog{Density: .09, Distance: 8, Steps: 48,
+		SunShafts: mgl32.Vec3{.3, .3, .3}, SunShaftDistance: 7}
+	p.Lights = []gfx.Light{{Type: gfx.LightSpot, Position: mgl32.Vec3{2, 0, -4}, Direction: mgl32.Vec3{-1, 0, 0},
+		Color: mgl32.Vec3{1, 0, 0}, Intensity: 15, Range: 5, Inner: .07, Outer: .14, Volumetric: .8}}
+	draw := func() []byte {
+		p.Frame++
+		return s.draw().Pix
+	}
+	original := draw()
+	p.Lights[0].Position[1] = .3
+	moved := draw()
+	if s.r.frame.AirFilter[0] == 0 {
+		t.Fatal("lamp discarded history across the whole view")
+	}
+	p.Views[0].Lens.Cut = true
+	fresh := draw()
+	affected, peak := 0, 0
+	for i := 0; i < len(moved); i += 4 {
+		if absByte(original[i], fresh[i]) < 45 {
+			continue
+		}
+		affected++
+		peak = max(peak, int(absByte(moved[i], fresh[i])))
+	}
+	t.Log("swept", affected, "max residual", peak)
+	if affected < 20 || peak > 12 {
+		t.Fatalf("%d swept pixels, largest trail %d levels", affected, peak)
 	}
 }

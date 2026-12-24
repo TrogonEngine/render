@@ -2,9 +2,10 @@
 // Real-time ray tracing (god3.rt_trace, decision 0017): a compute shader
 // traces each pixel's rays through a two-level BVH of the scene (a BVH per
 // mesh in object space, and one over the frame's instances) and writes
-// three words per cell of a half-resolution grid to rt_out:
+// three resolve words per half-resolution cell, followed optionally by two
+// reservoir banks in rt_out:
 //
-//	0: pack4x8unorm(ambient occlusion, sun visibility, 0, 1)
+//	0: pack4x8unorm(ambient occlusion, sun visibility, encoded normal.xy)
 //	1, 2: premultiplied reflected radiance and coverage, as
 //	      pack2x16float pairs; 0 alpha means the sky (use the IBL)
 //
@@ -357,7 +358,7 @@ fn visible_gloss(v:vec3<f32>, n:vec3<f32>, alpha:f32, u:vec2<f32>)->vec3<f32> {
     return reflected_direction(v,h);
 }
 
-fn trace_gloss(ro:vec3<f32>,rd:vec3<f32>)->vec4<f32> {
+fn trace_gloss(ro:vec3<f32>,rd:vec3<f32>,cell:vec2<u32>,world:vec3<f32>,can_reuse:bool)->vec4<f32> {
     var refl = vec4<f32>(0.0);
     var distance = 0.0;
     for (var layer = 0u; layer < 24u && distance < RT_FAR; layer++) {
@@ -367,7 +368,7 @@ fn trace_gloss(ro:vec3<f32>,rd:vec3<f32>)->vec4<f32> {
         distance = past_hit(distance + hit.t);
         let opacity = hit_coverage(hit).x;
         if (opacity <= 0.0) { continue; }
-        let surface = shade_ray(hit,hp,rd);
+        let surface = shade_ray(hit,hp,rd,cell,world,can_reuse && refl.a==0.0);
         var color = surface.color;
         // Only one additional specular segment, even for two facing
         // mirrors. Never feed the second hit back into screen history.
@@ -376,7 +377,7 @@ fn trace_gloss(ro:vec3<f32>,rd:vec3<f32>)->vec4<f32> {
             let dir = reflected_direction(rd,surface.normal);
             let next = primary_hit(start,dir,RT_FAR);
             if (next.hit) {
-                let second = shade_ray(next,start+dir*next.t,dir);
+                let second = shade_ray(next,start+dir*next.t,dir,cell,world,false);
                 color += surface.mirror*second.color;
             } else {
                 color += surface.mirror*reflected_ambient(hp,dir);
@@ -401,6 +402,10 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let i = (id.y * cw + id.x) * 3u;
+    if (frame.reservoir_bank != 0u) {
+        // A miss, a cutout or a change to a short light list retires history.
+        rt_out[reservoir_address(id.xy,frame.reservoir_bank)] = 0u;
+    }
     let px = vec2<i32>(id.xy * 2u);
     let depth = textureLoad(rt_depth, px, 0);
     if (depth <= 0.0) {
@@ -447,7 +452,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let open = visibility(o, cosine_dir(n, tile_sample(id.xy, k, AO_RAYS)), AO_REACH, true);
         ao += open * open;
     }
-    rt_out[i] = pack4x8unorm(vec4<f32>(ao / f32(AO_RAYS), sun, 0.0, 1.0));
+    rt_out[i] = pack4x8unorm(vec4<f32>(ao / f32(AO_RAYS), sun, nv.xy*0.5+0.5));
 
     // The mirror reflection, for glossy surfaces only: a ray from the eye
     // finds the surface (its roughness and smooth normal), and the
@@ -484,7 +489,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
                 // surface pass supplies Fresnel and total specular energy.
                 weight = 2.0*cosine/(cosine+sqrt(alpha*alpha+(1.0-alpha*alpha)*cosine*cosine));
             }
-            refl += trace_gloss(ro,rd)*weight;
+            refl += trace_gloss(ro,rd,id.xy,world,total==0.0)*weight;
             total += weight;
         }
         // Uncovered samples retain their share of the prefiltered sky.

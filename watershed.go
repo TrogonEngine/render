@@ -75,6 +75,14 @@ func (f OceanFrame) surface(x, z float32) (float32, float32) {
 	if weight > 0 {
 		y += (sum/weight - y) * inside
 	}
+	if f.Water != nil {
+		if top, depth, _, ok := f.Water.Sample(x, z); ok {
+			y = top
+			if depth == 0 {
+				y -= .02
+			}
+		}
+	}
 	for _, w := range f.Wakes {
 		v := pos.Sub(w.Position)
 		speed := w.Velocity.Len()
@@ -106,7 +114,13 @@ func (f OceanFrame) surface(x, z float32) (float32, float32) {
 func (f OceanFrame) Immerse(p *gfx.FramePacket, eye mgl32.Vec3) {
 	level := f.Surface(eye[0], eye[2])
 	a := max(0, min(1, .5+(level-eye[1])*5))
-	if f.Bed != nil && f.Bed(eye[0], eye[2]) >= level {
+	dry := f.Bed != nil && f.Bed(eye[0], eye[2]) >= level
+	if f.Water != nil {
+		if _, depth, _, ok := f.Water.Sample(eye[0], eye[2]); ok {
+			dry = depth == 0
+		}
+	}
+	if dry {
 		a = 0
 	}
 	c := &p.Environment.Climate

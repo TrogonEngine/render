@@ -1,5 +1,5 @@
-// Convert reverse-Z and stable NDC velocity to FSR inputs. Convert the
-// perceptual result back to the engine's display-linear history format.
+// Convert reverse-Z and stable NDC velocity for native temporal scalers.
+// Only FSR uses a perceptual result. The engine keeps display-linear history.
 #include "frame.wgsl"
 #include "temporal_pass.wgsl"
 #include "fullscreen.wgsl"
@@ -41,6 +41,7 @@ fn surface_z(p:vec2<i32>) -> f32 {
 #else
     let uv=reconstruction_uv(pos.xy*frame.output_size.zw);
     let q=min(vec2<i32>(uv*frame.viewport.xy),vec2<i32>(frame.viewport.xy)-vec2<i32>(1));
+    if frame.temporal_upscale==3u {return vec4<f32>(c,sqrt(surface_z(q)));}
     let linear=select(pow((c+0.055)/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));
     return vec4<f32>(linear,sqrt(surface_z(q)));
 #endif

@@ -10,13 +10,13 @@ opaque PBR shader distributes coverage by surface orientation and world
 position. `Climate.Rain` controls current rainfall independently of the
 retained `Wetness` and `Puddles`. Set rain to zero to stop new ripple
 motion on a wet surface. The shader estimates low spots from world-space
-noise and fades ripples between 5 and 13 metres. It does not simulate runoff.
+noise and fades ripples between 5 and 13 metres. For downhill flow, use a [local catchment](simulation.md#storms-and-retained-surface-water).
 
 ## Puddle reflections
 
 Set `p.Environment.Climate.PuddleReflections` from 0 to 1 after applying
 the weather cycle. The default of zero disables screen-space reflections.
-The camera must be above water and `Climate.Puddles` must be positive.
+The camera must be above water with positive `Climate.Puddles` or locally accumulated standing water.
 Wetness alone leaves a damp sheen. The opaque lit shader masks standing
 water by exposure, snow cover, slope and metallic response. It stores
 the water film in the main HDR target as alpha above one.

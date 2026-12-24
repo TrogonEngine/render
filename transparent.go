@@ -170,7 +170,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			c.SetPipeline(pipe)
 			bound = pipe
 		}
-		c.SetBindGroup(2, mat.group)
+		c.SetBindGroup(2, mat.colorGroup(failed))
 		if r.resident.indirect(b) {
 			r.drawBatch(b, msh, drawCulled)
 		} else {

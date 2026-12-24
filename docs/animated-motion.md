@@ -127,7 +127,9 @@ sides of a moving silhouette. This keeps a blade of grass or a wire from
 growing thicker when the projection jitter alternates between foreground
 and background. The resolve searches the four adjacent depth samples. If
 the centre and all four neighbours show sky, it checks the diagonals for
-a moving silhouette that only crosses a corner.
+a moving silhouette that only crosses a corner. On a tracked foreground
+with no depth break, it also checks the diagonals for a narrow gap. The
+foreground keeps its own velocity in that case.
 
 At a depth break, history from either visible layer can contribute. The
 four inner samples use the positive part of a cubic filter. On a moving
@@ -138,14 +140,22 @@ starts moving, the current-frame filter fades from quadratic to linear
 weights to suppress bright ringing. Stationary textures retain the
 quadratic filter.
 
+Where several thin silhouettes overlap, the previous pixel may contain
+coverage from a third depth. On a tracked edge moving up to 0.15 pixels
+per frame, the resolve includes those samples in the coverage estimate.
+Their contribution fades to zero at 0.5 pixels per frame. The current
+neighbourhood still limits the resulting colour.
+
 The foreground needs a valid motion vector and opaque or masked coverage.
 The extra filter only tracks displacements up to two pixels per frame.
 Faster motion, blended layers and temporal upscaling use the usual
 per-surface reprojection. No additional history texture is allocated.
-Run `go test ./render -run 'TestTemporal(MovingSilhouettes|DiagonalCoverage)' -v`
+Run `go test ./render -run 'TestTemporal(MovingSilhouettes|DiagonalCoverage|Canopy)' -v`
 from the workspace. The tests measure coverage, integrated brightness and
 trailing pixels as the blades reverse direction. The diagonal test also
 compares frame-to-frame changes against the projected area of each blade.
+The canopy test counts abrupt changes where two layers cross against a
+bright sky and checks that the leaves retain their area and contrast.
 
 ### Temporal upscaling
 

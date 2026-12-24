@@ -292,11 +292,20 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 			lb.rayOnly++
 		}
 		f.RayLightCount = uint32(n + lb.rayOnly)
+		if r.cfg.RayReservoirs {
+			f.ReservoirBank = 1 + uint32(t.taa.write)
+			if r.temporal() {
+				f.ReservoirSeed = uint32(r.stats.Frames)
+			}
+		}
 	}
 	r.fillProbes(p)
 	if r.temporal() {
 		if r.fidelity != nil {
 			f.TemporalUpscale = 2
+			if r.fidelity.linear {
+				f.TemporalUpscale = 3
+			}
 		} else if !r.fsr() && (t.w < t.nativeW || t.h < t.nativeH) {
 			f.TemporalUpscale = 1
 		}
@@ -343,6 +352,13 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	fillFog(f, p.Environment.Fog)
 	fillWeather(f, p.Environment.Wind, p.Environment.Clouds)
 	fillClimate(f, p.Environment.Climate)
+	f.SmokeBox, f.SmokeSide = r.shared.smoke.box, uint32(r.cfg.SmokeGrid)
+	g := &r.shared.ground
+	f.GroundOffset = g.offset
+	f.GroundPatch, f.Storms, f.Precipitation = g.patch, g.cells, g.precipitation
+	if g.patch[3] > 0 && p.Environment.Climate.Submerged == 0 {
+		f.WaterLight[2] = min(1, max(0, p.Environment.Climate.PuddleReflections))
+	}
 	ao := p.Environment.AO
 	f.AoSettings = mgl32.Vec4{orDefaultAO(ao.Radius, .6), min(4, orDefaultAO(ao.Strength, 1)), orDefaultAO(ao.Bias, .03), 0}
 	if ao.ClampToEdge {

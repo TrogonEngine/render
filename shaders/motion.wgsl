@@ -85,7 +85,7 @@ struct MotionOut {
 #else
     let uv = v.uv;
 #endif
-    let alpha = material.base_color.a*v.alpha*textureSample(base_color_tex,material_sampler,uv).a;
+    let alpha = material.base_color.a*v.alpha*material_alpha(uv);
     if (material.alpha.z>0.5 && alpha<material.alpha.x) || cell_hidden(v.clip.xy,v.fade) {discard;}
     // Very faint coverage leaves the opaque surface in control.
     if (material.alpha.z<0.0 && alpha<0.25) {discard;}

@@ -86,26 +86,17 @@ func TestTextureUploadMobileFormats(t *testing.T) {
 	}
 }
 
-// A mobile-format texture draws as its RGBA8 decode does, on the software
-// device: ETC2 and EAC sampled natively (its own decoder, independent of
-// texcodec's) and ASTC through the renderer's CPU fallback.
-func TestMobileTexturesDrawLikeRGBA8(t *testing.T) {
-	const size = 32
-	s := newStage(t, size, size, Config{AntiAliasing: AAOff})
-	caps := s.r.dev.Caps()
-	t.Logf("%s device: ETC2 %v, ASTC %v", caps.Backend, caps.Features.Has(gfx.FeatureTextureCompressionETC2), caps.Features.Has(gfx.FeatureTextureCompressionASTC))
+// Draw an uploaded texture through an unlit material, then release both.
+func newTextureSheet(t *testing.T, s *stage) func(gfx.TextureID) *image.NRGBA {
+	t.Helper()
 	sheet := s.mesh(&gfx.MeshData{Format: gfx.MeshPosNormalUVTangent, Vertices: []float32{
 		-1, -1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1,
 		1, -1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1,
 		1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 1,
 		-1, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1,
 	}, Indices: []uint32{0, 1, 2, 0, 2, 3}})
-	drawTexture := func(d *gfx.TextureData) *image.NRGBA {
+	return func(tex gfx.TextureID) *image.NRGBA {
 		t.Helper()
-		tex, err := s.r.UploadTexture(d)
-		if err != nil {
-			t.Fatalf("%s: %v", d.Format, err)
-		}
 		mat, err := s.r.CreateMaterial(&gfx.MaterialDesc{Features: []string{"UNLIT"}, Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, Roughness: 1},
 			Textures: gfx.MaterialTextures{BaseColor: tex}})
 		if err != nil {
@@ -117,6 +108,25 @@ func TestMobileTexturesDrawLikeRGBA8(t *testing.T) {
 		_ = s.r.DestroyMaterial(mat)
 		_ = s.r.DestroyTexture(tex)
 		return img
+	}
+}
+
+// A mobile-format texture draws as its RGBA8 decode does, on the software
+// device: ETC2 and EAC sampled natively (its own decoder, independent of
+// texcodec's) and ASTC through the renderer's CPU fallback.
+func TestMobileTexturesDrawLikeRGBA8(t *testing.T) {
+	const size = 32
+	s := newStage(t, size, size, Config{AntiAliasing: AAOff})
+	caps := s.r.dev.Caps()
+	t.Logf("%s device: ETC2 %v, ASTC %v", caps.Backend, caps.Features.Has(gfx.FeatureTextureCompressionETC2), caps.Features.Has(gfx.FeatureTextureCompressionASTC))
+	draw := newTextureSheet(t, s)
+	drawTexture := func(d *gfx.TextureData) *image.NRGBA {
+		t.Helper()
+		tex, err := s.r.UploadTexture(d)
+		if err != nil {
+			t.Fatalf("%s: %v", d.Format, err)
+		}
+		return draw(tex)
 	}
 	for _, f := range []gfx.TextureFormat{gfx.FormatETC2RGB8UnormSRGB, gfx.FormatETC2RGBA8UnormSRGB, gfx.FormatEACRG11Unorm,
 		gfx.FormatASTC4x4UnormSRGB, gfx.FormatASTC8x8UnormSRGB} {

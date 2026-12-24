@@ -132,7 +132,7 @@ func (r *Renderer) emitter(p *gfx.FramePacket, e *gfx.GPUEmitter) (gpuEmitterDat
 	if e.Mesh != 0 {
 		m, ok := r.meshes.Get(meshHandle(e.Mesh))
 		mat, valid := r.material(e.Material)
-		if !ok || m.joints != 0 || m.extra || !valid || mat.lit.Shader != LitShader || !mat.blend || mat.glass || e.Ribbon || e.TrailSeconds > 0 {
+		if !ok || m.joints != 0 || m.extra || !valid || !mat.builtinPBR() || !mat.blend || mat.glass != nil || e.Ribbon || e.TrailSeconds > 0 {
 			return out, fmt.Errorf("render: mesh particle needs a standard rigid mesh and alpha blend material")
 		}
 		out.Control[3] = m.submeshes[0].Count
@@ -244,7 +244,7 @@ func (r *Renderer) drawEffects(ctx *gfx.PassContext, accumulating bool) error {
 		if e.Mesh != 0 {
 			m, _ := r.meshes.Get(meshHandle(e.Mesh))
 			mat, _ := r.material(e.Material)
-			c.SetBindGroup(2, mat.group)
+			c.SetBindGroup(2, mat.colorGroup(false))
 			c.SetVertexBuffer(0, m.vbuf, 0)
 			c.SetVertexBuffer(1, b.output, uint64(i)*effectBlock)
 			c.SetIndexBuffer(m.ibuf, gfx.IndexUint32, 0)

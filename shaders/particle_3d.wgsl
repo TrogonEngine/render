@@ -11,6 +11,9 @@
 #include "particle.wgsl"
 #include "particle_atlas.wgsl"
 
+// Bit 28 follows the 4-bit probe index in putBillboard.
+const GAUSSIAN_SPLAT: u32 = 0x10000000u;
+
 struct QuadOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) local: vec2<f32>,
@@ -59,6 +62,13 @@ fn quad_lod(out: ptr<function, QuadOut>, eye: vec4<f32>, ax: vec3<f32>, ay: vec3
     (*out).lod = particle_lod(vec2<f32>(textureDimensions(look_texture)), (*out).frame_size.xy, pixels);
 }
 
+// Differentiate clip.xy / clip.w at the centre along each one-sigma
+// world axis. This also handles orthographic and asymmetric projections.
+fn splat_axis(clip: vec4<f32>, axis: vec3<f32>) -> vec2<f32> {
+    let h = frame.view_proj * vec4<f32>(axis,0.0);
+    return (h.xy-clip.xy*(h.w/clip.w))*(0.5*frame.viewport.xy/clip.w);
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32, @location(0) center: vec3<f32>,
            @location(1) half_size: vec2<f32>, @location(2) color: vec4<f32>,
@@ -103,6 +113,33 @@ fn vs_main(@builtin(vertex_index) i: u32, @location(0) center: vec3<f32>,
     out.frame_size = vec4<f32>(1.0, 1.0, 0.0, 0.0);
     if (look > 0u) {
         flipbook(&out, look - 1u, life);
+    }
+    if ((shading & GAUSSIAN_SPLAT) != 0u) {
+        let center_clip = frame.view_proj*vec4<f32>(center,1.0);
+        out.clip = vec4<f32>(0.0,0.0,-1.0,1.0);
+        if center_clip.w <= 0.00001 {return out;}
+        let x = splat_axis(center_clip,right*half_size.x);
+        let y = splat_axis(center_clip,up*half_size.y);
+        let z = splat_axis(center_clip,cross(right,up)*params.x);
+        let row_x = vec3<f32>(x.x,y.x,z.x);
+        let row_y = vec3<f32>(x.y,y.y,z.y);
+        // Add a subpixel low-pass kernel and preserve integrated opacity.
+        let xx = dot(row_x,row_x);
+        let yy = dot(row_y,row_y);
+        let xy = dot(row_x,row_y);
+        let area = cross(row_x,row_y);
+        let det = dot(area,area);
+        let blurred = det + 0.3*(xx+yy) + 0.09;
+        out.color.a *= sqrt(det/blurred);
+        // Cholesky factor of the screen covariance maps a unit disc to
+        // the projected ellipse without singular eigenvector cases.
+        let a = sqrt(xx+0.3);
+        let span = 3.0*vec2<f32>(a*corner.x,(xy*corner.x+sqrt(blurred)*corner.y)/a);
+        out.clip = center_clip+vec4<f32>(span*2.0*frame.viewport.zw*center_clip.w,0.0,0.0);
+        out.world = center;
+        out.right = right;
+        out.up = up;
+        return out;
     }
     if (dot(right, right) > 0.0) {
         out.life = vec4<f32>(life, 1.0);
@@ -278,6 +315,12 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
     let additive = (in.shading >> 31u) == 1u;
     let premultiplied = ((in.shading >> 30u) & 1u) == 1u;
     var alpha = s.color.a;
+    if ((in.shading & GAUSSIAN_SPLAT) != 0u) {
+        let d2=dot(in.local,in.local);
+        if d2>1.0 {discard;}
+        alpha=min(0.999,in.color.a*exp(-4.5*d2));
+        color=in.color.rgb;
+    }
     if (in.frame_size.w > 0.0) {
         // Soft: fade out over the soft distance in front of the scene.
         let scene = textureLoad(scene_distance, vec2<i32>(in.clip.xy), 0).r;

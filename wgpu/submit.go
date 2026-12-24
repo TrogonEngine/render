@@ -74,7 +74,7 @@ func (d *Device) submit(l *gfx.CommandList, queries passQueries) (gfx.Submission
 				return fail(i, fmt.Errorf("invalid native pass"))
 			}
 			job := l.NativePasses[c.Index]
-			if job.Backend != gfx.BackendVulkan || d.caps.Backend != job.Backend || job.Record == nil {
+			if (job.Backend != gfx.BackendVulkan && job.Backend != gfx.BackendMetal) || d.caps.Backend != job.Backend || job.Record == nil {
 				return fail(i, gfx.ErrUnsupported)
 			}
 			images := make([]*gw.Texture, len(job.Storage))
@@ -85,7 +85,11 @@ func (d *Device) submit(l *gfx.CommandList, queries passQueries) (gfx.Submission
 				}
 				images[j] = tex.t
 			}
-			if err := enc.VulkanStoragePass(images, job.Record); err != nil {
+			encode := enc.VulkanStoragePass
+			if job.Backend == gfx.BackendMetal {
+				encode = enc.MetalStoragePass
+			}
+			if err := encode(images, job.Record); err != nil {
 				return fail(i, err)
 			}
 			calls++
@@ -407,6 +411,16 @@ func (d *Device) ReadTexture(id gfx.TextureID, dst []byte) error {
 // ReadTextureRegion implements [gfx.Device]; a w and h of 0 read the whole
 // texture.
 func (d *Device) ReadTextureRegion(id gfx.TextureID, w, h uint32, dst []byte) error {
+	return d.readMipRegion(id, 0, w, h, dst)
+}
+
+// ReadTextureMip reads one complete colour mip with tightly packed rows.
+// As with ReadTexture, the texture needs TextureCopySrc.
+func (d *Device) ReadTextureMip(id gfx.TextureID, mip uint32, dst []byte) error {
+	return d.readMipRegion(id, mip, 0, 0, dst)
+}
+
+func (d *Device) readMipRegion(id gfx.TextureID, mip, w, h uint32, dst []byte) error {
 	d.mu.Lock()
 	o, ok := d.textures.Get(core.Handle[textureObj](id))
 	var t textureObj
@@ -425,11 +439,16 @@ func (d *Device) ReadTextureRegion(id gfx.TextureID, w, h uint32, dst []byte) er
 	if bpp == 0 || t.format.IsDepth() || t.layers > 1 {
 		return fmt.Errorf("%w: readback of format %d", gfx.ErrUnsupported, t.format)
 	}
-	if w == 0 && h == 0 {
-		w, h = t.w, t.h
+	// A zero mip count denotes a single level, including adopted images.
+	if levels := max(1, t.mips); mip >= levels {
+		return fmt.Errorf("wgpu: read mip %d of %q with %d levels", mip, t.label, levels)
 	}
-	if w == 0 || h == 0 || w > t.w || h > t.h {
-		return fmt.Errorf("wgpu: read %dx%d of %q, which is %dx%d", w, h, t.label, t.w, t.h)
+	mw, mh := gfx.MipSize(t.w, t.h, mip)
+	if w == 0 && h == 0 {
+		w, h = mw, mh
+	}
+	if w == 0 || h == 0 || w > mw || h > mh {
+		return fmt.Errorf("wgpu: read %dx%d of %q, which is %dx%d", w, h, t.label, mw, mh)
 	}
 	rowBytes := w * bpp
 	if len(dst) != int(rowBytes*h) {
@@ -450,7 +469,7 @@ func (d *Device) ReadTextureRegion(id gfx.TextureID, w, h uint32, dst []byte) er
 	}
 	enc.CopyTextureToBuffer(t.t, staging, []gw.BufferTextureCopy{{
 		BufferLayout: gw.ImageDataLayout{BytesPerRow: pitch, RowsPerImage: h},
-		TextureBase:  gw.ImageCopyTexture{Texture: t.t},
+		TextureBase:  gw.ImageCopyTexture{Texture: t.t, MipLevel: mip},
 		Size:         gw.Extent3D{Width: w, Height: h, DepthOrArrayLayers: 1},
 	}})
 	cb, err := enc.Finish()

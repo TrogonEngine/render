@@ -89,7 +89,9 @@ fn mapped_hit_normal(hit:Hit)->vec3<f32>{
     return normalize(n*sqrt(max(0.001,1.0-dot(xy,xy)))+xy.x*t+xy.y*bitangent);
 }
 
-fn shade_ray(hit: Hit, hp: vec3<f32>, rd: vec3<f32>) -> RaySurface {
+#include "reservoir.wgsl"
+
+fn shade_ray(hit: Hit, hp: vec3<f32>, rd: vec3<f32>, cell: vec2<u32>, receiver: vec3<f32>, reuse: bool) -> RaySurface {
     var hn = mapped_hit_normal(hit);
     if (dot(hn, rd) > 0.0) { hn = -hn; }
     let albedo = rt_instances[hit.inst].albedo.rgb * ray_map(hit,7u,1u) * surface_color(hit).rgb;
@@ -100,8 +102,12 @@ fn shade_ray(hit: Hit, hp: vec3<f32>, rd: vec3<f32>) -> RaySurface {
         lit = nl * cloud_visibility(hp) * visibility(hp + hn * 0.01, normalize(to_sun), RT_FAR, false);
     }
     var light = frame.sun_color.rgb * lit + reflected_ambient(hp, hn)*ray_map(hit,11u,8u).r;
-    for (var k = 0u; k < frame.ray_light_count; k++) {
-        light += reflected_local(k, hp, hn, -rd);
+    if (reuse && frame.reservoir_bank != 0u && frame.ray_light_count > 8u) {
+        light += sample_lights(cell, receiver, hit.inst, hp, hn, -rd);
+    } else {
+        for (var k = 0u; k < frame.ray_light_count; k++) {
+            light += reflected_local(k, hp, hn, -rd);
+        }
     }
     let emission = rt_instances[hit.inst].emission;
     let mr = ray_map(hit,9u,2u);

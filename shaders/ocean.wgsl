@@ -5,6 +5,7 @@
 #include "pbr.wgsl"
 #include "sky_radiance.wgsl"
 #include "rain_ripples.wgsl"
+#include "ground.wgsl"
 
 struct OceanOut {
     @builtin(position) @invariant clip: vec4<f32>,
@@ -70,9 +71,11 @@ struct OceanOut {
     let wave = cos(6.2831853*(phase-vec2<f32>(266.0,330.0)*t)+chop.xy*3.2)*resolved;
     let local = slopes + wave.x*vec2<f32>(0.048,0.017) + wave.y*vec2<f32>(0.036,-0.019);
     var ripple = (wind*local.x+across*local.y)*strength;
-    if (frame.water_light.y > 0.0 && d < 22.0) {
+    let ground = sample_ground(v.world.xz);
+    let rain_rate = max(frame.water_light.y,storm_at(v.world.xz).y);
+    if (rain_rate > 0.0 && d < 22.0) {
         let hit = drop_slope(v.flow.xy*2.5, v.flow.z*1.5);
-        ripple += hit*(frame.water_light.y*0.074*(1.0-smoothstep(8.0,22.0,d)));
+        ripple += hit*(rain_rate*0.074*(1.0-smoothstep(8.0,22.0,d)));
     }
     // Swell laps against a stationary obstacle. Ripple breakup is
     // strongest at contact, tapering into the reflected silhouette.
@@ -161,7 +164,8 @@ struct OceanOut {
     let view_depth = -(frame.view*vec4<f32>(v.world,1.0)).z;
     let spin = shadow_spin(v.clip.xy);
     let direct = screen.y*sun_shadow(v.world, normalize(v.normal), view_depth, spin);
-    let diffuse = 0.64*screen.x+0.36*direct;
+    let bed_light = mix(1.0,clamp(ground.water.z,0.0,5.0),smoothstep(0.002,0.06,ground.water.y)*lagoon);
+    let diffuse = 0.64*screen.x+0.36*direct*bed_light;
     let ambient = mix(vec3<f32>(1.0),vec3<f32>(0.085,0.15,0.26),frame.horizon.w);
     var color = mix((body*illum + scatter)*diffuse*ambient,reflected,fresnel);
     // Widen the sun lobe where the finest wind waves fall below a pixel.
@@ -200,7 +204,10 @@ struct OceanOut {
     let line = abs(v.waterline-0.077+0.08*lap+0.13*(grain-0.5));
     let flecks = smoothstep(0.28,0.68,grain+0.24*spray+0.09*lap);
     let hull = (1.0-smoothstep(0.0,0.31,line))*(0.04+0.72*lace)*flecks;
-    let foam = clamp(max(hull,max(breaker,fringe+(1.0-fringe)*wash)),0.0,1.0);
+    // A simulated pool can be shallow and still. Use advected foam for
+    // the moving front and keep procedural swash at the water's edge.
+    let surf = 1.0-smoothstep(0.035,0.20,ground.water.y);
+    let foam = clamp(max(ground.film.z*lace,max(hull,max(breaker,fringe+(1.0-fringe)*wash*surf))),0.0,1.0);
     let white = ambient*vec3<f32>(0.69,0.87,0.93)*(0.72+0.28*grain)+warm*(0.12+0.8*max(0.0,dot(n,light)));
     color = mix(color, white*diffuse, foam);
     // Resolve nearby fixtures on the actual displaced surface. Broaden

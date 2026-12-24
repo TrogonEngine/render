@@ -504,7 +504,7 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 			c.SetPipeline(pipe)
 			bound = pipe
 		}
-		c.SetBindGroup(2, m.group)
+		c.SetBindGroup(2, m.colorGroup(failed))
 		r.drawBatch(b, msh, drawCulled)
 	}
 	return nil

@@ -125,10 +125,10 @@ fn pose_local(actor: u32, joint: u32, count: u32, cycle: f32) -> mat4x4<f32> {
     let controls = 1u + count + 2u * actor;
     let low = pose_input[controls];
     let high = pose_input[controls + 1u];
-    let meta = pose_samples[3u * joint + 2u][0];
+    let info = pose_samples[3u * joint + 2u][0];
     var local = pose_samples[3u * joint];
-    var at = u32(meta.y);
-    for (var i = 0u; i < u32(meta.z); i = i + 1u) {
+    var at = u32(info.y);
+    for (var i = 0u; i < u32(info.z); i = i + 1u) {
         let params = pose_samples[at];
         let factors = pose_samples[at + 1u];
         at = at + 2u;

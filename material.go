@@ -22,7 +22,10 @@ type material struct {
 	maps                        materialBindings // borrowed by pre-lighting projections
 	uniform                     gfx.BufferID
 	group                       gfx.BindGroupID
-	blend, glass, refractive    bool
+	neuralGroup                 gfx.BindGroupID // colour passes only, with the compressed base map
+	proxyGroup                  gfx.BindGroupID // lazy RGBA binding for neural decal projectors
+	blend, refractive           bool
+	glass                       *rayGlass
 	mask                        bool // alpha-tested: the masked depth and shadow programs
 	wind                        gfx.WindBend
 	margin                      float32
@@ -39,15 +42,28 @@ type material struct {
 
 func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }
 
+func (m *material) builtinPBR() bool {
+	return m.lit.Shader == LitShader || m.lit.Shader == neuralShader
+}
+
+func (m *material) colorGroup(failed bool) gfx.BindGroupID {
+	if !failed && m.neuralGroup != 0 {
+		return m.neuralGroup
+	}
+	return m.group
+}
+
 func (m *material) free(r *Renderer) {
 	r.decals.surface.drop(r, m.uniform)
+	r.Defer(m.proxyGroup.Resource())
+	r.Defer(m.neuralGroup.Resource())
 	r.Defer(m.group.Resource())
 	if m.mirror != nil {
 		m.mirror.free(r)
 		m.mirror = nil
 	}
 	r.Defer(m.uniform.Resource())
-	m.group, m.uniform = 0, 0
+	m.group, m.neuralGroup, m.proxyGroup, m.uniform = 0, 0, 0, 0
 }
 
 func (m *material) depthKey(fading bool) gfx.PipelineKey {
@@ -167,6 +183,22 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	if shader == "" {
 		shader = LitShader
 	}
+	resident := r.neural.resident
+	neural := resident[d.Textures.BaseColor]
+	if resident != nil {
+		t := d.Textures
+		if resident[t.Normal].encoded != 0 || resident[t.MetallicRoughness].encoded != 0 || resident[t.Occlusion].encoded != 0 || resident[t.Emissive].encoded != 0 {
+			return material{}, fmt.Errorf("render: resident neural textures require the base color slot")
+		}
+	}
+	if neural.encoded != 0 {
+		if shader != LitShader || d.Surface != nil {
+			return material{}, fmt.Errorf("render: resident neural textures require a built-in PBR or unlit material: %w", gfx.ErrUnsupported)
+		}
+		shader = neuralShader
+	} else if shader == neuralShader {
+		return material{}, fmt.Errorf("render: use UploadNeuralBaseColor to select the neural shader")
+	}
 	if d.Surface != nil {
 		if shader != LitShader {
 			return material{}, fmt.Errorf("render: surface graph requires PBR")
@@ -181,6 +213,9 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		}
 	}
 	names := slices.Clone(d.Features)
+	if neural.encoded != 0 {
+		names = append(names, "NEURAL_BASE_COLOR")
+	}
 	// The renderer adds the features the textures and alpha mode imply,
 	// when the program has them.
 	if d.Textures.Normal != 0 {
@@ -223,9 +258,9 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		p.GlassIOR != 0 && (d.Alpha != gfx.AlphaBlend || !(p.GlassIOR >= 1 && p.GlassIOR <= 3)) {
 		return material{}, fmt.Errorf("render: invalid alpha mode, clearcoat or glass IOR for material %q", d.Label)
 	}
-	if (shader == LitShader || d.Surface != nil) && features&LitThinGlass != 0 {
+	if (shader == LitShader || shader == neuralShader || d.Surface != nil) && features&LitThinGlass != 0 {
 		if features&(LitUnlit|LitAlphaMask) != 0 || d.Alpha != gfx.AlphaBlend || p.GlassIOR < 1 ||
-			p.Thickness != 0 || p.Absorption != (mgl32.Vec3{}) || p.Clearcoat != 0 {
+			p.Thickness != 0 || p.Absorption != (mgl32.Vec3{}) || p.Clearcoat != 0 || p.Optics.SolidGlass {
 			return material{}, fmt.Errorf("render: thin glass %q needs lit alpha blend and a glass IOR without slab thickness, absorption or clearcoat", d.Label)
 		}
 	}
@@ -273,6 +308,10 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	if o.Strand {
 		u.UvSets[3] |= 4
 	}
+	useCoverage := neural.coverage != 0 && d.Alpha != gfx.AlphaOpaque
+	if useCoverage {
+		u.UvSets[3] |= 8
+	}
 	// The high half of the mode word stores the iris recess in UV units.
 	// These are uniform branches so skinned and morphed meshes reuse PBR.
 	if o.IrisDepth > 0 {
@@ -308,8 +347,10 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		m.blend, m.lit.Blend = true, gfx.BlendAlpha
 		// Solid cables blend the pixel footprint of a physical wire.
 		m.noCast = d.NoCastShadows || shader != cableShader && !r.cfg.TransparentShadows
-		m.glass = p.GlassIOR > 0
-		m.refractive = m.glass && p.Thickness > 0
+		if p.GlassIOR > 0 {
+			m.glass = newRayGlass(p)
+			m.refractive = p.Thickness > 0
+		}
 	}
 	if d.DoubleSided {
 		m.lit.Cull, m.capture.Cull = gfx.CullNone, gfx.CullNone
@@ -320,6 +361,11 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	}
 	mb.Material = m.uniform
 	m.maps = mb
+	// Preserve the public texture handle for ray coverage and GI. Only
+	// the raster groups sample the internal single-channel texture.
+	if useCoverage {
+		mb.BaseColorTex = neural.coverage
+	}
 	if err = r.dev.WriteBuffer(m.uniform, 0, data[:]); err == nil {
 		m.group, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: d.Label + ".material", Layout: r.lay.material,
 			Entries: mb.entries()})
@@ -327,6 +373,16 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	if err != nil {
 		_ = r.dev.Release(m.uniform.Resource())
 		return material{}, err
+	}
+	if neural.encoded != 0 {
+		m.rigid = true
+		b := neuralSampleBindings{Encoded: neural.encoded}
+		m.neuralGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: d.Label + ".neural", Layout: r.neural.sampleLayout,
+			Entries: append(mb.entries(), b.entries()...)})
+		if err != nil {
+			m.free(r)
+			return material{}, err
+		}
 	}
 	return m, nil
 }
@@ -534,6 +590,10 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 	r.looks.forget(r, id)
 	delete(r.autoGI.src.Textures, id)
 	delete(r.rt.alpha, id)
+	if texture, ok := r.neural.resident[id]; ok {
+		delete(r.neural.resident, id)
+		texture.free(r)
+	}
 	r.Defer(id.Resource())
 	return nil
 }

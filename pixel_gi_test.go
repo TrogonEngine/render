@@ -79,6 +79,12 @@ func TestPixelGIReference(t *testing.T) {
 	pixelGIReference(t, newIndirectStage(t, 120, 90, Config{NoBackgroundPrewarm: true, AntiAliasing: AAOff}), false)
 }
 
+// Many-light reflections share the trace pass with indirect light and must
+// not change it.
+func TestPixelGIReservoirs(t *testing.T) {
+	pixelGIReference(t, newIndirectStage(t, 120, 90, Config{NoBackgroundPrewarm: true, AntiAliasing: AAOff, RayReservoirs: true}), false)
+}
+
 func pixelGIReference(t *testing.T, s *stage, native bool) {
 	t.Helper()
 	indirectRoom(s)

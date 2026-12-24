@@ -60,16 +60,20 @@ The source file schema stays at 1. For example, save this as `window.material`.
 ```
 
 Use `gfx.AlphaBlend` for straight alpha in custom packets. A blended mesh
-tests opaque depth and skips depth writes, raster shadow maps, motion
-vectors and probe capture. [Ray tracing](docs/animated-rays.md) uses
-opacity for shadows, occlusion and reflected layers. The renderer sorts visible meshes and
-billboards back to front per camera. Explicit billboard layers still take
-priority. Sorting uses bounding sphere centres, so intersecting surfaces
-may need separate parts. Custom shaders supply their own output alpha.
+tests opaque depth and leaves it unchanged. Set `Config.TransparentShadows`
+to cast raster shadows with coverage proportional to opacity. The
+`NoCastShadows` material flag still takes precedence. [Ray tracing](docs/animated-rays.md)
+uses opacity for shadows, occlusion and reflected layers. The renderer
+sorts visible meshes and billboards back to front per camera. Explicit
+billboard layers take priority. Sorting uses bounding sphere centres, so
+intersecting surfaces may need separate parts. Assign a unique `MotionID`
+to track blended PBR parts and billboards.
 
-`GlassIOR` from 1 to 3 refracts the sky or a box-projected room probe.
-Zero disables refraction. Opaque geometry behind the pane contributes via
-alpha compositing. Glass cannot bend the current screen image.
+Use `GlassIOR` from 1 to 3 and positive `Thickness` for screen-space
+refraction. Successive panes sample the scene through earlier panes,
+with up to eight HDR snapshots per view. Zero thickness, foreground
+obstructions and offscreen rays use the environment. Zero IOR disables
+refraction.
 `Clearcoat` controls smooth environment reflection. For skin, try
 `"scatter": [0.7, 0.25, 0.12]` to soften the light boundary more in red.
 Each strength runs from zero to one. This approximates diffuse scattering.
@@ -114,17 +118,23 @@ frames. Hardware traversal requires a Vulkan build with
 `-tags trogon_rayquery`. The Default preset enables rays when requested.
 High enables rays even when native queries are off. Low skips them.
 
-The scene plugin partitions single-part rigid meshes with at least 2,048
-triangles. Each draw can upload another 256 KiB per mesh, keeping a complete
-coarser surface until its children are ready. Captures without a camera
-request full detail. The plugin retains selected pages until it releases
-the asset so previously published packets remain valid.
+The scene plugin partitions meshes with at least 2,048 triangles by
+submesh. Patches preserve material selection, skinning and morph targets.
+Each extraction shares a 1 MiB detail budget across streams, up to
+256 KiB per submesh. Coarse surfaces remain visible until their children
+are ready. See [world streaming](docs/world-stream.md) for animation inputs.
 
-Virtual textures apply to square, power-of-two sRGB base colors of at least
-1,024 texels on opaque standard materials with no metallic-roughness map.
-The plugin streams up to four 128-pixel tiles per material per draw. Each
-visible region can fall back to a coarser mip to fit the atlas. Other
-materials keep their ordinary texture uploads.
+Virtual textures apply to square, power-of-two sRGB base colors of at
+least 1,024 texels on opaque standard materials. Linear normal and
+metallic-roughness maps can share the same size and UV set. The plugin
+streams up to four 128-pixel tiles per material per draw. On Vulkan,
+DirectX 12 and Metal, asynchronous depth feedback rejects hidden UV
+blocks. CPU clipping covers other backends and initial frames. Visible
+regions across cameras share a tile budget. The plugin estimates motion
+from each pose and its morph weights. A positive `MotionRadius` sets a
+fixed bound in local metres for all clips. See
+[virtual textures](virtualtexture/README.md) for atlas costs and fallback
+behavior.
 
 ## Shadow filtering
 
@@ -230,6 +240,10 @@ uses edge-adaptive spatial upsampling (EASU) on the graded image and contrast-ad
 sharpening (RCAS) before the HUD. With temporal AA, accumulation happens between
 these steps. The zero value keeps the original bilinear filter.
 
+For native temporal reconstruction, choose `render.AATemporal` and see the
+[DLSS, XeSS and MetalFX setup guide](docs/high-end-rendering.md#dlss-xess-and-metalfx).
+XeSS requires a startup call before the Vulkan device is created.
+
 After `Render`, call `texture, ok, err := r.InterpolateView(viewIndex)` for a
 GPU-generated midpoint between the previous and current temporal frames.
 Check `ok` before using the texture. The first frame, a cut, or an incomplete
@@ -278,7 +292,7 @@ values headlessly and on screen.
 
 `Pass.Show` lights the scene in 3D. Sprites take light with `Light`, stand out
 and cast shadows with `Height`, and catch light on their edges with `Bevel` and
-`Shine`. `Lighting` holds the ambient light, a sun and up to 16 point lights in
+`Shine`. `Lighting` holds the ambient light, a sun and point lights in
 front of the scene. `Effects` places the particles and lights of an
 [effect](https://github.com/TrogonEngine/effects) between the sprites' layers.
 A sprite with no `Light` keeps its exact colour.
@@ -471,16 +485,16 @@ if err := r.SetDecalChannels(func(d gfx.Decal) render.DecalChannels {
 ```
 
 Use the same packet decals as before. Up to eight selected boxes can
-share one projector material. A packet exceeding that limit or mixing
-selected materials returns a render error. The boxes blend in stable
+share a set of atlas textures. A packet exceeding that limit or using
+different atlas sets returns a render error. The boxes blend in stable
 `Order` sequence, before conventional decals. Each blend uses the
 projector's base texture alpha, material alpha, tint alpha and angle
 fade. A channel selection of zero leaves the surface alone. The receiver
 filter also works for these boxes and splits mixed batches as needed.
 
-Only rigid built-in PBR draws receive the material change. Unlit, skinned,
-actively morphed and custom draws, probe captures and the ray-tracing
-scene keep their original inputs. The extra shader variant and uniform
+Built-in PBR and surface graph receivers include rigid, skinned and
+morphed draws. Unlit and third-party shaders, probe captures and the
+ray-tracing scene keep their original inputs. The extra shader variant and uniform
 are created on demand. Every participating fragment checks the selected
 boxes, so keep the list short. Pass `nil` to `SetSurfaceDecals` to release
 the projector data and return to conventional projection.

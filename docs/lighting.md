@@ -18,3 +18,11 @@ Enable `VirtualSunShadows` to retain four quadrants per sun cascade. Changes inv
 For a spot image, use `render.ProjectImage` with a Go image. For an IES Type C fixture, use `render.ParseIES` with the file bytes. It accepts `TILT=NONE` and returns a normalized distribution plus its peak candela. Use that peak as the initial light intensity. Rotationally symmetric, quadrant, half-circle and full-circle profiles are supported.
 
 Pass up to 64 distributions to `render.Config.Projectors` before creating a renderer. On a packet light, set `Projector` to the one-based index. Zero selects ordinary lighting. The raster PBR pass samples the 256 × 256 scalar distribution. The full map is specific to this pass. Keep the simple profile or pattern for other passes where appropriate.
+
+## Sampling lights in mirrors
+
+Enable `Config.RayReservoirs` when creating the renderer and set `packet.Environment.RayTracing = true`. With more than eight local lights, the first visible reflected hit samples eight candidates. A weighted reservoir selects one light to test for visibility and scales its contribution by the estimated sampling weight. Short lists and later specular hits use the full list. The offline reference integrator continues to evaluate all lights.
+
+Temporal AA adds the previous frame's reprojected reservoir and two neighbouring reservoirs. The shader checks receiver depth, reflected instance index, normal and light count. A camera cut or a viewport change clears reuse. Renderers with changing light lists should signal cuts on large lighting changes. Sampling can miss small bright lights, especially on the first frame.
+
+The resolve uses a 5 × 5 neighbourhood on the half-resolution grid. Depth, surface normals and reflection coverage reject unrelated samples. Local luminance variance controls smoothing and clipping of isolated bright samples. Each pair of history banks adds 32 bytes per trace cell, about 15.8 MiB at 1920 × 1080 before bucket rounding. Leave the option off to use the original allocation and direct light loop.

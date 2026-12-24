@@ -71,7 +71,7 @@ func (s *motionStream) release(r *Renderer) {
 
 func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lod uint8, current []byte, palette, shape uint32) error {
 	mat, ok := r.material(in.Material)
-	if !ok || (mat.blend && mat.lit.Shader != LitShader && r.decals.surface.graphs[mat.lit.Shader] == "") {
+	if !ok || (mat.blend && !mat.builtinPBR() && r.decals.surface.graphs[mat.lit.Shader] == "") {
 		return nil
 	}
 	m, ok := r.meshes.Get(meshHandle(in.Mesh))

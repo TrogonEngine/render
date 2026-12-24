@@ -189,6 +189,16 @@ func (r *Renderer) prepareDecals(p *gfx.FramePacket) error {
 	d.data = slices.Grow(d.data, len(d.order)*decalStride)[:len(d.order)*decalStride]
 	for k, i := range d.order {
 		g := &p.Decals[i]
+		// The decal shader expects RGBA. A neural cutout's regular
+		// visibility group contains only R8, so bind its colour proxy.
+		mat, _ := r.material(g.Material)
+		if mat.neuralGroup != 0 && mat.proxyGroup == 0 && (mat.mask || mat.blend) && r.neural.resident[mat.maps.BaseColorTex].coverage != 0 {
+			var err error
+			mat.proxyGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "decal.proxy", Layout: r.lay.material, Entries: mat.maps.entries()})
+			if err != nil {
+				return err
+			}
+		}
 		m := g.Transform
 		inv := m.Inv()
 		if m.Mat3().Det() < 0 {
@@ -267,7 +277,7 @@ func (p decalPass) Encode(ctx *gfx.PassContext) error {
 		}
 		m, _ := r.material(ctx.Packet.Decals[i].Material)
 		var features uint32
-		if m.lit.Shader == LitShader {
+		if m.builtinPBR() {
 			features = m.lit.Features & (LitUnlit | LitNormalMap)
 		}
 		if d.filter.Receiver != nil && (d.filter.Projector == nil || d.filter.Projector(ctx.Packet.Decals[i])) {
@@ -288,16 +298,20 @@ func (p decalPass) Encode(ctx *gfx.PassContext) error {
 			c.SetBindGroup(1, t.litGroup)
 			c.SetBindGroup(3, decalGroup)
 		}
-		if pipe != bound || m.group != group || first+count != k {
+		binding := m.group
+		if m.proxyGroup != 0 {
+			binding = m.proxyGroup
+		}
+		if pipe != bound || binding != group || first+count != k {
 			flush()
 			first = k
 			if pipe != bound {
 				c.SetPipeline(pipe)
 			}
-			if m.group != group {
-				c.SetBindGroup(2, m.group)
+			if binding != group {
+				c.SetBindGroup(2, binding)
 			}
-			bound, group = pipe, m.group
+			bound, group = pipe, binding
 		}
 		count++
 		drawn++

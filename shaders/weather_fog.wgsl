@@ -3,21 +3,43 @@
 #include "daylight.wgsl"
 #include "cloud_shadow.wgsl"
 
-// Reuse the same reverse-Z sun cascades as the geometry. A single
-// comparison per sample is sufficient for the integrated shadow.
-fn fog_visibility(p: vec3<f32>, view_z: f32) -> f32 {
-    var layer = 0u;
-    loop {
-        if (layer >= frame.counts.y) { return 1.0; }
-        if (view_z <= frame.cascade_splits[layer]) { break; }
-        layer = layer + 1u;
-    }
+// Integrate the shadow footprint of a shaft segment with a symmetric
+// pair of filtered comparisons. Both positions stay inside the segment.
+fn fog_cascade(p: vec3<f32>, delta: vec3<f32>, layer: u32, pair: bool) -> f32 {
     let clip = frame.cascades[layer] * vec4<f32>(p, 1.0);
     let uv = vec2<f32>(0.5 + 0.5 * clip.x, 0.5 - 0.5 * clip.y);
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || clip.z < 0.0 || clip.z > 1.0) {
         return 1.0;
     }
-    return textureSampleCompareLevel(fog_shadows, fog_compare, uv, i32(layer), clip.z + frame.shadow.y);
+    let z = clip.z + frame.shadow.y;
+    if (!pair) {
+        return textureSampleCompareLevel(fog_shadows, fog_compare, uv, i32(layer), z);
+    }
+    let offset = frame.cascades[layer] * vec4<f32>(delta, 0.0);
+    let duv = vec2<f32>(0.5, -0.5)*offset.xy;
+    let a = textureSampleCompareLevel(fog_shadows, fog_compare, uv-duv, i32(layer), z-offset.z);
+    let b = textureSampleCompareLevel(fog_shadows, fog_compare, uv+duv, i32(layer), z+offset.z);
+    return 0.5*(a+b);
+}
+
+fn fog_visibility(p: vec3<f32>, view_z: f32, delta: vec3<f32>, pair: bool) -> f32 {
+    var layer = 0u;
+    var near = 0.0;
+    loop {
+        if (layer >= frame.counts.y) { return 1.0; }
+        if (view_z <= frame.cascade_splits[layer]) { break; }
+        near = frame.cascade_splits[layer];
+        layer = layer + 1u;
+    }
+    let shade = fog_cascade(p,delta,layer,pair);
+    // Use the same overlap as surface shadows when crossing a split.
+    let far = frame.cascade_splits[layer];
+    let blend_start = far - (far-near)*frame.cluster_z.w;
+    if (pair && layer+1u < frame.counts.y && view_z > blend_start) {
+        let outer = fog_cascade(p,delta,layer+1u,pair);
+        return mix(shade,outer,smoothstep(blend_start,far,view_z));
+    }
+    return shade;
 }
 
 #include "clouds.wgsl"
@@ -34,8 +56,6 @@ fn fog_mean_density(y0: f32, y1: f32) -> f32 {
     return (max(0.0,-low)+integral)/(high-low);
 }
 
-// Integrate the height-dependent medium in front of clouds and distant air.
-// Alpha is the fraction of scene radiance transmitted to the viewer.
 fn fog_jitter(uv: vec2<f32>) -> f32 {
     let px=floor(uv*frame.viewport.xy);
     return fract(52.982*fract(dot(px,vec2<f32>(0.06711,0.00584))));
@@ -136,22 +156,37 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
     if (last_h > top) { end = (top-h0)/slope; }
     if (end <= start) { return far_air; }
 
-    // Near surfaces truncate most of the volume. Keep at least four
-    // samples for sun shafts, without exceeding the requested budget.
-    let cells = (end-start)*max(frame.fog_noise.w,abs(dir.y)*falloff);
     let budget = frame.fog_light.w;
-    let steps = i32(min(budget,max(4.0,ceil(max(4.0*cells,budget*sqrt((end-start)/(frame.fog_layer.w-frame.fog_layer.z)))))));
-    // Forward scattering is strongest looking into the light. Limit
-    // the peak independently of the base medium's phase function.
-    let beam = frame.sun_color.rgb*frame.sun_shafts.rgb*(0.13+0.87*pow(max(mu,0.0),8.0));
+    var steps = i32(budget);
+    // Anchor the shaft intervals to the camera, independent of the
+    // terminating surface. A changing depth clips only the last cell.
+    // Reserve at least 3/8 of the march for distant fog and clouds.
     let range = frame.sun_shafts.w;
+    let split = min(range/max(0.001,-ray.z),mix(start,frame.fog_layer.w,0.625));
+    let near_steps = floor(0.625*budget);
+    let fixed_grid = shafts && split > start && near_steps >= 1.0;
+    var near_stride = 0.0;
+    var far_stride = 0.0;
+    if (fixed_grid) {
+        near_stride = (split-start)/near_steps;
+        far_stride = (frame.fog_layer.w-split)/(budget-near_steps);
+    } else {
+        let cells = (end-start)*max(frame.fog_noise.w,abs(dir.y)*falloff);
+        let visible = (end-start)/(frame.fog_layer.w-frame.fog_layer.z);
+        steps = i32(min(budget,max(4.0,ceil(max(4.0*cells,budget*sqrt(visible))))));
+    }
+    // Shape the forward lobe independently of screen coverage. Sun
+    // cascades and cloud shadows determine the visible part of it.
+    let forward = max(mu,0.0);
+    let beam = frame.sun_color.rgb*frame.sun_shafts.rgb*
+               (0.13+0.87*pow(forward,8.0)+0.8*pow(forward,30.0));
     let sun_height = -frame.sun_dir.y;
     let sun_path = min(0.5*range,1.0/max(0.0001,falloff*max(0.0,sun_height)));
     let inv_steps = 1.0/f32(steps);
     // Cloud shadows change much more slowly than branch shadows. Space
     // their samples by travel across the projected cloud field. Cap the
-    // count so even the longest jittered shaft step crosses at most one
-    // interval. Keep geometry shadow tests at every integration point.
+    // count so the longest step crosses at most one interval. Keep
+    // geometry shadow tests at every integration point.
     let cloudy = frame.cloud_steps.w > 0.0 && sun_height > 0.0 && (frame.fog_light.x > 0.0 || shafts);
     var cloud_stride = 0.0;
     var cloud_edge = start;
@@ -164,7 +199,8 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
             rate = max(rate,abs(dir.y)/frame.cloud_layer.y);
         }
         let intervals = max(1.0,min(f32(steps)/3.0,4.0*rate*(end-start)));
-        cloud_stride = (end-start)/intervals;
+        cloud_stride = max((end-start)/intervals,near_stride);
+        if (end > split) { cloud_stride = max(cloud_stride,min(far_stride,end-split)); }
         cloud_far = cloud_visibility(frame.camera_pos.xyz+dir*start);
     }
     // Integrate exponential extinction across each step. Reuse the
@@ -176,12 +212,16 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
     var trans = 1.0;
     var scatter = vec3<f32>(0.0);
     for (var i = 0; i < steps; i = i + 1) {
-        // Concentrate samples in the near cascades where branches
-        // cast narrow shadows. Integrate the actual segment lengths.
-        let u = f32(i+1)*inv_steps;
-        let edge = start+(end-start)*select(u,u*(0.36+0.64*u),shafts);
+        let index = f32(i+1);
+        var edge = start+(end-start)*(index*inv_steps);
+        if (fixed_grid) {
+            edge = start + min(index,near_steps)*near_stride + max(0.0,index-near_steps)*far_stride;
+            edge = min(edge,end);
+        }
         let stride = edge-previous;
-        let d = previous+stride*(0.36+0.28*jitter);
+        // A common midpoint keeps the paired taps, light falloff and
+        // cloud visibility aligned as the atmosphere history advances.
+        let d = previous+stride*select(0.36+0.28*jitter,0.5,shafts);
         previous = edge;
         let p = frame.camera_pos.xyz + dir*d;
         let h1 = h0+slope*edge;
@@ -206,9 +246,11 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
                 density *= mix(1.0, 2.0*smoothstep(0.15, 0.85, local), variation);
             }
         }
+        let view_depth = -ray.z*d;
+        let in_beam = shafts && view_depth < range;
         var visibility = 1.0;
         if (shadowed) {
-            visibility = fog_visibility(p, -ray.z*d);
+            visibility = fog_visibility(p,view_depth,dir*(0.25*stride),in_beam);
         }
         if (cloudy) {
             if (d > cloud_edge) {
@@ -221,11 +263,10 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
         }
         var source = frame.air_color.rgb + visibility * sunlight;
         if frame.fog_lamp_count>0u {source+=local_fog(p,dir,g);}
-        let view_depth = -ray.z*d;
-        if (shafts && visibility > 0.0 && view_depth < range) {
+        if (in_beam && visibility > 0.0) {
             // Integrate extinction on the path from the scattering point
             // toward the sun through the smooth height profile.
-            let h = (p.y-frame.fog_layer.x)*falloff;
+            let h = h0+slope*d;
             let optical = frame.air_color.w*sun_path*fog_mean_density(h,h+sun_height*sun_path*falloff);
             let fade = 1.0-smoothstep(0.63*range,range,view_depth);
             source += beam*(visibility*fade*exp(-optical));
@@ -236,7 +277,7 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
         let through = exp(-density * stride);
         scatter += trans*(1.0-through)*source;
         trans = trans * through;
-        if (trans < 0.001) { break; }
+        if (edge >= end || trans < 0.001) { break; }
     }
     return vec4<f32>(scatter+trans*far_air.rgb, trans*far_air.w);
 }

@@ -12,7 +12,7 @@ import (
 )
 
 // GIConfig controls automatic probe updates in Render. Quality selects the
-// grid density. Zero settings use 64 rays, 3 hits, 16 sweeps and 32 probes/frame.
+// grid density. Zero settings use 64 rays, 3 hits, 32 sweeps and 32 probes/frame.
 type GIConfig struct {
 	Enabled                    bool
 	Quality                    string

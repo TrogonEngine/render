@@ -108,7 +108,7 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 		return err
 	}
 	if r.fidelity != nil && aa != AATemporal {
-		return fmt.Errorf("render: detach FSR 3 before changing temporal AA: %w", gfx.ErrUnsupported)
+		return fmt.Errorf("render: detach %s before changing temporal AA: %w", r.adapter.Name, gfx.ErrUnsupported)
 	}
 	r.cfg.AntiAliasing = mode
 	if aa == r.aa && name == r.stats.Preset {

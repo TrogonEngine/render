@@ -12,11 +12,11 @@ import (
 type viewportSnapshot struct {
 	transformSnapshot
 	publicationCache
-	packet            gfx.FramePacket
-	published, reused uint64
-	valid, sun, fog   bool
-	transient         bool // outstanding placement or view-dependent page selection
-	morphBase         uint32
+	packet                  gfx.FramePacket
+	published, reused       uint64
+	valid, sun, fog, volume bool
+	transient               bool // outstanding placement or view-dependent page selection
+	morphBase               uint32
 }
 
 // Release the potentially large packet when switching worlds or
@@ -84,6 +84,7 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 	f.Lights = append(f.Lights[:0], dst.Lights[lights:]...)
 	f.Decals = append(f.Decals[:0], dst.Decals[decals:]...)
 	f.Sun, f.Fog = dst.Sun, dst.Fog
+	f.Environment.Fog = dst.Environment.Fog
 	c.morphBase = uint32(morphs)
 	c.published = p.publishing
 	c.refreshInstances(dst, instances, &p.changes, prior)
@@ -102,5 +103,8 @@ func (c *viewportSnapshot) appendTo(dst *gfx.FramePacket) {
 	}
 	if c.fog {
 		dst.Fog = f.Fog
+	}
+	if c.volume {
+		dst.Environment.Fog = f.Environment.Fog
 	}
 }

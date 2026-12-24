@@ -526,7 +526,7 @@ func (buf *mixedBuffers) draw(r *Renderer, ctx *gfx.PassContext, groups []mixedG
 			c.SetVertexBuffer(0, buf.output, vertexOffset)
 			c.DrawIndirect(buf.args, offset)
 		} else {
-			c.SetBindGroup(2, g.mat.group)
+			c.SetBindGroup(2, g.mat.colorGroup(false))
 			r.bindShape(r.blended[g.index], g.mesh)
 			c.SetVertexBuffer(0, g.mesh.vbuf, 0)
 			c.SetVertexBuffer(1, buf.output, vertexOffset)

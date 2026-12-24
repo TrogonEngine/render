@@ -1,10 +1,11 @@
-package gpupolicy
+// Package physical tells hardware adapters from software and virtual ones.
+package physical
 
 import "strings"
 
-// PhysicalAdapter filters out software and virtual devices from qualification.
+// Adapter filters out software and virtual devices from qualification.
 // In particular a paravirtual Metal device may advertise itself as integrated.
-func PhysicalAdapter(kind, name string) bool {
+func Adapter(kind, name string) bool {
 	if kind != "integrated-gpu" && kind != "discrete-gpu" {
 		return false
 	}
