@@ -252,6 +252,7 @@ type Config struct {
 type mesh struct {
 	deformation *DeformationStream
 	ripples     *rippleField
+	sea         *oceanSea
 	storage     bool
 	dynamic     bool // vertex buffer can change after upload
 	extra       bool // the vertices have a second UV set and colors (extraLayout)
@@ -964,6 +965,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
 	m.deformation.free(r)
 	m.ripples.free(r)
+	m.sea.free(r)
 	r.invalidateResident()
 	r.meshes.Remove(meshHandle(id))
 	delete(r.autoGI.src.Meshes, id)
@@ -2218,6 +2220,7 @@ func (r *Renderer) Close() error {
 	for h, m := range r.meshes.All() {
 		m.deformation.free(r)
 		m.ripples.free(r)
+		m.sea.free(r)
 		r.Defer(m.vbuf.Resource())
 		r.Defer(m.ibuf.Resource())
 		m.morphs.free(r)

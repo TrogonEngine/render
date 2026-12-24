@@ -385,6 +385,44 @@ func (s *gpuRippleParams) Encode(b []byte) {
 	}
 }
 
+// gpuSea is WGSL struct Sea (sea_data.wgsl:11).
+type gpuSea struct {
+	Clock   mgl32.Vec4
+	Cascade [5]mgl32.Vec4
+	Foam    [5]mgl32.Vec4
+	Lost    [10]mgl32.Vec4
+	Shape   mgl32.Vec4
+}
+
+// gpuSeaSize is the size of Sea in bytes.
+const gpuSeaSize = 352
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuSeaSize bytes; padding is left as it is.
+func (s *gpuSea) Encode(b []byte) {
+	_ = b[gpuSeaSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Clock[i]))
+	}
+	for i1 := range 5 {
+		for i := range 4 {
+			putF32(b[16+i1*16+i*4:], (s.Cascade[i1][i]))
+		}
+	}
+	for i1 := range 5 {
+		for i := range 4 {
+			putF32(b[96+i1*16+i*4:], (s.Foam[i1][i]))
+		}
+	}
+	for i1 := range 10 {
+		for i := range 4 {
+			putF32(b[176+i1*16+i*4:], (s.Lost[i1][i]))
+		}
+	}
+	for i := range 4 {
+		putF32(b[336+i*4:], (s.Shape[i]))
+	}
+}
+
 // gpuSmokeParams is WGSL struct SmokeParams (smoke_compute.wgsl:4).
 type gpuSmokeParams struct {
 	Grid     [4]uint32
@@ -1439,6 +1477,13 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "dimensions", Offset: 0, Size: 16},
 			{Name: "origin", Offset: 16, Size: 16},
 			{Name: "impacts", Offset: 32, Size: 1024},
+		}},
+		{Name: "Sea", Size: 352, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "clock", Offset: 0, Size: 16},
+			{Name: "cascade", Offset: 16, Size: 80},
+			{Name: "foam", Offset: 96, Size: 80},
+			{Name: "lost", Offset: 176, Size: 160},
+			{Name: "shape", Offset: 336, Size: 16},
 		}},
 		{Name: "SmokeParams", Size: 304, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "grid", Offset: 0, Size: 16},
@@ -3016,6 +3061,121 @@ func (r *rtResolvePassBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Buffer: r.RtResult, Size: 0},
 		{Binding: 1, Texture: r.RtResolveDepth},
+	}
+}
+
+// groupSeaAtlasPass is the bind group sea_atlas_pass.wgsl declares its bindings in.
+const groupSeaAtlasPass = 0
+
+// layoutSeaAtlasPass is the layout of the bindings declared in sea_atlas_pass.wgsl.
+func layoutSeaAtlasPass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "sea_atlas_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+	}}
+}
+
+// seaAtlasPassBindings are the resources of the bindings declared in sea_atlas_pass.wgsl.
+type seaAtlasPassBindings struct {
+	SeaSource gfx.BufferID // @binding(0) sea_source: array<vec2<u32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *seaAtlasPassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.SeaSource, Size: 0},
+	}
+}
+
+// groupSeaCompute is the bind group sea_compute.wgsl declares its bindings in.
+const groupSeaCompute = 0
+
+// layoutSeaCompute is the layout of the bindings declared in sea_compute.wgsl.
+func layoutSeaCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "sea_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 352},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 4, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// seaComputeBindings are the resources of the bindings declared in sea_compute.wgsl.
+type seaComputeBindings struct {
+	SeaParams gfx.BufferID // @binding(0) sea_params: Sea
+	SeaModes  gfx.BufferID // @binding(1) sea_modes: array<vec4<f32>, 0>
+	SeaWork   gfx.BufferID // @binding(2) sea_work: array<vec4<f32>, 0>
+	SeaFoam   gfx.BufferID // @binding(3) sea_foam: array<f32, 0>
+	SeaChain  gfx.BufferID // @binding(4) sea_chain: array<vec2<u32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *seaComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.SeaParams, Size: 352},
+		{Binding: 1, Buffer: r.SeaModes, Size: 0},
+		{Binding: 2, Buffer: r.SeaWork, Size: 0},
+		{Binding: 3, Buffer: r.SeaFoam, Size: 0},
+		{Binding: 4, Buffer: r.SeaChain, Size: 0},
+	}
+}
+
+// groupSeaMeshCompute is the bind group sea_mesh_compute.wgsl declares its bindings in.
+const groupSeaMeshCompute = 0
+
+// layoutSeaMeshCompute is the layout of the bindings declared in sea_mesh_compute.wgsl.
+func layoutSeaMeshCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "sea_mesh_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 352},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingSampler},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// seaMeshComputeBindings are the resources of the bindings declared in sea_mesh_compute.wgsl.
+type seaMeshComputeBindings struct {
+	Sea        gfx.BufferID  // @binding(0) sea: Sea
+	SeaMaps    gfx.TextureID // @binding(1) sea_maps: texture_2d<f32>
+	SeaSampler gfx.SamplerID // @binding(2) sea_sampler: sampler
+	SeaMesh    gfx.BufferID  // @binding(3) sea_mesh: array<f32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *seaMeshComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Sea, Size: 352},
+		{Binding: 1, Texture: r.SeaMaps},
+		{Binding: 2, Sampler: r.SeaSampler},
+		{Binding: 3, Buffer: r.SeaMesh, Size: 0},
+	}
+}
+
+// groupSeaSurface is the bind group sea_surface.wgsl declares its bindings in.
+const groupSeaSurface = 3
+
+// layoutSeaSurface is the layout of the bindings declared in sea_surface.wgsl.
+func layoutSeaSurface() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "sea_surface", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 352},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingSampler},
+	}}
+}
+
+// seaSurfaceBindings are the resources of the bindings declared in sea_surface.wgsl.
+type seaSurfaceBindings struct {
+	Sea        gfx.BufferID  // @binding(0) sea: Sea
+	SeaMaps    gfx.TextureID // @binding(1) sea_maps: texture_2d<f32>
+	SeaSampler gfx.SamplerID // @binding(2) sea_sampler: sampler
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *seaSurfaceBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Sea, Size: 352},
+		{Binding: 1, Texture: r.SeaMaps},
+		{Binding: 2, Sampler: r.SeaSampler},
 	}
 }
 

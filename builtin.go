@@ -548,6 +548,9 @@ func (r *Renderer) drawOpaque(ctx *gfx.PassContext, variant uint32, only bool) e
 			bound = pipe
 		}
 		c.SetBindGroup(2, m.colorGroup(failed))
+		if m.extra != 0 && !failed {
+			c.SetBindGroup(3, m.extra)
+		}
 		r.drawBatch(b, msh, drawCulled)
 	}
 	return nil

@@ -112,7 +112,10 @@ func (f OceanFrame) surface(x, z float32) (float32, float32) {
 // Immerse blends through the local waterline over 20 cm. Call after
 // WeatherCycle.Apply for the primary view. The seabed masks dry banks.
 func (f OceanFrame) Immerse(p *gfx.FramePacket, eye mgl32.Vec3) {
-	level := f.Surface(eye[0], eye[2])
+	f.immerse(p, eye, f.Surface(eye[0], eye[2]))
+}
+
+func (f OceanFrame) immerse(p *gfx.FramePacket, eye mgl32.Vec3, level float32) {
 	a := max(0, min(1, .5+(level-eye[1])*5))
 	dry := f.Bed != nil && f.Bed(eye[0], eye[2]) >= level
 	if f.Water != nil {

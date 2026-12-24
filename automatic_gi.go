@@ -168,7 +168,7 @@ func (g *automaticGI) material(id gfx.MaterialID, d *gfx.MaterialDesc) {
 		return
 	}
 	m := &gfx.MaterialDesc{Alpha: d.Alpha, Params: d.Params, Textures: d.Textures, NoCastShadows: d.NoCastShadows, Wind: d.Wind}
-	if d.Shader == oceanShader {
+	if waterShader(d.Shader) {
 		// The ocean shader stores wind parameters in BaseColor. Use its
 		// deep-water body color when tracing indirect light.
 		m.Params.BaseColor = mgl32.Vec4{.0015, .023, .062, 1}

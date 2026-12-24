@@ -232,7 +232,7 @@ func (m *oceanMirror) capture(r *Renderer, ctx *gfx.PassContext, level float32) 
 	m.blended = m.blended[:0]
 	for index, b := range r.batches {
 		mat, mesh, ok := r.batchObjects(b)
-		if !ok || mat.lit.Shader == oceanShader {
+		if !ok || waterShader(mat.lit.Shader) {
 			continue
 		}
 		if mat.blend {
