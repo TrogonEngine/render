@@ -176,6 +176,12 @@ func (s *set) low(p *gfx.FramePacket) {
 	s.eye, s.at = vec{-1.2, 1.8, 9}, vec{.6, 4.2, -12}
 }
 
+// aside is the low sun away from the middle, where flare spreads out.
+func (s *set) aside(p *gfx.FramePacket) {
+	s.low(p)
+	s.eye, s.at = vec{-2.6, 1.8, 9}, vec{6.2, 1.6, -12}
+}
+
 func (s *set) evening(p *gfx.FramePacket) {
 	s.street(p, true)
 	p.Environment.Air = gfx.Air{Density: 1}

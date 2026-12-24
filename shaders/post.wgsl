@@ -65,9 +65,18 @@ fn gain(p: vec2<f32>) -> f32 {
     return g;
 }
 
+#ifdef EFFECTS
+// The lens flare and halation at the pixel, which its filters' taps share.
+var<private> glow_here: vec3<f32>;
+#endif
+
 // developed is what light becomes on the display at p, in output UV.
 fn developed(light: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+#ifdef EFFECTS
+    return tone_map(light * gain(p) + glow_here);
+#else
     return tone_map(light * gain(p));
+#endif
 }
 
 #ifdef EFFECTS
@@ -161,7 +170,16 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         let water=linear_scene*(1.0+caustic*frame.sun_color.rgb)*extinction+frame.water_tint.rgb*(1.0-extinction);
         linear_scene=mix(linear_scene,water,frame.immersion.w);
     }
+#ifdef EFFECTS
+    glow_here = vec3<f32>(0.0);
+    if (look.info.z > 0u) {
+        let size = 1.0 / look.glow_size.xy;
+        glow_here = textureSampleLevel(look_glow, post_sampler, clamp(screen_uv * size, vec2<f32>(0.5), size - 0.5) * look.glow_size.zw, 0.0).rgb;
+    }
+    let c = linear_scene * gain(screen_uv) + glow_here;
+#else
     let c = linear_scene * gain(screen_uv);
+#endif
     var m = tone_map(c);
 #ifdef FXAA
     if (filtered.w > 0.0 && frame.immersion.w==0.0) {

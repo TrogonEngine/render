@@ -676,10 +676,6 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 	if !ok {
 		return nil // the output is cleared instead; the frame is incomplete
 	}
-	lensPipe, lensGroup, lens, err := r.lensPost(t)
-	if err != nil {
-		return err
-	}
 	c := ctx.Cmds
 	group, hud := t.postGroup, t.hudGroup
 	if t.volume.pipe != 0 {
@@ -696,6 +692,13 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 			dst := &h.frames[h.write]
 			group, hud = dst.post, dst.hud
 		}
+	}
+	if err := r.drawLook(ctx, t); err != nil {
+		return err
+	}
+	lensPipe, lensGroup, lens, err := r.lensPost(t)
+	if err != nil {
+		return err
 	}
 	if t.surface && r.hud.scale > 0 {
 		group = hud

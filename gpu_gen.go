@@ -1985,16 +1985,25 @@ func (s *gpuSkyAir) Encode(b []byte) {
 
 // gpuCameraLook is WGSL struct CameraLook (types.wgsl:356).
 type gpuCameraLook struct {
-	Info       [4]uint32
-	TableAt    [4][4]uint32
-	TableMin   [4]mgl32.Vec4
-	TableScale [4]mgl32.Vec4
-	CurveMin   [4]mgl32.Vec4
-	CurveScale [4]mgl32.Vec4
+	Info           [4]uint32
+	TableAt        [4][4]uint32
+	TableMin       [4]mgl32.Vec4
+	TableScale     [4]mgl32.Vec4
+	CurveMin       [4]mgl32.Vec4
+	CurveScale     [4]mgl32.Vec4
+	SmallSize      mgl32.Vec4
+	GlowSize       mgl32.Vec4
+	Halation       mgl32.Vec4
+	HalationSpread mgl32.Vec4
+	Flare          mgl32.Vec4
+	FlareLook      mgl32.Vec4
+	FlareIris      mgl32.Vec4
+	FlareColor     mgl32.Vec4
+	FlareSun       mgl32.Vec4
 }
 
 // gpuCameraLookSize is the size of CameraLook in bytes.
-const gpuCameraLookSize = 336
+const gpuCameraLookSize = 480
 
 // Encode writes s into b at the WGSL offsets. b has at least gpuCameraLookSize bytes; padding is left as it is.
 func (s *gpuCameraLook) Encode(b []byte) {
@@ -2026,6 +2035,33 @@ func (s *gpuCameraLook) Encode(b []byte) {
 		for i := range 4 {
 			putF32(b[272+i1*16+i*4:], (s.CurveScale[i1][i]))
 		}
+	}
+	for i := range 4 {
+		putF32(b[336+i*4:], (s.SmallSize[i]))
+	}
+	for i := range 4 {
+		putF32(b[352+i*4:], (s.GlowSize[i]))
+	}
+	for i := range 4 {
+		putF32(b[368+i*4:], (s.Halation[i]))
+	}
+	for i := range 4 {
+		putF32(b[384+i*4:], (s.HalationSpread[i]))
+	}
+	for i := range 4 {
+		putF32(b[400+i*4:], (s.Flare[i]))
+	}
+	for i := range 4 {
+		putF32(b[416+i*4:], (s.FlareLook[i]))
+	}
+	for i := range 4 {
+		putF32(b[432+i*4:], (s.FlareIris[i]))
+	}
+	for i := range 4 {
+		putF32(b[448+i*4:], (s.FlareColor[i]))
+	}
+	for i := range 4 {
+		putF32(b[464+i*4:], (s.FlareSun[i]))
 	}
 }
 
@@ -2466,13 +2502,22 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "moon_light", Offset: 160, Size: 16},
 			{Name: "side", Offset: 176, Size: 16},
 		}},
-		{Name: "CameraLook", Size: 336, Align: 16, Fields: []wgsl.FieldLayout{
+		{Name: "CameraLook", Size: 480, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "info", Offset: 0, Size: 16},
 			{Name: "table_at", Offset: 16, Size: 64},
 			{Name: "table_min", Offset: 80, Size: 64},
 			{Name: "table_scale", Offset: 144, Size: 64},
 			{Name: "curve_min", Offset: 208, Size: 64},
 			{Name: "curve_scale", Offset: 272, Size: 64},
+			{Name: "small_size", Offset: 336, Size: 16},
+			{Name: "glow_size", Offset: 352, Size: 16},
+			{Name: "halation", Offset: 368, Size: 16},
+			{Name: "halation_spread", Offset: 384, Size: 16},
+			{Name: "flare", Offset: 400, Size: 16},
+			{Name: "flare_look", Offset: 416, Size: 16},
+			{Name: "flare_iris", Offset: 432, Size: 16},
+			{Name: "flare_color", Offset: 448, Size: 16},
+			{Name: "flare_sun", Offset: 464, Size: 16},
 		}},
 	}
 }
@@ -3379,13 +3424,53 @@ func (r *litPassBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupLookLightPass is the bind group look_light_pass.wgsl declares its bindings in.
+const groupLookLightPass = 1
+
+// layoutLookLightPass is the layout of the bindings declared in look_light_pass.wgsl.
+func layoutLookLightPass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "look_light_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 480},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 4, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 5, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 6, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingSampler},
+	}}
+}
+
+// lookLightPassBindings are the resources of the bindings declared in look_light_pass.wgsl.
+type lookLightPassBindings struct {
+	Look          gfx.BufferID  // @binding(0) look: CameraLook
+	LightScene    gfx.TextureID // @binding(1) light_scene: texture_2d<f32>
+	LightAir      gfx.TextureID // @binding(2) light_air: texture_2d<f32>
+	LightExposure gfx.TextureID // @binding(3) light_exposure: texture_2d<f32>
+	LightFrom     gfx.TextureID // @binding(4) light_from: texture_2d<f32>
+	LightMore     gfx.TextureID // @binding(5) light_more: texture_2d<f32>
+	LightSampler  gfx.SamplerID // @binding(6) light_sampler: sampler
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *lookLightPassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Look, Size: 480},
+		{Binding: 1, Texture: r.LightScene},
+		{Binding: 2, Texture: r.LightAir},
+		{Binding: 3, Texture: r.LightExposure},
+		{Binding: 4, Texture: r.LightFrom},
+		{Binding: 5, Texture: r.LightMore},
+		{Binding: 6, Sampler: r.LightSampler},
+	}
+}
+
 // groupLookPass is the bind group look_pass.wgsl declares its bindings in.
 const groupLookPass = 2
 
 // layoutLookPass is the layout of the bindings declared in look_pass.wgsl.
 func layoutLookPass() gfx.BindGroupLayoutDesc {
 	return gfx.BindGroupLayoutDesc{Label: "look_pass", Entries: []gfx.BindingLayout{
-		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 336},
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 480},
 		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
 		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
@@ -3405,7 +3490,7 @@ type lookPassBindings struct {
 // entries returns the bind-group entries, in binding order.
 func (r *lookPassBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
-		{Binding: 0, Buffer: r.Look, Size: 336},
+		{Binding: 0, Buffer: r.Look, Size: 480},
 		{Binding: 1, Buffer: r.LookTables, Size: 0},
 		{Binding: 2, Texture: r.LookGlow},
 		{Binding: 3, Texture: r.LookCells},

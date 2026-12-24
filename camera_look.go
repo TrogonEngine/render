@@ -83,29 +83,36 @@ type lookTargets struct {
 	u     gfx.BufferID
 	group gfx.BindGroupID
 	bound lookPassBindings
+
+	// The atmosphere's result, if the scene has some that the tone mapper
+	// adds. air is a copy for scenes that otherwise work it out there.
+	airFrom gfx.TextureID
+	air     lookTexture
+	light   lightTargets
 }
 
 func (l *lookTargets) free(r *Renderer) {
 	r.Defer(l.group.Resource())
+	l.light.free(r)
+	r.Defer(l.air.id.Resource())
 	r.Defer(l.u.Resource())
 	*l = lookTargets{}
 }
 
 // wantsLook reports whether a look set on the renderer needs this tone mapper.
 func (r *Renderer) wantsLook() bool {
-	if r.post.base.Tables != (gfx.TableMixes{}) {
-		return true
+	wants := func(p *PostProcess) bool {
+		return p.Tables != (gfx.TableMixes{}) || p.Flare.Strength > 0 || p.Halation.Strength > 0
 	}
+	any := wants(&r.post.base)
 	for i := range r.post.volumes {
-		if r.post.volumes[i].Look.Tables != (gfx.TableMixes{}) {
-			return true
-		}
+		any = any || wants(&r.post.volumes[i].Look)
 	}
-	return false
+	return any
 }
 
 // prepareLook writes the uniform of the view's look, if it has one.
-func (r *Renderer) prepareLook(t *viewTargets) error {
+func (r *Renderer) prepareLook(t *viewTargets, v *gfx.View) error {
 	l, p := &t.look, &r.look.now
 	l.on, l.ready = false, false
 	if !r.builtins || t.role == roleScene {
@@ -113,9 +120,17 @@ func (r *Renderer) prepareLook(t *viewTargets) error {
 	}
 	var g gpuCameraLook
 	r.look.tables.fill(&g, &p.Tables)
-	l.on = g.Info[0] > 0
+	if err := r.fillLight(&g, t, v); err != nil {
+		return err
+	}
+	l.on = g.Info[0] > 0 || g.Info[2] > 0
 	if !l.on {
 		return nil
+	}
+	if g.Info[2] > 0 {
+		if err := r.prepareLookAir(&g, t); err != nil {
+			return err
+		}
 	}
 	if l.u == 0 {
 		u, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "camera.look", Size: gpuCameraLookSize,
@@ -129,10 +144,59 @@ func (r *Renderer) prepareLook(t *viewTargets) error {
 	return r.dev.WriteBuffer(l.u, 0, r.look.data[:])
 }
 
+// prepareLookAir finds the air that the tone mapper adds to the scene, at half
+// its size.
+func (r *Renderer) prepareLookAir(g *gpuCameraLook, t *viewTargets) error {
+	f, l := &r.frame, &t.look
+	l.airFrom = 0
+	if f.AirColor[3] <= 0 && f.CloudLayer[2] <= 0 && f.Daylight[0] <= 0 {
+		return nil
+	}
+	g.Info[1] = 1
+	if t.volume.pipe != 0 {
+		l.airFrom = t.volume.air
+		return nil
+	}
+	if err := l.air.make(r, "camera.air", (t.w+1)/2, (t.h+1)/2, (t.bw+1)/2, (t.bh+1)/2); err != nil {
+		return err
+	}
+	l.airFrom = l.air.id
+	return nil
+}
+
+// drawLook fills the textures that the look's tone mapper reads. Until all
+// pipelines are there the view is shown without its look.
+func (r *Renderer) drawLook(ctx *gfx.PassContext, t *viewTargets) error {
+	l := &t.look
+	if !l.on {
+		return nil
+	}
+	if l.airFrom != 0 && l.airFrom == l.air.id {
+		pipe, ok, failed := r.optional(r.fogLightKey(volumeKey()))
+		if failed {
+			return errBuiltinFailed
+		}
+		if !ok {
+			l.on = false
+			return nil
+		}
+		drawLayer(ctx, "camera.air", l.air.id, pipe, t.postGroup, l.air.w, l.air.h)
+	}
+	ok, err := r.drawLight(ctx, t)
+	l.on = l.on && ok
+	return err
+}
+
 // lookGroup is group 2 of the look's tone mapper.
 func (r *Renderer) lookGroup(t *viewTargets) (gfx.BindGroupID, error) {
 	l, white := &t.look, r.shared.white
-	b := lookPassBindings{Look: l.u, LookTables: r.look.tables.buffer, LookGlow: white, LookCells: white, LookHeat: white}
+	or := func(x *lookTexture) gfx.TextureID {
+		if x.id == 0 {
+			return white
+		}
+		return x.id
+	}
+	b := lookPassBindings{Look: l.u, LookTables: r.look.tables.buffer, LookGlow: or(&l.light.glow), LookCells: white, LookHeat: white}
 	if b.LookTables == 0 {
 		b.LookTables = r.shared.ltc
 	}

@@ -12,6 +12,29 @@ A packet can bring volumes too: `FramePacket.PostVolumes` blend by priority afte
 
 `go run ./cmd/camera -out pictures` draws them all. Add `-time` for what they cost, and `-aa` to compare anti-aliasing modes. The costs below are for 1920x1080 on an RTX 3070 Ti.
 
+## Lens flare
+
+`Flare` adds the light that lenses throw back and forth: a starburst on each bright source, ghosts on the line through the middle of the picture, and an arc across from the source.
+
+```go
+look.Flare = gfx.Flare{Strength: 1}
+```
+
+- `Ghosts`, `Halo` and `Burst` go from -1 (none) to 1 (twice as much). `Size` is in stops. `Color` tints it all. `Threshold` is the exposed brightness from which something counts as a source.
+- The shape comes from the view's `Optics.Iris`: its blades cut the ghosts and give the rays (an odd number gives twice as many), `Squeeze` makes them narrow, `CatEye` clips them to the side. Without an iris it is one of eight slightly round blades.
+- The sources are found in the picture. So a flare fades with what clouds, fog, smoke or a wall leave of its source, over the source's own width. A source outside the picture makes none.
+- The twelve strongest sources show. The light of the next one is taken off them, so that a source which joins or leaves does not pop.
+- The sky draws the sun much darker than it is. The flare makes up for that where the disc shows.
+- The arc is not the halo of `gfx.SkyOptics`: ice in the air makes that one, around the sun, and the lens this one, on the other side. Both can be on.
+
+It took 0.26 ms with the sun in view.
+
+## Halation
+
+`Halation` is the red-orange glow around bright edges on film. Light passes the film, reflects from its back and exposes the red layer again. Bloom is wider and has the colour of the light, so use the two together.
+
+`Radius` is a share of the picture's height, so the glow keeps its size at every resolution. The bright area itself does not turn red. It took 0.10 ms.
+
 ## Colour tables
 
 A colour table is a look made in a grading program and saved as a `.cube` file. Bake it with the assets, or read it with `gfx.ParseCube`, then give it a name:

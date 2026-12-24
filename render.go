@@ -2110,7 +2110,7 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	r.fillViewFrame(p, v, t, i)
-	if err := r.prepareLook(t); err != nil {
+	if err := r.prepareLook(t, v); err != nil {
 		return err
 	}
 	if err := t.indirect.upload(r, t, v); err != nil {
