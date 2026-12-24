@@ -314,6 +314,9 @@ func builtinPrograms() []builtinProgram {
 		{cloudDrawShader, "cloud_draw.wgsl", "vs_main", "fs_draw", cloudGroups, false, nil},
 		{cloudShadeShader, "cloud_shade.wgsl", "vs_main", "fs_main", cloudSkyGroups, false, nil},
 		{cloudEnvShader, "cloud_env.wgsl", "vs_face", "fs_clouds", cloudSkyGroups, false, nil},
+		{boltShader, "bolt.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame}
+		}, false, nil},
 		{skyAirShader, "sky_air_draw.wgsl", "vs_main", "fs_main", airGroups, false, nil},
 		{skyAirView, "sky_air_tables.wgsl", "vs_main", "fs_view", airGroups, false, nil},
 		{skyAirFar, "sky_air_tables.wgsl", "vs_main", "fs_far", airGroups, false, nil},

@@ -58,6 +58,11 @@ fn cloud_bank(dir: vec3<f32>, scene: f32, jitter: f32) -> vec4<f32> {
                 let side = clamp(0.24+h*0.72+moon*1.80+field.z*0.90-0.24*cover,0.0,1.0);
                 color += frame.moon_color.rgb*(side+moon_forward*0.40*(1.0-cover));
             }
+            for (var k=0u; k<u32(frame.flash_info.x); k++) {
+                let away = origin+dir*(start+(f32(i)+0.5)*stride)-frame.flashes[2u*k].xyz;
+                let x = length(away)/500.0;
+                color += frame.flashes[2u*k+1u].rgb*(exp(-0.2*x)/(1.0+x*x)*clamp(0.55+field.z*1.6-0.3*cover,0.0,1.0));
+            }
 #endif
             let through = exp(-layer.z*cover*stride);
             scatter += trans*(1.0-through)*color;

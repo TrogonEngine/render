@@ -18,7 +18,7 @@ const (
 type lightExtras struct {
 	on    bool // the variant
 	skips bool // a light with shadows leaves some instances out
-	fog   bool // a light in the fog has a picture or is a tube, or there is a moon or a fog volume or painted clouds
+	fog   bool // a light in the fog has a picture or is a tube, or there is a moon or a fog volume or painted clouds or lightning
 	media bool // transparent things have air or fog volumes in front
 }
 
@@ -40,7 +40,7 @@ func probeWord(probe uint32, in *gfx.Instance) uint32 {
 const channelByte = 83
 
 func (r *Renderer) prepareLightExtras(p *gfx.FramePacket) {
-	x := lightExtras{media: r.air.on || r.fogVolumes.on, on: r.fogVolumes.on || r.clouds.on, fog: r.fogVolumes.on || r.clouds.on}
+	x := lightExtras{media: r.air.on || r.fogVolumes.on, on: r.fogVolumes.on || r.clouds.on || r.strikes.armed, fog: r.fogVolumes.on || r.clouds.on || r.strikes.armed}
 	if r.builtins {
 		split := unshared(p.Sun.Channels) != 0
 		x.on = x.on || split

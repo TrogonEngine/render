@@ -59,6 +59,7 @@ type cloudStamp struct {
 	drawn                          bool
 	cover                          gfx.CloudCover
 	version                        uint64
+	flash                          int // how bright lightning is
 	eye                            mgl32.Vec3
 	sunDir, moonDir                mgl32.Vec3
 	sunLow, sunHigh, moon, up, low mgl32.Vec3
@@ -73,7 +74,7 @@ func (a *cloudStamp) near(b *cloudStamp) bool {
 	moved := x.Center.Add(x.Offset).Sub(y.Center.Add(y.Offset))
 	x.Offset, x.Center, x.Churn, y.Offset, y.Center, y.Churn = mgl32.Vec2{}, mgl32.Vec2{}, 0, mgl32.Vec2{}, mgl32.Vec2{}, 0
 	same := func(c, d mgl32.Vec3) bool { return c.Sub(d).Len() <= .02*max(c.Len(), d.Len()) }
-	return x == y && a.version == b.version && moved.Len() < .04*x.Scale && a.eye.Sub(b.eye).Len() < .05*x.Base+.02*x.Thickness &&
+	return x == y && a.version == b.version && a.flash == b.flash && moved.Len() < .04*x.Scale && a.eye.Sub(b.eye).Len() < .05*x.Base+.02*x.Thickness &&
 		a.sunDir.Sub(b.sunDir).Len() < .004 && a.moonDir.Sub(b.moonDir).Len() < .004 &&
 		same(a.sunLow, b.sunLow) && same(a.sunHigh, b.sunHigh) && same(a.moon, b.moon) && same(a.up, b.up) && same(a.low, b.low)
 }
@@ -292,7 +293,9 @@ func (s *cloudState) uniform(r *Renderer, eye mgl32.Vec3, intensity float32, ste
 		a := r.air.tables.Air
 		radius, km = a.Radius*1000*1000/a.Scale, a.Scale/1000
 	}
+	info, flashes := r.strikes.flashes()
 	return gpuCloudSky{
+		FlashInfo: info, Flashes: flashes,
 		Place:     mgl32.Vec4{corner[0], corner[1], 1 / c.Size[0], 1 / c.Size[1]},
 		Layer:     mgl32.Vec4{c.Base, c.Thickness, c.Density, 1 / (4 * c.Scale)},
 		Drift:     mgl32.Vec4{drift[0], drift[1], c.Churn, flag(c.Repeat)},
@@ -326,7 +329,9 @@ func (r *Renderer) shadeClouds() error {
 	if err := s.write(r, s.u, &g); err != nil {
 		return fmt.Errorf("render: clouds: %w", err)
 	}
-	if s.shaded == s.stamp {
+	now := s.stamp
+	now.flash = 0
+	if s.shaded == now {
 		return nil
 	}
 	pipe, ok, failed := r.optional(fullscreenKey(cloudShadeShader, 0, hdrFormat))
@@ -344,7 +349,7 @@ func (r *Renderer) shadeClouds() error {
 	c.SetBindGroup(1, s.g)
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
-	s.shaded = s.stamp
+	s.shaded = now
 	return nil
 }
 
@@ -366,13 +371,16 @@ func (r *Renderer) captureClouds(face uint32) {
 	c.Draw(3, 1, 0, face)
 }
 
-func (s *cloudState) fillFrame(f *gpuFrame) {
+func (s *cloudState) fillFrame(f *gpuFrame, lightning bool) {
 	if !s.on || !s.shaded.drawn {
 		return
 	}
 	c := &s.cover
 	f.CloudShade = mgl32.Vec4{s.shaded.eye[0], s.shaded.eye[2], c.Base, 1 / c.Thickness}
 	f.CloudShadeLook = mgl32.Vec4{cloudShadeWide, c.Shadow, c.Shadow, 1}
+	if lightning {
+		f.CloudShadeLook[2] = 0 // it comes from below them
+	}
 }
 
 func (g *cloudTargets) create(r *Renderer, t *viewTargets, label string) (err error) {

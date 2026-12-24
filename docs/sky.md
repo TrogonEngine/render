@@ -45,3 +45,19 @@ The fog is worked out on a grid of 160 by 90 by 64 cells that grow with distance
 With a map set, the frame's `Clouds` layer is not drawn. Without one it looks as it always did.
 
 The clouds took 0.4 to 0.5 ms at 1920x1080 on an RTX 3070 Ti, and their noise takes 11 MB. They are marched at half the resolution and gather detail over some ten frames, so a very fast flight through them looks soft. Orthographic views do not show them. The low preset takes half the steps.
+
+## Lightning
+
+The game triggers a stroke of lightning by adding a `gfx.Strike` to each packet, with its `Age` in seconds, until `Done`. Everything else follows from its fields: the shape of the bolt and its two to six flashes come from `Seed`. Rewinding, replays and other players see the same strike.
+
+- The bolt grows down for `gfx.StrikeLeader` seconds, then flashes. Its top hides in the painted clouds. `NoBolt` keeps it a flash inside them.
+- The clouds around `From` glow from inside, painted ones and the `Clouds` layer.
+- The flash lights surfaces, water, particles, both kinds of fog and the hits of rays, with shadows. It takes the place of the packet's `Moon` while it is the brighter one, so the moon's own light is missing for that moment.
+- `Thunder` returns when a listener hears it, for how long, and how loud. The renderer plays no sound.
+- `Soft` replaces the flicker with one slow swell. Offer that to players: repeated flashes can cause seizures.
+
+Add each strike a second before it happens, with a negative `Age`. The renderer uses that second to build pipelines and the maps for the shadows.
+
+`environment.Storm` triggers strikes at random times over a region, or only where a `CloudCover` rains. It keeps no state: `Append` fills a packet for a time, and `Between` lists the strikes of a frame so that the game can queue their thunder.
+
+A strike cost 0.15 ms at 1920x1080 on an RTX 3070 Ti, in the clouds that it lights. A view draws at most `gfx.MaxStrikes` at once. Reflections show the lit clouds but not the bolt.

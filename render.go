@@ -403,6 +403,7 @@ type Renderer struct {
 	air        airState
 	fogVolumes fogState
 	clouds     cloudState
+	strikes    strikeState
 	rayLights  rayLightExtras
 }
 
@@ -563,6 +564,8 @@ func (r *Renderer) init() error {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
 		} else if b.name == fogVolumeShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{fogVolumeLayout()}
+		} else if b.name == boltShader {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{boltLayout()}
 		} else if b.name == capsuleShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{capsuleVertexLayout()}
 		}
@@ -610,6 +613,7 @@ func (r *Renderer) init() error {
 			{passSkyVeil, skyVeilPass{r}},
 			{passClouds, cloudPass{r}},
 			{passCloudDraw, cloudDrawPass{r}},
+			{passBolts, boltPass{r}},
 			{passFog, fogPass{r}},
 			{passFogDraw, fogDrawPass{r}},
 			{passParticleDepth, particleDepthPass{r}},
@@ -1144,6 +1148,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		return err
 	}
 	defer restore()
+	defer r.beginStrikes(p)()
 	r.autoGI.active = false
 	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend.DesktopCompute() {
 		original := p.Environment.Irradiance
@@ -1311,6 +1316,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		}
 		if err := r.prepareCapsules(p); err != nil {
 			return fmt.Errorf("render: capsules: %w", err)
+		}
+		if err := r.prepareStrikes(p); err != nil {
+			return err
 		}
 	}
 	if err := r.prepareFrameRays(p, reuse); err != nil {
@@ -2236,6 +2244,7 @@ func (r *Renderer) Close() error {
 	r.capsules.free(r)
 	r.air.free(r)
 	r.clouds.free(r)
+	r.strikes.free(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {
 		r.Defer(r.casters.buf.Resource())

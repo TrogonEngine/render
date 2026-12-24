@@ -135,6 +135,8 @@ struct Frame {
     fog_prior_eye: vec4<f32>, // its camera
     cloud_shade: vec4<f32>, // painted clouds' shadow: x and z of its middle, height of its plane, 1 over how high the clouds reach above it
     cloud_shade_look: vec4<f32>, // half the width that has the finest detail, strength for the sun and the moon, 1 when there are any
+    flash_info: vec4<f32>, // x how many strikes light the clouds
+    flashes: array<vec4<f32>, 8>, // two a strike: where it is, and its colour
 };
 
 // A material's parameters: bind group 2.
@@ -291,6 +293,8 @@ struct CloudSky {
     eye: vec4<f32>,       // w brightness of all of it
     shade: vec4<f32>,     // x and z of the middle of the shadow, how far the clouds moved since the last frame
     prior: mat4x4<f32>,   // world to clip space of the last frame
+    flash_info: vec4<f32>, // as in Frame
+    flashes: array<vec4<f32>, 8>,
 };
 
 // A patch of fog (fog_volume.go).

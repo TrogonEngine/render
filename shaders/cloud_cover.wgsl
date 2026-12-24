@@ -138,6 +138,24 @@ fn cloud_glow(tau: f32, nu: f32) -> f32 {
     return 0.32 * out;
 }
 
+// Lightning in the clouds. The light finds its way around what is dense.
+fn cloud_flash(p: vec3<f32>, lod: f32) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < u32(clouds.flash_info.x); i++) {
+        let to = clouds.flashes[2u * i].xyz - p;
+        let d = length(to);
+        let step = min(d, 0.24 * clouds.layer.y) / 4.0;
+        var tau = 0.0;
+        for (var k = 0.5; k < 4.0; k += 1.0) {
+            let q = p + to / max(d, 1.0) * (k * step);
+            tau += cloud_density(q, cloud_weather(q.xz), 0.0, lod) * step;
+        }
+        let x = d / (0.11 * clouds.layer.y);
+        sum += clouds.flashes[2u * i + 1u].rgb * exp(-0.06 * tau * clouds.layer.z - 0.12 * x) / (1.0 + x * x);
+    }
+    return sum;
+}
+
 fn cloud_light(p: vec3<f32>, dir: vec3<f32>, density: f32, w: CloudWeather, lod: f32) -> vec3<f32> {
     let high = clamp((p.y - clouds.layer.x) / clouds.layer.y, 0.0, 1.0);
     let h = clamp(high / w.tall, 0.0, 1.0);
@@ -151,6 +169,7 @@ fn cloud_light(p: vec3<f32>, dir: vec3<f32>, density: f32, w: CloudWeather, lod:
     if (any(clouds.moon_light.rgb > vec3<f32>(0.0))) {
         light += clouds.moon_light.rgb * cloud_glow(cloud_depth_to(p, clouds.moon_dir.xyz, lod), dot(dir, clouds.moon_dir.xyz));
     }
+    if (clouds.flash_info.x > 0.0) { light += cloud_flash(p, lod); }
     return light;
 }
 

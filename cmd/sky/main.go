@@ -44,6 +44,7 @@ var scenes = []scene{
 	{"01-atmosphere", 2, nil, []shot{airShot(-1), airShot(0), airShot(1), airShot(2), airShot(3), airShot(4)}},
 	{"02-fog-volumes", 2, nil, []shot{fogShot(0), fogShot(1), fogShot(2), fogShot(3)}},
 	{"03-cloud-map", 2, nil, []shot{cloudShot(0), cloudShot(1), cloudShot(2), cloudShot(3), cloudShot(4), cloudShot(5)}},
+	{"04-lightning", 2, nil, []shot{strikeShot(0), strikeShot(1), strikeShot(2), strikeShot(3)}},
 }
 
 // airShot is the bay under the physical atmosphere at some hour, or for -1
@@ -230,6 +231,31 @@ func cloudShot(which int) shot {
 		}
 		if !on {
 			c.Map = nil
+		}
+	}
+}
+
+// strikeShot is a thunderstorm at night: between strikes, at a bolt, at a
+// flash inside the clouds, and a bolt close by that shines on the hamlet.
+func strikeShot(which int) shot {
+	return func(s *set, p *gfx.FramePacket, on bool) {
+		cloudShot(5)(s, p, true)
+		p.Environment.CloudCover.Map = skies[1]
+		p.Environment.Exposure = 3.5
+		if !on {
+			return
+		}
+		age := float32(gfx.StrikeLeader + .012)
+		switch which {
+		case 0:
+			p.Strikes = append(p.Strikes, gfx.Strike{From: vec{0, 1700, -9000}, To: vec{300, 0, -8800}, Age: -.5})
+		case 1:
+			p.Strikes = append(p.Strikes, gfx.Strike{From: vec{-1500, 1900, -9000}, To: vec{500, 60, -8400}, Seed: 5, Age: age, Width: 1.4, Power: 9})
+		case 2:
+			p.Strikes = append(p.Strikes, gfx.Strike{From: vec{-3500, 3400, -10000}, To: vec{-2500, 3000, -10600}, Seed: 2, Age: age, NoBolt: true, Power: 14})
+		case 3:
+			p.Environment.Exposure = 1.6
+			p.Strikes = append(p.Strikes, gfx.Strike{From: vec{-160, 1500, -500}, To: vec{60, 0, -330}, Seed: 9, Age: age, Power: 1})
 		}
 	}
 }

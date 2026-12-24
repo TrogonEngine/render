@@ -345,7 +345,8 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	}
 
 	t.fogVolumes.fillFrame(r, v)
-	r.clouds.fillFrame(f)
+	r.clouds.fillFrame(f, r.strikes.moon)
+	f.FlashInfo, f.Flashes = r.strikes.flashes()
 	f.Encode(r.frameData[:])
 }
 
