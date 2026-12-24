@@ -53,6 +53,10 @@ func (r *Renderer) SetSurfaceDecals(selectBox func(gfx.Decal) bool) error {
 			return fmt.Errorf("render: %w: surface decals require the opaque pass", gfx.ErrUnsupported)
 		}
 		desc := layoutSurfaceDecals()
+		for i := range desc.Entries {
+			// The vertex stage has no use for them, and needs the place.
+			desc.Entries[i].Visibility = gfx.StageFragment
+		}
 		desc.Entries = append(layoutMaterial().Entries, desc.Entries...)
 		layout, err := r.dev.CreateBindGroupLayout(&desc)
 		if err != nil {
@@ -197,7 +201,7 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 				k.Features |= surfaceExcludeRestricted
 			}
 		}
-		k = r.sceneKey(r.materialShape(msh, k, b), true)
+		k = r.hair.shaded(r, r.sceneKey(r.materialShape(msh, k, b), true), m, b.mirrored)
 		if b.mirrored {
 			k = mirrorKey(k)
 		}

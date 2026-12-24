@@ -20,6 +20,7 @@ type rtDeform struct {
 	vertices []rtVertex
 	skin     []gfx.Influence
 	deltas   []uint32
+	baked    bool // deltas are a baked motion's
 }
 
 type rtVertex struct{ pos, normal mgl32.Vec3 }
@@ -28,7 +29,7 @@ func newRTDeform(m *gfx.MeshData, deltas []uint32, stop *atomic.Bool) *rtDeform 
 	stride := m.Format.Floats()
 	d := &rtDeform{
 		vertices: make([]rtVertex, len(m.Vertices)/stride),
-		skin:     m.Skin, deltas: deltas,
+		skin:     m.Skin, deltas: deltas, baked: m.Baked != nil,
 	}
 	if stride >= 8 {
 		d.tips = make([]float32, len(d.vertices))
@@ -121,6 +122,7 @@ type rtPoseKey struct {
 	palette uint32
 	wind    uint32
 	morphs  gfx.MorphRange
+	play    uint32
 }
 
 // Each slot mirrors a consecutive part of both animated tails. Bound
@@ -175,7 +177,7 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPos
 		key.palette = in.Palette
 	}
 	if state != 0 {
-		key.morphs = in.Morphs
+		key.morphs, key.play = in.Morphs, in.Play
 	}
 	if g, ok := a.cache[key]; ok {
 		return g, true
@@ -197,8 +199,7 @@ func (s *rtScene) pose(d *rtDeform, part *rtPart, in *gfx.Instance, input rayPos
 		return rtGeometry{}, false
 	}
 
-	first, count := state>>morphCountBits, state&((1<<morphCountBits)-1)
-	active := data[first*gpuMorphActiveSize:][:count*gpuMorphActiveSize]
+	active := rayActive(state, data)
 	vertexKey := key
 	vertexKey.part = 0
 	if a.count == 0 || vertexKey != a.last {
@@ -277,7 +278,9 @@ func (a *rtPoses) deformVertices(d *rtDeform, input rayPoseInput) bool {
 		return a.bendRigid(d, input.wind)
 	}
 	for i, v := range d.vertices {
-		if len(active) != 0 {
+		if len(active) != 0 && d.baked {
+			v = v.baked(uint32(i), d.deltas, active)
+		} else if len(active) != 0 {
 			v = v.morph(uint32(i), d.deltas, active)
 		}
 		height := v.pos[1]

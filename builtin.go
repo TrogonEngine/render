@@ -530,7 +530,11 @@ func (r *Renderer) drawOpaque(ctx *gfx.PassContext, variant uint32, only bool) e
 			bound = 0
 			continue
 		}
-		pipe, ok, failed := r.readyFor(r.sceneKey(r.materialShape(msh, lit, b), true), b.mirrored)
+		key := r.sceneKey(r.materialShape(msh, lit, b), true)
+		if variant == 0 {
+			key = r.hair.shaded(r, key, m, b.mirrored)
+		}
+		pipe, ok, failed := r.readyFor(key, b.mirrored)
 		if failed && only {
 			continue
 		}

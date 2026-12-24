@@ -109,6 +109,10 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 			s.SetMorph(i, w)
 		}
 	}
+	if syncArray(&q.Plays, p.Plays) {
+		s.regroup = true
+		s.version++
+	}
 	if len(q.Probes) != len(p.Probes) {
 		q.Probes = append(q.Probes[:0], p.Probes...)
 		s.version++
@@ -183,6 +187,7 @@ func (s *Scene) UpdateFrame(p *gfx.FramePacket) {
 	q := &s.packet
 	q.Frame, q.Tick, q.Alpha, q.Elapsed, q.Revision = p.Frame, p.Tick, p.Alpha, p.Elapsed, p.Revision
 	q.Sun, q.Moon, q.Environment, q.Fog = p.Sun, p.Moon, p.Environment, p.Fog
+	q.PlaySeconds = p.PlaySeconds
 	syncArray(&q.Views, p.Views)
 }
 
@@ -431,7 +436,7 @@ func (a *sceneState) patchMeshes(r *Renderer, p *gfx.FramePacket) (bool, error) 
 	for _, i := range edits {
 		in := &p.Instances[i]
 		m, ok := r.meshes.Get(meshHandle(in.Mesh))
-		if !ok || m.dynamic && m.deformation == nil && r.rt.streams[in.Mesh] == nil || len(m.levels) > 0 || i < len(r.mirror) && mirroredTransform(&in.Transform) != r.mirror[i] {
+		if !ok || m.dynamic && !m.streamed() && r.rt.streams[in.Mesh] == nil || len(m.levels) > 0 || i < len(r.mirror) && mirroredTransform(&in.Transform) != r.mirror[i] {
 			return false, nil
 		}
 	}

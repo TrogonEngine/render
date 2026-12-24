@@ -68,13 +68,15 @@ const (
 	// litDispersion bends each wavelength by its own angle in glass whose
 	// material has an Abbe number (Environment.GlassDispersion).
 	litDispersion
+	// litDeepHair lets strands shade each other in a gfx.HairVolume.
+	litDeepHair
 
 	litFeatureEnd // the first bit after litFeatures
 )
 
 // litFeatures are the names of LitShader's feature bits, in bit order.
 func litFeatures() []string {
-	return []string{"UNLIT", "NORMAL_MAP", "ALPHA_MASK", "THIN_GLASS", "SURFACE_BUFFER", "EMISSION_ONLY", "NO_DIRECT", "DISPERSION"}
+	return []string{"UNLIT", "NORMAL_MAP", "ALPHA_MASK", "THIN_GLASS", "SURFACE_BUFFER", "EMISSION_ONLY", "NO_DIRECT", "DISPERSION", "DEEP_HAIR"}
 }
 
 // Formats of the renderer's own targets.
@@ -195,6 +197,9 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.plumePass, layoutPlumePass()}, {&l.liquidPass, layoutLiquidPass()}, {&l.liquidLook, layoutLiquidLook()},
 		{&l.lookPass, layoutLookPass()}, {&l.lookLightPass, layoutLookLightPass()}, {&l.heatPass, layoutHeatPass()}, {&l.stylePass, layoutStylePass()},
 	} {
+		if e.dst == &l.frame {
+			e.desc.Entries[1].Visibility = gfx.StageVertex
+		}
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
 			return err

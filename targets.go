@@ -482,7 +482,7 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 			Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
 			return err
 		}
-		fb := frameBindings{Frame: t.uniform}
+		fb := frameBindings{Frame: t.uniform, BendField: r.grass.texture}
 		if t.frameGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".frame", Layout: r.lay.frame,
 			Entries: fb.entries()}); err != nil {
 			return err

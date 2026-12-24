@@ -28,6 +28,7 @@ func surfaceWGSL(s *gfx.SurfaceGraph) (string, error) {
 		"slope": "1.0-abs(geometric.y)", "facing": "abs(dot(n,normalize(frame.camera_pos.xyz-in.world)))",
 		"height": "mr_tex.r", "roughness_map": "mr_tex.g", "metallic_map": "mr_tex.b", "ao": "occ_tex.r", "normal_x": "normal_texel.r", "normal_y": "normal_texel.g",
 		"base_r": "base_tex.r", "base_g": "base_tex.g", "base_b": "base_tex.b", "vertex_r": "in.color.r", "vertex_g": "in.color.g", "vertex_b": "in.color.b",
+		"track": "track.broken", "track_height": "track.height",
 	}
 	for i, node := range s.Nodes {
 		var args [3]string

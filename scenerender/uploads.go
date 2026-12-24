@@ -54,6 +54,7 @@ type meshEntry struct {
 	// zero GUID is the renderer's default material.
 	mats     []uuid.UUID
 	morphs   meshMorphs
+	clips    meshClips
 	capsules fittedCapsules
 }
 
@@ -112,6 +113,7 @@ func (p *Plugin) renderer(r gfx.Renderer) {
 		e.retry = uploadRetry{}
 		e.id, e.rev, e.tex = 0, 0, gfx.MaterialTextures{}
 	}
+	p.cloths.forget()
 	clear(p.screenPictures)
 	for _, f := range p.films {
 		f.screen, f.mat, f.failed = nil, 0, false
@@ -318,6 +320,7 @@ func (p *Plugin) updateMesh(g uuid.UUID, e *meshEntry) bool {
 	e.skinned, e.joints = len(data.Skin) > 0, joints
 	e.id, e.logged, e.rev, e.retry = id, false, rev, uploadRetry{}
 	e.morphs.load(m)
+	e.clips.load(m)
 	if p.cfg.MotionRadius == 0 {
 		e.motion = meshBounds(&data, joints)
 	}

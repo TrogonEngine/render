@@ -133,8 +133,12 @@ func (r *Renderer) createShared() error {
 	if s.images.bytes() > 0 && tables > r.cullLimit() {
 		return fmt.Errorf("render: light images: %w", gfx.ErrUnsupported)
 	}
+	copied := gfx.BufferUsage(0)
+	if dev.Caps().Backend.DesktopCompute() {
+		copied = gfx.BufferCopySrc // extendTable
+	}
 	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: tables,
-		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemProbe}); err != nil {
+		Usage: gfx.BufferStorage | gfx.BufferCopyDst | copied, Tag: gfx.MemProbe}); err != nil {
 		return err
 	}
 	if err = dev.WriteBuffer(s.ltc, 0, ltc); err != nil {
@@ -193,7 +197,7 @@ func (r *Renderer) createShared() error {
 			Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
 			return err
 		}
-		fb := frameBindings{Frame: s.capFrameU[f]}
+		fb := frameBindings{Frame: s.capFrameU[f], BendField: r.grass.texture}
 		if s.capFrameG[f], err = dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "capture.frame", Layout: r.lay.frame,
 			Entries: fb.entries()}); err != nil {
 			return err

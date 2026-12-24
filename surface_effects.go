@@ -35,6 +35,13 @@ func surfaceEffects(s *gfx.SurfaceGraph, src string) (_ string, add effectCode, 
 			add.graph += "surface_film.x = select(1.0, surface_film.x, surface_film.x > 0.0);\n"
 		}
 	}
+	if s.Trail != nil {
+		helpers, early, last := trailCode(s.Trail)
+		add.helpers += helpers
+		add.pre += "let track_dx = dpdx(in.world.xz);\nlet track_dy = dpdy(in.world.xz);\n"
+		add.graph += early
+		late += last
+	}
 	if s.Interior != nil {
 		add.helpers = interiorHelpers(s.Interior)
 		add.pre += "let room_pixel = fwidth(surface_uv0);\n"

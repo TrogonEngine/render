@@ -415,6 +415,9 @@ func (s *rtScene) addMesh(id gfx.MeshID, m *gfx.MeshData, deltas []uint32, hardw
 	// The mesh upload already owns its packed morph deltas.
 	data := &gfx.MeshData{Format: m.Format, Vertices: slices.Clone(m.Vertices), Indices: slices.Clone(m.Indices),
 		Submeshes: slices.Clone(m.Submeshes), Skin: slices.Clone(m.Skin)}
+	if m.Baked != nil {
+		data.Baked = new(gfx.BakedMotion) // says how to read the deltas
+	}
 	s.bvh.add(bvhJob{id: id, m: data, deltas: deltas, hardware: hardware}, log)
 }
 

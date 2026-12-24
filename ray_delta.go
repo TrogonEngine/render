@@ -282,7 +282,7 @@ func (r *Renderer) updateRayPose(p *gfx.FramePacket, i int, g rtGeometry) (rtGeo
 	key := rtPoseKey{mesh: in.Mesh, part: in.Submesh}
 	state := r.morphs.state(int32(i))
 	if state != 0 {
-		key.morphs = in.Morphs
+		key.morphs, key.play = in.Morphs, in.Play
 	}
 	wind := r.rayWind(p, i)
 	if wind != nil {
@@ -318,8 +318,7 @@ func (r *Renderer) updateRayPose(p *gfx.FramePacket, i int, g rtGeometry) (rtGeo
 		}
 	}
 	if state != 0 {
-		first, n := state>>morphCountBits, state&((1<<morphCountBits)-1)
-		input.active = r.morphs.data[first*gpuMorphActiveSize:][:n*gpuMorphActiveSize]
+		input.active = rayActive(state, r.morphs.data)
 	}
 	slot := h.slots[key]
 	off := int(uint64(g.triOff)*rayTriangleSize - s.staticTris)

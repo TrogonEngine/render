@@ -8,7 +8,8 @@
 // Feature keys: UNLIT, NORMAL_MAP, ALPHA_MASK, THIN_GLASS, and for traced
 // lighting (path_trace.go) SURFACE_BUFFER, which writes the material instead
 // of light, EMISSION_ONLY and NO_DIRECT. DISPERSION splits white light in
-// glass (dispersion.wgsl).
+// glass (dispersion.wgsl), and DEEP_HAIR lets strands shade each other
+// (hair_volume.wgsl).
 #include "lit_vertex.wgsl"
 #include "coverage.wgsl"
 #include "optical_weight.wgsl"
@@ -350,6 +351,9 @@ fn fs_main(in: LitOut) ->
 #ifdef EMISSION_ONLY
     return material_color(emission, opacity, mask);
 #else
+#ifdef DEEP_HAIR
+    hair_find(in.world);
+#endif
     // From here on each step adds its light before the next one starts, and
     // computes what it needs itself. GPUs with few registers otherwise build
     // the shader half as wide.
@@ -385,7 +389,12 @@ fn fs_main(in: LitOut) ->
     // @surface_indirect
     // Traced light already contains large-scale occlusion.
     let ambience = mix(irr * intensity * screen.x, ambient * gi_occlusion(screen.x), inside);
+#ifdef DEEP_HAIR
+    let covered = exp(-hair_depth.y*(vec3<f32>(1.0)-hair_albedo(diffuse)));
+    let indirect = mix(ambience, traced.rgb, traced.a) * occlusion * diffuse * covered;
+#else
     let indirect = mix(ambience, traced.rgb, traced.a) * occlusion * diffuse;
+#endif
     color = color + indirect;
     var diffuse_energy = skin_luma(indirect);
 
@@ -395,6 +404,9 @@ fn fs_main(in: LitOut) ->
     if (traced.a > 0.0) {
         reflected *= mix(1.0, traced_openness(traced.rgb, irr * intensity), traced.a);
     }
+#ifdef DEEP_HAIR
+    reflected *= exp(-hair_depth.y);
+#endif
 #ifdef THIN_GLASS
     // A parallel pane with negligible lateral displacement transmits the
     // framebuffer directly. Sum the two interfaces and internal bounces:
@@ -449,9 +461,16 @@ fn fs_main(in: LitOut) ->
         // sun from outside the object, or one would cut through the other.
         // The bake measured how much the object shades itself.
         let picture = (material.uv_sets.w & 16u) != 0u;
+#ifdef DEEP_HAIR
+        hair_tau = hair_depth.x;
+        let lift = hair_exit(sun_l);
+        // Contact shadows see solid hair.
+        let own = select(screen.y, 1.0, hair_home.w > 0.0);
+#else
         let lift = select(0.0, length(in.tangent.xyz), picture);
-        let own = select(1.0, occ_tex.a, picture && frame.sun_dir.w >= 0.5);
-        let sun_vis = sun_shadow(in.world + sun_l*lift, bias_normal, view_dist, spin) * screen.y * own;
+        let own = screen.y * select(1.0, occ_tex.a, picture && frame.sun_dir.w >= 0.5);
+#endif
+        let sun_vis = sun_shadow(in.world + sun_l*lift, bias_normal, view_dist, spin) * own;
         let direct = shade_scatter(n, v, sun_l, frame.sun_color.rgb * (sun_vis*sun_focus), diffuse, f0, rough, material.scatter, layers);
         color += direct.rgb;
         diffuse_energy += direct.w;
@@ -460,7 +479,12 @@ fn fs_main(in: LitOut) ->
     let moon_l = -frame.moon_dir.xyz;
     if (strand || material.subsurface.w > 0.0 || dot(n, moon_l) > select(0.0, -0.5, material.scatter.w > 0.0)) {
         let side = select(-geometric, geometric, dot(geometric, moon_l) >= 0.0);
+#ifdef DEEP_HAIR
+        hair_tau = hair_depth.z;
+        let moon = moon_light(in.world+moon_l*hair_exit(moon_l), side, view_dist, spin);
+#else
         let moon = moon_light(in.world, side, view_dist, spin);
+#endif
         if (any(moon > vec3<f32>(0.0))) {
             let direct = shade_scatter(n, v, moon_l, moon, diffuse, f0, rough, material.scatter, layers);
             color += direct.rgb;

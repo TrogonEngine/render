@@ -78,6 +78,17 @@ type Config struct {
 	// GroundGrid reserves one square catchment (2..512 samples per side).
 	// Zero leaves the ground simulation off. Storms work independently.
 	GroundGrid int
+	// TrailGrid is the number of cells a side of the map of ground tracks
+	// ([gfx.TrailField]): a power of two from 128 to 4096, and 0 is
+	// [DefaultTrailGrid]. The first field makes the map, with 8 bytes a cell.
+	TrailGrid int
+	// GrassGrid is the number of cells a side of the map of bent plants
+	// ([gfx.GrassField]): a power of two from 32 to 1024, and 0 is
+	// [DefaultGrassGrid].
+	GrassGrid int
+	// HairGrid is how many cells a side a gfx.HairVolume has: 32, 64 or 128.
+	// Zero means DefaultHairGrid.
+	HairGrid int
 	// RayReservoirs samples many-light reflections and filters the result.
 	// Temporal AA enables reuse across frames. Adds 32 bytes per trace cell.
 	RayReservoirs bool
@@ -255,10 +266,12 @@ type Config struct {
 
 type mesh struct {
 	deformation *DeformationStream
+	cloth       *Cloth
 	ripples     *rippleField
 	sea         *oceanSea
 	storage     bool
 	dynamic     bool // vertex buffer can change after upload
+	cut         bool // a relief, whose triangles change (displace.go)
 	extra       bool // the vertices have a second UV set and colors (extraLayout)
 	joints      uint32
 	morphs      *meshMorphs // nil without morph targets
@@ -315,6 +328,7 @@ type Renderer struct {
 	adaptive                  *adaptiveQuality
 	gpuCasters                gpuCasterStream
 	motion                    motionStream
+	cloths                    clothPipelines
 	oceanRegistered           bool
 	shadowOnly                []bool
 	autoScale                 bool
@@ -333,6 +347,9 @@ type Renderer struct {
 	extras                    vertexExtras
 	lightExtras               lightExtras
 	displaced                 displacements
+	trails                    trailField
+	grass                     grassField
+	hair                      hairVolumes
 	moon                      moonShadows
 	cull                      cullState   // cluster culling
 	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
@@ -614,6 +631,9 @@ func (r *Renderer) init() error {
 			return err
 		}
 	}
+	if err := r.grass.create(r, 1); err != nil {
+		return fmt.Errorf("render: %w", err)
+	}
 	if err := r.createShared(); err != nil {
 		return fmt.Errorf("render: %w", err)
 	}
@@ -867,7 +887,15 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 			return fmt.Errorf("render: mesh %q: submesh %d is indices %d+%d of %d", m.Label, k, s.First, s.Count, len(m.Indices))
 		}
 	}
-	targets, deltas, err := packMorphs(m, verts)
+	var baked *bakedMesh
+	var targets []morphTarget
+	var deltas []uint32
+	var err error
+	if m.Baked != nil {
+		baked, deltas, err = packBaked(m, verts)
+	} else {
+		targets, deltas, err = packMorphs(m, verts)
+	}
 	if err != nil {
 		return err
 	}
@@ -886,14 +914,17 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 	msh.levels = levels
 	msh.extra = m.Format == gfx.MeshPosNormalUVTangentUV1Color
 	msh.center, msh.half, msh.radius = meshBounds(m)
+	if baked != nil {
+		msh.center, msh.half, msh.radius = bakedBounds(m, msh.center, msh.half)
+	}
 	usage := gfx.BufferVertex | gfx.BufferCopyDst
 	if _, ok := r.dev.(rayVertexDevice); ok && (r.cfg.HardwareRayQueries || len(m.Skin) != 0 || len(deltas) != 0) {
 		usage |= gfx.BufferStorage
 	}
 	vertex := gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)), Usage: usage, Tag: gfx.MemMesh}
 	source := gfx.BufferUsage(0)
-	if !dynamic && r.dev.Caps().Backend.DesktopCompute() {
-		source = gfx.BufferCopySrc // displacement reads its meshes back once
+	if r.dev.Caps().Backend.DesktopCompute() {
+		source = gfx.BufferCopySrc // displacement reads its meshes back once, and tests read streams
 		vertex.Usage |= source
 	}
 	stream := dynamic && r.dev.Caps().Backend.DesktopCompute()
@@ -920,18 +951,19 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 	}
 	msh.storage = vertex.Usage&gfx.BufferStorage != 0
 	msh.submeshes = subs
-	*u = MeshUpload{owner: r, source: m, mesh: msh, vertices: vb, indices: ib, targets: targets, deltas: deltas}
+	*u = MeshUpload{owner: r, source: m, mesh: msh, vertices: vb, indices: ib, targets: targets, baked: baked, deltas: deltas}
 	return nil
 }
 
 func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 	r, m, msh := u.owner, u.source, u.mesh
-	if u.targets != nil && msh.morphs == nil {
+	if len(u.deltas) != 0 && msh.morphs == nil {
 		var err error
 		if msh.morphs, err = r.allocateMorphs(m.Label, u.targets, u.deltas, msh.joints != 0); err != nil {
 			u.release()
 			return 0, err
 		}
+		msh.morphs.baked = u.baked
 		// Immediate uploads still need to write the packed deltas.
 		u.mesh.morphs = msh.morphs
 		if err := r.dev.WriteBuffer(msh.morphs.deltas, 0, uint32Bytes(u.deltas)); err != nil {
@@ -1015,6 +1047,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	}
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
 	m.deformation.free(r)
+	m.cloth.free(r)
 	m.ripples.free(r)
 	m.sea.free(r)
 	r.invalidateResident()
@@ -1027,6 +1060,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	r.rt.native.removeMesh(r, id)
 	r.rt.removeMesh(id)
 	r.displaced.removeMesh(r, id)
+	r.hair.removeMesh(r, id)
 	r.motion.removeMesh(r, id)
 	r.cull.removeMesh(id)
 	r.Defer(vb.Resource())
@@ -1288,6 +1322,15 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if err := r.beginFogVolumes(p); err != nil {
 		return err
 	}
+	if err := r.trails.prepare(r, p); err != nil {
+		return err
+	}
+	if err := r.grass.prepare(r, p); err != nil {
+		return err
+	}
+	if err := r.hair.prepare(r, p); err != nil {
+		return err
+	}
 	r.prepareLightExtras(p)
 	r.incomplete = r.clouds.making != nil || r.clouds.waits || r.optics.making != nil && !r.optics.ready
 	r.dispersion = p.Environment.GlassDispersion
@@ -1314,6 +1357,10 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			r.useScene(nil)
 			defer func() { p.Instances = given }()
 		}
+	}
+	if len(p.Plays) > 0 {
+		revision = 0 // the plays' time is among the records
+		r.useScene(nil)
 	}
 	reuse := r.resident.begin(r, p, revision)
 	if reuse && r.scenes.needsLayout() {
@@ -1424,6 +1471,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		}
 	}
 	r.animation.dispatch(r)
+	if err := r.hair.encode(r, p); err != nil {
+		return fmt.Errorf("render: hair volumes: %w", err)
+	}
 	if r.rt.on {
 		if err := r.rt.coverage.tiles.encode(r, r.rt.coverage.buffer); err != nil {
 			return fmt.Errorf("render: ray material textures: %w", err)
@@ -1621,6 +1671,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	r.motion.slots = r.motion.slots[:0]
 	r.draws.reset()
 	r.morphs.reset()
+	r.morphs.plays.begin(p)
 	r.instLOD = slices.Grow(r.instLOD[:0], len(p.Instances))[:len(p.Instances)]
 	r.mirror = slices.Grow(r.mirror[:0], len(p.Instances))[:len(p.Instances)]
 	r.spheres = slices.Grow(r.spheres[:0], len(p.Instances))[:len(p.Instances)]
@@ -1659,6 +1710,11 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			if m.morphs != nil && p.Instances[i].Morphs.Count != 0 {
 				var err error
 				if shape, err = r.morphInstance(p, i, m); err != nil {
+					return err
+				}
+			} else if in.Play != 0 && m.morphs != nil && m.morphs.baked != nil {
+				var err error
+				if shape, err = r.playInstance(p, i, m); err != nil {
 					return err
 				}
 			}
@@ -2322,6 +2378,10 @@ func (r *Renderer) Close() error {
 		r.fidelity = nil
 	}
 	r.displaced.free(r)
+	r.trails.free(r)
+	r.grass.free(r)
+	r.hair.free(r)
+	r.cloths.free(r)
 	r.live.free(r)
 	r.portals.free(r)
 	r.outlines.release(r)
@@ -2330,6 +2390,7 @@ func (r *Renderer) Close() error {
 	var handles []core.Handle[mesh]
 	for h, m := range r.meshes.All() {
 		m.deformation.free(r)
+		m.cloth.free(r)
 		m.ripples.free(r)
 		m.sea.free(r)
 		r.Defer(m.vbuf.Resource())

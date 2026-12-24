@@ -49,6 +49,13 @@ transmission and internal reflection lobes. Sun, point and spot lights
 use these lobes. Area lights keep the surface approximation.
 
 Use separate lit PBR materials for strands, irises and glass.
+Thick hair can [shade itself](ground.md#hair-that-shades-itself).
+
+## Peach fuzz
+
+The shader `gfx.ShaderFuzz` (`"shader": "trogon.fuzz"` in a material file) draws hairs far thinner than a pixel, such as the down on a face. `appearance.Fuzz` in the characters module makes the mesh and the material. The vertex stage makes each hair 1.2 pixels wide and lowers its opacity to what it really covers, so the down neither flickers nor breaks up. Above 0.4 mm a pixel (`gfx.FuzzPixel`) it leaves hairs out, and the others cover their share. Above 8 mm there are none.
+
+The hairs take the sun, lamps, sky, baked light and fog, but cast no shadows and are not in ray tracing. They need alpha blend. 94,000 hairs on a head that fills the picture take 0.5 ms of the GPU on an RTX 3070 Ti at 1920x1080. The shader is built when the first material asks for it.
 
 ## Thin cables
 

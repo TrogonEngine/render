@@ -19,6 +19,7 @@ type residentViewKey struct {
 	passes                                      int
 	hardware, geometry, virtual                 bool
 	portals                                     uint64
+	play                                        float64
 }
 
 type residentViewCache struct {
@@ -132,6 +133,9 @@ func (r *Renderer) viewKey(p *gfx.FramePacket, revision uint64) residentViewKey 
 		k.irradiance = v.Version
 	}
 	k.portals = r.portals.observe(p)
+	if len(p.Plays) > 0 {
+		k.play = p.PlaySeconds
+	}
 	if r.shared.images.playing(p) {
 		k.grain = p.Frame
 	}

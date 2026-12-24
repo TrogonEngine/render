@@ -8,8 +8,12 @@ struct MorphActive {
 @group(3) @binding(1) var<storage, read> morph_deltas: array<u32>;
 @group(3) @binding(2) var<storage, read> morph_active: array<MorphActive>;
 
-// morph returns the vertex in the instance's shape.
+#include "baked.wgsl"
+
+// morph returns the vertex in the instance's shape. A count that no
+// instance can have marks a baked motion.
 fn morph(raw: VSIn) -> VSIn {
+    if ((raw.morphs & 31u) == 31u) { return baked(raw); }
     var pos = raw.pos;
     var normal = raw.normal;
     var tangent = raw.tangent.xyz;

@@ -381,7 +381,9 @@ func (r *Renderer) previousSurfaces(prev *gfx.FramePacket, current []gfx.Instanc
 			}
 			pose.joints = prev.Joints[pal.First:][:m.joints]
 		}
-		if m.morphs != nil && old.Morphs.Count != 0 {
+		if m.morphs != nil && m.morphs.baked != nil {
+			pose.active = playActive(prev, old.Play, m.morphs.baked.clips)
+		} else if m.morphs != nil && old.Morphs.Count != 0 {
 			w := old.Morphs
 			if uint64(w.First)+uint64(w.Count) > uint64(len(prev.Morphs)) {
 				continue

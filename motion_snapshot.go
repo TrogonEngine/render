@@ -25,6 +25,23 @@ type positionSnapshot struct {
 	revision, pending uint64
 }
 
+// streamed reports whether something writes the vertices of a mesh while its
+// triangles and bounds stay.
+func (m *mesh) streamed() bool { return m.deformation != nil || m.cloth != nil }
+
+// snapshots reports whether the vertices change where the motion pass must
+// remember them.
+func (m *mesh) snapshots(r *Renderer) bool {
+	return m.deformation != nil && m.deformation.GPU() || m.cloth != nil && m.storage && r.dev.Caps().Backend.DesktopCompute()
+}
+
+func (m *mesh) vertices() int {
+	if m.cloth != nil {
+		return len(m.cloth.topology.vertices)
+	}
+	return len(m.deformation.rest) / meshVertexStride
+}
+
 // All instances and views of a fixed-topology stream share one previous
 // position buffer. An Update is not itself a frame boundary.
 type motionSnapshots struct {
@@ -34,7 +51,13 @@ type motionSnapshots struct {
 	jobs   []*positionSnapshot
 }
 
-func (h *motionSnapshots) track(r *Renderer, d *DeformationStream, live gfx.BufferID) error {
+func (h *motionSnapshots) track(r *Renderer, id gfx.MeshID, m *mesh) error {
+	live, revision := m.vbuf, uint64(0)
+	if m.cloth != nil {
+		revision = m.cloth.live.revision
+	} else {
+		revision = m.deformation.live.revision
+	}
 	if h.pipe == 0 {
 		desc := layoutMotionSnapshotCompute()
 		layout, err := r.dev.CreateBindGroupLayout(&desc)
@@ -47,9 +70,9 @@ func (h *motionSnapshots) track(r *Renderer, d *DeformationStream, live gfx.Buff
 		}
 		h.layout, h.meshes = layout, make(map[gfx.MeshID]*positionSnapshot)
 	}
-	s := h.meshes[d.id]
+	s := h.meshes[id]
 	if s == nil {
-		vertices := len(d.rest) / meshVertexStride
+		vertices := m.vertices()
 		buf, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "motion.positions", Size: uint64(vertices) * 12, Usage: gfx.BufferVertex | gfx.BufferStorage, Tag: gfx.MemMesh})
 		if err != nil {
 			return err
@@ -61,10 +84,10 @@ func (h *motionSnapshots) track(r *Renderer, d *DeformationStream, live gfx.Buff
 			return err
 		}
 		s = &positionSnapshot{buf: buf, group: group, groups: uint32((vertices + 63) / 64)}
-		h.meshes[d.id] = s
+		h.meshes[id] = s
 	}
-	if !s.queued && (!s.ready || s.revision != d.live.revision) {
-		s.queued, s.pending = true, d.live.revision
+	if !s.queued && (!s.ready || s.revision != revision) {
+		s.queued, s.pending = true, revision
 		h.jobs = append(h.jobs, s)
 	}
 	return nil

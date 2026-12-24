@@ -33,5 +33,13 @@ fn strand_light(axis: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>
     let through = (1.0-entry)*(1.0-exit)*attenuation;
     let single = fresnel*r + through*(tt + entry*attenuation*trt);
     let multiple = dye*(0.18+0.32*front);
+#ifdef DEEP_HAIR
+    // What passed strands is wider and has their colour.
+    let straight = exp(-hair_tau);
+    let bent = exp(-hair_tau*(vec3<f32>(1.0)-hair_albedo(pigment)))-straight;
+    let glow = attenuation*strand_lobe(h-tilt,max(0.3,width*3.0))*(1.0-front)*(1.0-front);
+    return radiance*cl*((single+multiple)*straight+(glow+multiple)*bent);
+#else
     return radiance * cl * (single + multiple);
+#endif
 }
