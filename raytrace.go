@@ -1023,7 +1023,7 @@ func (r *Renderer) rayGroup(t *viewTargets, slots *[2]rayTraceGroup, out gfx.Buf
 	if err != nil {
 		return 0, err
 	}
-	b := rtComputeBindings{RtPreviousHdr: t.hdr, RtPreviousDepth: depth, RtPreviousRefl: t.rtRefl, RtLights: t.lb.lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
+	b := rtComputeBindings{CloudShadeMap: r.cloudShade(), RtPreviousHdr: t.hdr, RtPreviousDepth: depth, RtPreviousRefl: t.rtRefl, RtLights: t.lb.lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
 		RtInstances: s.instances, RtOut: out, RtIrradiance: env, RtSampler: r.shared.clampSampler}
 	g, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "rt.trace", Layout: r.lay.rtCompute, Entries: b.entries()})
 	if err != nil {

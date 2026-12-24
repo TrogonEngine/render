@@ -2,6 +2,8 @@
 
 ## Outdoor atmosphere
 
+For the air of a real planet, painted clouds, fog volumes, lightning, rainbows and aurora, see [physical sky and weather](docs/sky.md).
+
 The renderer draws the sky, applies aerial perspective at opaque depth, and integrates mist and cloud scattering before tone mapping. A scene can use the built-in profile with ordinary materials. It needs no sky mesh or game shader. All effects are opt-in.
 
 Create a profile once and select the cloud base in world metres.

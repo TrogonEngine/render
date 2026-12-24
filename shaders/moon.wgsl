@@ -55,5 +55,5 @@ fn moon_light(world: vec3<f32>, n: vec3<f32>, view_dist: f32, spin: vec2<f32>) -
     if (!any(frame.moon_color.rgb > vec3<f32>(0.0)) || !shares_channel(frame.light_extra.z)) {
         return vec3<f32>(0.0);
     }
-    return frame.moon_color.rgb * moon_shadow(world, n, view_dist, spin);
+    return frame.moon_color.rgb * (moon_shadow(world, n, view_dist, spin) * moon_cloud_visibility(world));
 }

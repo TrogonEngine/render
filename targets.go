@@ -211,12 +211,17 @@ type viewTargets struct {
 	frames          uint64
 	capsules        bool
 
-	role     viewRole
-	idle     int // frames a portal's targets went unused
-	blur     gpuMips
-	shown    gfx.BindGroupID // hdr or blur, for the portal passes
-	shownKey [2]gfx.TextureID
-	airGroup gfx.BindGroupID
+	role       viewRole
+	idle       int // frames a portal's targets went unused
+	blur       gpuMips
+	shown      gfx.BindGroupID // hdr or blur, for the portal passes
+	shownKey   [2]gfx.TextureID
+	airGroup   gfx.BindGroupID
+	air        airTargets
+	fogVolumes fogTargets
+	clouds     cloudTargets
+	optics     opticsTargets
+	aurora     auroraTargets
 }
 
 // Check the destination even if tracing or culling was just enabled
@@ -546,6 +551,11 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	if err := r.bloomTargets(t, label, w, h); err != nil {
 		return err
 	}
+	if r.fogVolumes.wanted {
+		if err := t.fogVolumes.createAtlas(r, label); err != nil {
+			return err
+		}
+	}
 	pb := r.postBindings(t, r.shared.white)
 	if r.shared.airNoise != 0 {
 		pb.AirBuffer = r.shared.airNoise
@@ -596,7 +606,7 @@ func (r *Renderer) litGroup(label string, ao gfx.TextureID, lights *lightBuffers
 	lb := litPassBindings{
 		ShadowTable: lights.shadowTable,
 		ShadowMap:   s.shadowMap, ShadowSampler: s.shadowSampler,
-		EnvSpecular: s.envSpec, EnvIrradiance: s.envIrr, BrdfLut: s.brdf,
+		EnvSpecular: s.envSpec, EnvIrradiance: s.envIrr, BrdfLut: r.litBRDF(),
 		AoMap: ao, ClampSampler: s.clampSampler,
 		Lights: lights.lights, Clusters: lights.clusters, LightIndex: lights.indices,
 		RtReflections: refl, LtcTable: s.ltc,
@@ -657,6 +667,11 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	t.indirect.free(r)
 	t.path.free(r)
 	t.caustics.free(r)
+	t.air.free(r)
+	t.fogVolumes.free(r)
+	t.clouds.free(r)
+	t.optics.free(r)
+	t.aurora.free(r)
 	if t.rtOut != 0 {
 		r.Defer(t.rtOut.Resource())
 		t.rtOut = 0
@@ -767,6 +782,10 @@ func (r *Renderer) postBindings(t *viewTargets, prompt gfx.TextureID) postPassBi
 	if smoke == 0 {
 		smoke = r.shared.ltc
 	}
-	return postPassBindings{SmokeVolume: smoke, LtcTable: r.shared.ltc, Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
+	atlas := r.shared.white
+	if t.fogVolumes.atlas != 0 {
+		atlas = t.fogVolumes.atlas
+	}
+	return postPassBindings{CloudShadeMap: r.cloudShade(), FogAtlas: atlas, SmokeVolume: smoke, LtcTable: r.shared.ltc, Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
 		AutoExposure: r.shared.white, AirBuffer: r.shared.white, FogDepth: t.depth, FogShadows: r.shared.shadowMap, FogCompare: r.shared.shadowSampler}
 }

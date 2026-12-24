@@ -127,6 +127,17 @@ struct Frame {
     moon_dir: vec4<f32>, // the second directional light: where it shines, and its shadow cascades
     moon_color: vec4<f32>, // w: twice the tangent of its angular radius
     moon_cascades: array<mat4x4<f32>,4>, // by the sun's slices
+    air_veil: vec4<f32>, // what the physical sky's air at the camera takes from light a metre, w its falloff with height (air_media.wgsl)
+    fog_grid: vec4<f32>, // fog volumes: far edge of the first slice, slices per e-fold of distance, 1 when there are any, weight of the last frame's grid
+    fog_ambient: vec4<f32>, // the sky's light on them, w asymmetry
+    fog_shift: vec4<f32>, // where in its cell the grid is sampled, 0 to 1 per axis
+    fog_prior: mat4x4<f32>, // world to the clip space of the grid of the last frame
+    fog_prior_eye: vec4<f32>, // its camera
+    cloud_shade: vec4<f32>, // painted clouds' shadow: x and z of its middle, height of its plane, 1 over how high the clouds reach above it
+    cloud_shade_look: vec4<f32>, // half the width that has the finest detail, strength for the sun and the moon, 1 when there are any
+    flash_info: vec4<f32>, // x how many strikes light the clouds
+    flashes: array<vec4<f32>, 8>, // two a strike: where it is, and its colour
+    sky_ground: vec4<f32>, // linear colour of the sky below the horizon
 };
 
 // A material's parameters: bind group 2.
@@ -265,4 +276,77 @@ struct ShadowFace {
 };
 struct ShadowTable {
     faces: array<ShadowFace,96>,
+};
+
+// Painted clouds (cloud_cover.go).
+struct CloudSky {
+    place: vec4<f32>,     // x and z of the map's corner, 1 over its size
+    layer: vec4<f32>,     // base, thickness, extinction per metre, 1 over the size of the noise
+    drift: vec4<f32>,     // x and z of the noise, churn, 1 when the map repeats
+    look: vec4<f32>,      // distance, 1 over twice the planet's radius, 1 with rain, 1 with cirrus
+    sun_low: vec4<f32>,   // sunlight at the base, w weight of the last frame
+    sun_high: vec4<f32>,  // and at the top, w most steps along a ray
+    sun_dir: vec4<f32>,   // toward it, w 1 when the table of the air is there
+    moon_light: vec4<f32>, // w scale of the air's light
+    moon_dir: vec4<f32>,  // w noise of this frame
+    sky: vec4<f32>,       // light from above, w half the width of the shadow's finest part
+    ground: vec4<f32>,    // and from below, w the width of a pixel a metre away
+    eye: vec4<f32>,       // w brightness of all of it
+    shade: vec4<f32>,     // x and z of the middle of the shadow, how far the clouds moved since the last frame
+    prior: mat4x4<f32>,   // world to clip space of the last frame
+    flash_info: vec4<f32>, // as in Frame
+    flashes: array<vec4<f32>, 8>,
+};
+
+// The curtains of an aurora (aurora.go), in kilometres.
+struct AuroraSky {
+    color: vec4<f32>,
+    crown: vec4<f32>,
+    fringe: vec4<f32>,
+    pole: vec4<f32>,   // x and z toward it, brightness, seconds
+    place: vec4<f32>,  // how far poleward each curtain hangs
+    weight: vec4<f32>, // and how bright it is
+};
+
+// Rainbows and halos (optics.go).
+struct OpticsSky {
+    eye: vec4<f32>,        // w the base of the painted clouds, 0 without any
+    sun_dir: vec4<f32>,    // toward it, w strength of its dogs
+    sun_light: vec4<f32>,
+    moon_dir: vec4<f32>,
+    moon_light: vec4<f32>,
+    look: vec4<f32>,       // strength of rainbow and halo, rain per metre and depth of ice everywhere
+    place: vec4<f32>,      // as in CloudSky
+    map: vec4<f32>,        // 1 when it repeats, has rain, has ice; the height of the ice
+    shade: vec4<f32>,      // the middle of the clouds' shadow, half the width of its finest part
+};
+
+// A patch of fog (fog_volume.go).
+struct FogVolume {
+    inverse: mat4x4<f32>,  // world to the unit cube
+    fog: vec4<f32>,        // scattering, w extinction per metre
+    size: vec4<f32>,       // of the cube in metres, w its shape
+    look: vec4<f32>,       // edge, falloff, noise and 1 over the size of its clouds
+    offset: vec4<f32>,
+};
+
+struct FogVolumes {
+    volumes: array<FogVolume, 128>,
+};
+
+// Bind group 1 of the physically based sky (sky_air.wgsl). Lengths are in
+// kilometres.
+struct SkyAir {
+    eye: vec4<f32>,       // which way is up at the camera, and its height
+    shape: vec4<f32>,     // planet radius, thickness of the air, 1/height of the air and of the haze
+    rayleigh: vec4<f32>,  // scattering at sea level, w asymmetry of the haze
+    haze: vec4<f32>,      // scattering, w kilometres per unit of the packet
+    haze_loss: vec4<f32>, // scattering and absorption, w reach of the aerial table
+    ozone: vec4<f32>,     // absorption, w 1 when the tables of the view are drawn
+    ground: vec4<f32>,    // what the planet reflects
+    sun: vec4<f32>,       // toward the sun, w angular radius
+    sun_light: vec4<f32>, // above the air, w radius of the disc that is drawn, 0 for none
+    moon: vec4<f32>,      // the same of the second light
+    moon_light: vec4<f32>,
+    side: vec4<f32>,      // where the azimuth of the sky table starts
 };

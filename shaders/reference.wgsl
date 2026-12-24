@@ -235,7 +235,7 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
             }
             if(dot(n,-frame.moon_dir.xyz)>0.0 && any(frame.moon_color.rgb>vec3<f32>(0.0)) && hit_shares(frame.light_extra.z)){
                 let l=cone_dir(-frame.moon_dir.xyz,frame.moon_color.w*0.5,hash2(pixel,sample_id+4u));
-                light+=ref_spectrum(frame.moon_color.rgb,basis)*max(dot(n,l),0.0)*ref_visibility(o,l,RT_FAR,nm,basis);
+                light+=ref_spectrum(frame.moon_color.rgb,basis)*max(dot(n,l),0.0)*moon_cloud_visibility(pos)*ref_visibility(o,l,RT_FAR,nm,basis);
             }
             for(var k=0u;k<frame.ray_light_count;k++){
                 var local=local_target(k,pos,n,-d);

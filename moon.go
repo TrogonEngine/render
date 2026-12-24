@@ -41,7 +41,7 @@ func (r *Renderer) moonShadows(p *gfx.FramePacket) bool {
 // the new texture, as after a change of the scene settings.
 func (r *Renderer) growMoon(p *gfx.FramePacket) error {
 	m := &r.moon
-	if m.layers != 0 || m.failed || !r.moonShadows(p) {
+	if m.layers != 0 || m.failed || !r.moonShadows(p) && !(r.strikes.armed && !r.opts.noShadows) {
 		return nil
 	}
 	layers := r.shadowLayers() + uint32(r.cfg.Cascades)

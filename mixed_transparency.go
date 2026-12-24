@@ -520,12 +520,14 @@ func (buf *mixedBuffers) draw(r *Renderer, ctx *gfx.PassContext, groups []mixedG
 			vertexOffset = uint64(slot) * instanceStride
 		}
 		if g.index < 0 {
+			c.SetBindGroup(1, r.blendedGroup(r.cur, r.cur.transparentGroup))
 			c.SetBindGroup(2, r.quadRuns[-1-g.index].look)
 			// A preceding mesh can use group 3 for skin or morph data.
 			c.SetBindGroup(3, r.looks.sceneGroup(r.cur))
 			c.SetVertexBuffer(0, buf.output, vertexOffset)
 			c.DrawIndirect(buf.args, offset)
 		} else {
+			c.SetBindGroup(1, r.groupFor(r.cur, g.mat, r.cur.transparentGroup))
 			c.SetBindGroup(2, g.mat.colorGroup(false))
 			r.bindShape(r.blended[g.index], g.mesh)
 			c.SetVertexBuffer(0, g.mesh.vbuf, 0)

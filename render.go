@@ -406,6 +406,12 @@ type Renderer struct {
 	incomplete bool   // the frame being drawn left something out
 	lastIncomp bool   // the last submitted frame did
 	capsules   capsuleState
+	air        airState
+	fogVolumes fogState
+	clouds     cloudState
+	strikes    strikeState
+	optics     opticsState
+	aurora     auroraState
 	rayLights  rayLightExtras
 	live       liveTextures
 	portals    portalState
@@ -568,6 +574,10 @@ func (r *Renderer) init() error {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
 		} else if b.name == portalShader || b.name == portalDepthShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{portalVertexLayout()}
+		} else if b.name == fogVolumeShader {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{fogVolumeLayout()}
+		} else if b.name == boltShader {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{boltLayout()}
 		} else if b.name == capsuleShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{capsuleVertexLayout()}
 		}
@@ -609,8 +619,18 @@ func (r *Renderer) init() error {
 			{passCull, cullPass{r}},
 			{gfx.PassOpaque, opaquePass{r}},
 			{passDecals, decalPass{r}},
+			{passFogVolumes, fogVolumePass{r}},
+			{passSkyAir, skyAirPass{r}},
 			{gfx.PassSky, skyPass{r}},
+			{passSkyVeil, skyVeilPass{r}},
+			{passClouds, cloudPass{r}},
+			{passClouds, auroraPass{r}},
+			{passClouds, opticsPass{r, false}},
+			{passCloudDraw, cloudDrawPass{r}},
+			{passCloudDraw, opticsPass{r, true}},
+			{passBolts, boltPass{r}},
 			{passFog, fogPass{r}},
+			{passFogDraw, fogDrawPass{r}},
 			{passParticleDepth, particleDepthPass{r}},
 			{gfx.PassTransparent, effectPass{r}},
 			{gfx.PassTransparent, transparentPass{r}},
@@ -1148,6 +1168,22 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if len(p.Portals) > 0 || r.portals.textured {
 		defer func() { p.Views = views }()
 	}
+	restore, err := r.applyAir(p)
+	if err != nil {
+		return err
+	}
+	defer restore()
+	if restore, err = r.beginClouds(p); err != nil {
+		return err
+	}
+	defer restore()
+	if err = r.beginOptics(p); err != nil {
+		return err
+	}
+	if err = r.beginAurora(p); err != nil {
+		return err
+	}
+	defer r.beginStrikes(p)()
 	r.autoGI.active = false
 	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend.DesktopCompute() {
 		original := p.Environment.Irradiance
@@ -1198,6 +1234,8 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			r.views[i].indirect.finish(r.stats.Frames, err == nil && !r.incomplete)
 			r.views[i].path.finish(r.stats.Frames, err == nil && !r.incomplete)
 			r.views[i].caustics.finish(r.stats.Frames, err == nil && !r.incomplete)
+			r.views[i].fogVolumes.finish(r.stats.Frames, err == nil)
+			r.views[i].clouds.finish(r.stats.Frames, err == nil)
 		}
 
 		// A failed or skipped frame submits nothing. Objects it deferred
@@ -1211,8 +1249,11 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if err := r.growMoon(p); err != nil {
 		return err
 	}
+	if err := r.beginFogVolumes(p); err != nil {
+		return err
+	}
 	r.prepareLightExtras(p)
-	r.incomplete = false
+	r.incomplete = r.clouds.making != nil || r.clouds.waits || r.optics.making != nil && !r.optics.ready
 	r.dispersion = p.Environment.GlassDispersion
 	r.stats.Lights, r.stats.Morphs = gfx.LightStats{}, gfx.MorphStats{}
 	if r.temporal() {
@@ -1325,6 +1366,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		if err := r.prepareCapsules(p); err != nil {
 			return fmt.Errorf("render: capsules: %w", err)
 		}
+		if err := r.prepareStrikes(p); err != nil {
+			return err
+		}
 	}
 	if err := r.prepareFrameRays(p, reuse); err != nil {
 		return fmt.Errorf("render: ray tracing: %w", err)
@@ -1350,6 +1394,15 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if r.builtins {
 		// Reflection captures and their shadow maps consume LOD commands too.
 		r.resident.levels.dispatch(r)
+		if err := r.shadeClouds(); err != nil {
+			return err
+		}
+		if err := r.shareOptics(p); err != nil {
+			return err
+		}
+		if err := r.shapeAurora(); err != nil {
+			return err
+		}
 		if err := r.prepareEnvironment(p, &captures); err != nil {
 			return err
 		}
@@ -1999,6 +2052,23 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		if err := r.prepareCaustics(p, v, t, i); err != nil {
 			return err
 		}
+	}
+	if err := r.prepareSkyAir(p, v, t, i); err != nil {
+		return err
+	}
+	if err := r.prepareFogVolumes(p, v, t, i); err != nil {
+		return err
+	}
+	if err := r.prepareClouds(p, v, t, i); err != nil {
+		return err
+	}
+	if err := r.prepareOptics(v, t, i); err != nil {
+		return err
+	}
+	if err := r.prepareAurora(v, t, i); err != nil {
+		return err
+	}
+	if t.role != roleScene {
 		if err := r.preparePixelGI(t, i); err != nil {
 			return err
 		}
@@ -2264,6 +2334,11 @@ func (r *Renderer) Close() error {
 	r.clusterCompute.free(r)
 	r.decals.free(r)
 	r.capsules.free(r)
+	r.air.free(r)
+	r.clouds.free(r)
+	r.strikes.free(r)
+	r.optics.free(r)
+	r.aurora.free(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {
 		r.Defer(r.casters.buf.Resource())

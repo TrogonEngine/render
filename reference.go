@@ -177,7 +177,7 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	if err != nil {
 		return nil, err
 	}
-	b := rtComputeBindings{RtPreviousHdr: t.hdr, RtPreviousDepth: r.shared.whiteLinear, RtPreviousRefl: t.rtRefl, RtLights: t.lb.lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes, RtInstances: s.instances, RtOut: buf, RtIrradiance: r.shared.envIrr, RtSampler: r.shared.clampSampler}
+	b := rtComputeBindings{CloudShadeMap: r.cloudShade(), RtPreviousHdr: t.hdr, RtPreviousDepth: r.shared.whiteLinear, RtPreviousRefl: t.rtRefl, RtLights: t.lb.lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes, RtInstances: s.instances, RtOut: buf, RtIrradiance: r.shared.envIrr, RtSampler: r.shared.clampSampler}
 	if prev := t.taa.frames[1-t.taa.write].color; prev != 0 {
 		b.RtPreviousDepth = prev
 	}

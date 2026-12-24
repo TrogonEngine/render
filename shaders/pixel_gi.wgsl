@@ -88,7 +88,7 @@ fn pg_direct(p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, u: vec2<f32>) -> vec3<f
             // The second directional light.
             let nl = -dot(n, frame.moon_dir.xyz);
             if (nl <= 0.0 || !hit_shares(frame.light_extra.z)) { continue; }
-            light = frame.moon_color.rgb * nl;
+            light = frame.moon_color.rgb * (nl * moon_cloud_visibility(p));
             dir = -frame.moon_dir.xyz;
             reach = RT_FAR;
 #endif

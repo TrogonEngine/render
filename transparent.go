@@ -107,6 +107,13 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, r.cur.transparentGroup)
 	var bound gfx.PipelineID
+	shared := r.cur.transparentGroup // in group 1
+	share := func(g gfx.BindGroupID) {
+		if g != shared {
+			c.SetBindGroup(1, g)
+			shared = g
+		}
+	}
 	snapshots := 0
 	for i := 0; i < len(draws); {
 		d := draws[i]
@@ -136,6 +143,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			c.BeginPass(r.viewPass(ctx))
 			c.SetBindGroup(0, ctx.FrameGroup)
 			c.SetBindGroup(1, r.cur.transparentGroup)
+			shared = r.cur.transparentGroup
 			bound = 0
 		}
 		for (!refract || snapshots >= maxTransmissionLayers-1) && i != cuts[capture] && i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
@@ -145,6 +153,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		if d.group < 0 {
 			run := &r.quadRuns[-1-d.group]
 			base := len(r.order) + int(d.first)
+			share(r.blendedGroup(r.cur, r.cur.transparentGroup))
 			c.SetBindGroup(3, r.looks.sceneGroup(r.cur))
 			if err := r.drawQuads(ctx, run, base, count); err != nil {
 				c.EndPass()
@@ -174,6 +183,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			c.SetPipeline(pipe)
 			bound = pipe
 		}
+		share(r.groupFor(r.cur, mat, r.cur.transparentGroup))
 		c.SetBindGroup(2, mat.colorGroup(failed))
 		if r.resident.indirect(b) {
 			r.drawBatch(b, msh, drawCulled)
