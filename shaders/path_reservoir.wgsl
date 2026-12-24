@@ -104,7 +104,7 @@ fn path_resample(full: PathLobes, p: vec3<f32>, px: vec2<i32>, z: f32) -> PathPi
     if (pick.weight > 0.0) { worth = path_worth(s, pick.light, p); }
     var total = worth * pick.weight;
     var mass = 1.0;
-    var from = -1;
+    var source = -1;
     // The same place in the last frame, then two pixels near it.
     var near: array<vec2<i32>, 3>;
     var share = vec3<f32>(0.0);
@@ -141,18 +141,18 @@ fn path_resample(full: PathLobes, p: vec3<f32>, px: vec2<i32>, z: f32) -> PathPi
                 pick.light = k;
                 pick.point = (vec2<f32>(f32((tag >> 20u) & 63u), f32(tag >> 26u)) + 0.5) / 64.0;
                 worth = value;
-                from = j;
+                source = j;
             }
         }
     }
     pick.weight = 0.0;
-    if (worth > 0.0 && (from < 0 || path_open(pick.light, p, pick.point))) {
+    if (worth > 0.0 && (source < 0 || path_open(pick.light, p, pick.point))) {
         // Count the reservoirs that could have held this sample. The one it
         // came from evidently did.
         var able = 1.0;
         for (var j = 0; j < 3; j++) {
             if (share[j] <= 0.0) { continue; }
-            if (j != from) {
+            if (j != source) {
                 let there = path_surface(path_at(path_surfaces(true), 3u, near[j]));
                 let away = path_eye(true);
                 let ray = path_ray(vec2<f32>(near[j]), true);
