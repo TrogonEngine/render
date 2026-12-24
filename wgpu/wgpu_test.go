@@ -383,7 +383,11 @@ func TestGrantedCapabilities(t *testing.T) {
 	d := openTest(t)
 	defer d.Close()
 	caps := d.Caps()
-	if caps.Features != fromFeatures(d.dev.Features()) || caps.Limits != gpulimits.FromLimits(d.dev.Limits()) {
+	// The storage features come from Vulkan itself, not from WebGPU's list.
+	const storage = gfx.FeatureNativeStorage | gfx.FeatureNativeStorageRead
+	write, read := d.dev.VulkanStorageFeatures()
+	if caps.Features&^storage != fromFeatures(d.dev.Features()) || caps.Limits != gpulimits.FromLimits(d.dev.Limits()) ||
+		(caps.Features&gfx.FeatureNativeStorage != 0) != write || (caps.Features&gfx.FeatureNativeStorageRead != 0) != read {
 		t.Fatal("caps differ from the logical device")
 	}
 	want := gw.DeviceDescriptor{RequiredFeatures: d.ad.Features() & gpupolicy.OptionalFeatures}
