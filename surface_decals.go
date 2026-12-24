@@ -205,7 +205,11 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 		if b.mirrored {
 			k = mirrorKey(k)
 		}
-		pipe, ok, failed := r.optional(k)
+		get := r.optional
+		if k.ShadingRate {
+			get = r.rated
+		}
+		pipe, ok, failed := get(k)
 		if failed {
 			return errBuiltinFailed
 		}
@@ -220,6 +224,7 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 				}
 			}
 			ctx.Cmds.SetBindGroup(2, group)
+			r.setRate(ctx.Cmds, &run, m)
 			r.drawBatch(run, msh, drawCulled)
 		} else {
 			r.stats.SkippedDraws++

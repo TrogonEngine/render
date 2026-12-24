@@ -421,6 +421,9 @@ func (d *Device) validate(l *gfx.CommandList) error {
 			if err == nil && (p.Width == 0) != (p.Height == 0) {
 				err = fmt.Errorf("pass %q has a drawn area of %dx%d", p.Label, p.Width, p.Height)
 			}
+			if err == nil && p.ShadingRate != 0 {
+				_, err = d.get(gfx.KindTexture, uint64(p.ShadingRate))
+			}
 		case gfx.OpEndPass:
 			if !inPass {
 				return fmt.Errorf("null: command %d: EndPass outside a pass", i)
@@ -431,7 +434,7 @@ func (d *Device) validate(l *gfx.CommandList) error {
 				return fmt.Errorf("null: command %d: %s outside a pass", i, c.Op)
 			}
 			renderOnly := c.Op == gfx.OpSetVertexBuffer || c.Op == gfx.OpSetIndexBuffer || c.Op == gfx.OpDraw ||
-				c.Op == gfx.OpDrawIndexed || c.Op == gfx.OpDrawIndirect || c.Op == gfx.OpDrawIndexedIndirect
+				c.Op == gfx.OpDrawIndexed || c.Op == gfx.OpDrawIndirect || c.Op == gfx.OpDrawIndexedIndirect || c.Op == gfx.OpSetShadingRate
 			computeOnly := c.Op == gfx.OpDispatch || c.Op == gfx.OpDispatchIndirect
 			if compute && renderOnly || !compute && computeOnly {
 				kind := "render"
@@ -458,6 +461,10 @@ func (d *Device) validate(l *gfx.CommandList) error {
 					err = fmt.Errorf("indirect offset %d is not a multiple of 4", c.Offset)
 				} else if err == nil && c.Count > 1 && !d.caps.Features.Has(gfx.FeatureMultiDrawIndirect) {
 					err = fmt.Errorf("%d indirect draws in one command without FeatureMultiDrawIndirect", c.Count)
+				}
+			case gfx.OpSetShadingRate:
+				if c.Index > 255 || !gfx.ShadingRate(c.Index).Valid() || !d.caps.Features.Has(gfx.FeatureVariableRateShading) {
+					err = fmt.Errorf("%w: shading rate %d", gfx.ErrUnsupported, c.Index)
 				}
 			case gfx.OpDraw, gfx.OpDrawIndexed, gfx.OpDispatch:
 			default:

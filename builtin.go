@@ -560,6 +560,7 @@ func (r *Renderer) drawOpaque(ctx *gfx.PassContext, variant uint32, only bool) e
 		if m.extra != 0 && !failed {
 			c.SetBindGroup(3, m.extra)
 		}
+		r.setRate(c, &b, m)
 		r.drawBatch(b, msh, drawCulled)
 	}
 	return nil

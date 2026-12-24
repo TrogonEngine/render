@@ -584,6 +584,11 @@ func (d *Device) CreateTexture(desc *gfx.TextureDesc) (gfx.TextureID, error) {
 		return 0, fmt.Errorf("%w: texture %q: %s needs %s", gfx.ErrUnsupported, desc.Label, desc.Format, compressionFeature(desc.Format))
 	}
 	layers, mips := desc.LayerCount(), desc.MipCount()
+	if desc.Usage&gfx.TextureShadingRate != 0 {
+		if err := gfx.CheckShadingRateTexture(d.caps.Features, desc); err != nil {
+			return 0, err
+		}
+	}
 	t, err := d.dev.CreateTexture(&gw.TextureDescriptor{
 		Label:         desc.Label,
 		Size:          gw.Extent3D{Width: desc.Width, Height: desc.Height, DepthOrArrayLayers: layers},

@@ -192,6 +192,13 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 }
 
 func (r *Renderer) stableFrames(p *gfx.FramePacket) int {
+	if r.ratesWanted() {
+		return max(r.settleFrames(p), rateRefresh+2)
+	}
+	return r.settleFrames(p)
+}
+
+func (r *Renderer) settleFrames(p *gfx.FramePacket) int {
 	for i := range p.Views {
 		if r.LightTracingActive(i) != gfx.TracedLightOff {
 			return max(r.views[i].path.stable, r.causticFrames(i))

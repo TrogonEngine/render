@@ -907,6 +907,32 @@ func (s *gpuSea) Encode(b []byte) {
 	}
 }
 
+// gpuShadingRates is WGSL struct ShadingRates (shading_rate_pass.wgsl:2).
+type gpuShadingRates struct {
+	ToLast mgl32.Mat4
+	Info   mgl32.Vec4
+	Tile   [4]uint32
+}
+
+// gpuShadingRatesSize is the size of ShadingRates in bytes.
+const gpuShadingRatesSize = 96
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuShadingRatesSize bytes; padding is left as it is.
+func (s *gpuShadingRates) Encode(b []byte) {
+	_ = b[gpuShadingRatesSize-1]
+	for c := range 4 {
+		for r := range 4 {
+			putF32(b[0+c*16+r*4:], s.ToLast[c*4+r])
+		}
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Info[i]))
+	}
+	for i := range 4 {
+		putU32(b[80+i*4:], (s.Tile[i]))
+	}
+}
+
 // gpuSmokeParams is WGSL struct SmokeParams (smoke_compute.wgsl:4).
 type gpuSmokeParams struct {
 	Grid     [4]uint32
@@ -2653,6 +2679,11 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "foam", Offset: 96, Size: 80},
 			{Name: "lost", Offset: 176, Size: 160},
 			{Name: "shape", Offset: 336, Size: 16},
+		}},
+		{Name: "ShadingRates", Size: 96, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "to_last", Offset: 0, Size: 64},
+			{Name: "info", Offset: 64, Size: 16},
+			{Name: "tile", Offset: 80, Size: 16},
 		}},
 		{Name: "SmokeParams", Size: 304, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "grid", Offset: 0, Size: 16},
@@ -5108,6 +5139,40 @@ func (r *seaSurfaceBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 0, Buffer: r.Sea, Size: 352},
 		{Binding: 1, Texture: r.SeaMaps},
 		{Binding: 2, Sampler: r.SeaSampler},
+	}
+}
+
+// groupShadingRatePass is the bind group shading_rate_pass.wgsl declares its bindings in.
+const groupShadingRatePass = 1
+
+// layoutShadingRatePass is the layout of the bindings declared in shading_rate_pass.wgsl.
+func layoutShadingRatePass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "shading_rate_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 96},
+		{Binding: 4, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// shadingRatePassBindings are the resources of the bindings declared in shading_rate_pass.wgsl.
+type shadingRatePassBindings struct {
+	RateDepth    gfx.TextureID // @binding(0) rate_depth: texture_depth_2d
+	RateScene    gfx.TextureID // @binding(1) rate_scene: texture_2d<f32>
+	RateExposure gfx.TextureID // @binding(2) rate_exposure: texture_2d<f32>
+	Rates        gfx.BufferID  // @binding(3) rates: ShadingRates
+	RateKept     gfx.BufferID  // @binding(4) rate_kept: array<u32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *shadingRatePassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Texture: r.RateDepth},
+		{Binding: 1, Texture: r.RateScene},
+		{Binding: 2, Texture: r.RateExposure},
+		{Binding: 3, Buffer: r.Rates, Size: 96},
+		{Binding: 4, Buffer: r.RateKept, Size: 0},
 	}
 }
 

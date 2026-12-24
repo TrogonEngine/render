@@ -273,6 +273,14 @@ type Config struct {
 	// are drawn one frame late then. See docs/liquids.md for what it
 	// gains, which is little on an RTX 3070 Ti.
 	AsyncCompute bool
+	// AdaptiveShading, above zero, runs the materials of the opaque scene
+	// once for up to 4x4 pixels in the parts of a view where the last frame
+	// had little contrast or moves, on a device with
+	// gfx.FeatureVariableRateShading. The number is the error that may go
+	// unseen, as a share of the brightness around it: try
+	// DefaultAdaptiveShading. Edges and alpha masks stay sharp. See
+	// docs/shading-rate.md.
+	AdaptiveShading float32
 }
 
 type mesh struct {
@@ -449,6 +457,7 @@ type Renderer struct {
 	aurora     auroraState
 	plumes     plumeState
 	liquids    liquidState
+	rates      rateState
 	rayLights  rayLightExtras
 	live       liveTextures
 	portals    portalState
@@ -649,6 +658,9 @@ func (r *Renderer) init() error {
 	if err := r.startTable(); err != nil {
 		return err
 	}
+	if err := r.startRates(); err != nil {
+		return err
+	}
 	if err := r.createShared(); err != nil {
 		return fmt.Errorf("render: %w", err)
 	}
@@ -673,6 +685,7 @@ func (r *Renderer) init() error {
 			{passPathResolve, pathResolvePass{r, 0}},
 			{passPathGlass, pathResolvePass{r, pathResolveGlass}},
 			{passCull, cullPass{r}},
+			{passShadingRate, shadingRatePass{r}},
 			{gfx.PassOpaque, opaquePass{r}},
 			{passDecals, decalPass{r}},
 			{passFogVolumes, fogVolumePass{r}},
@@ -2211,6 +2224,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 	if err := r.prepareLook(p, v, t, i); err != nil {
 		return err
 	}
+	if err := r.prepareRates(v, t); err != nil {
+		return err
+	}
 	if err := t.indirect.upload(r, t, v); err != nil {
 		return err
 	}
@@ -2279,9 +2295,12 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 			timer.start(r)
 		}
 		if !e.own {
-			r.cmds.BeginPass(r.viewPass(ctx))
+			r.cmds.BeginPass(r.passFor(ctx, e.pass))
 		}
 		err := e.pass.Encode(ctx)
+		if r.rates.drawing {
+			err = r.endRated(ctx, e.pass, err)
+		}
 		if !e.own {
 			r.cmds.EndPass()
 			ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep

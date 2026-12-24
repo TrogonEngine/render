@@ -55,6 +55,9 @@ func fromFeatures(f gputypes.Features) gfx.Features {
 	if f.Contains(gw.FeatureAsyncCompute) {
 		out |= gfx.FeatureAsyncCompute
 	}
+	if f.Contains(gw.FeatureVariableRateShading) {
+		out |= gfx.FeatureVariableRateShading
+	}
 	return out
 }
 
@@ -127,6 +130,7 @@ func formatPairs() [gfx.NumTextureFormats]gputypes.TextureFormat {
 	t[gfx.FormatDepth32Float] = gputypes.TextureFormatDepth32Float
 	t[gfx.FormatDepth24Plus] = gputypes.TextureFormatDepth24Plus
 	t[gfx.FormatR8Unorm] = gputypes.TextureFormatR8Unorm
+	t[gfx.FormatR8Uint] = gputypes.TextureFormatR8Uint
 	t[gfx.FormatBC1RGBAUnorm] = gputypes.TextureFormatBC1RGBAUnorm
 	t[gfx.FormatBC1RGBAUnormSRGB] = gputypes.TextureFormatBC1RGBAUnormSrgb
 	t[gfx.FormatBC3RGBAUnorm] = gputypes.TextureFormatBC3RGBAUnorm
@@ -267,6 +271,9 @@ func textureUsage(u gfx.TextureUsage) gputypes.TextureUsage {
 	if u&gfx.TextureSampled != 0 {
 		out |= gputypes.TextureUsageTextureBinding
 	}
+	if u&gfx.TextureShadingRate != 0 {
+		out |= gw.TextureUsageShadingRate
+	}
 	return out
 }
 
@@ -399,6 +406,7 @@ func pipelineDescriptor(desc *gfx.PipelineDesc, mod *gw.ShaderModule) (*gw.Rende
 			CullMode:  cullMode(desc.Cull),
 		},
 		Multisample: gputypes.MultisampleState{Count: max(desc.SampleCount, 1), Mask: 0xFFFFFFFF},
+		ShadingRate: desc.ShadingRate,
 	}
 	// A depth-only pipeline (shadow maps, depth prepass) has no fragment
 	// stage unless it names one (alpha-tested casters discard).

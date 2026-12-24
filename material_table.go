@@ -326,7 +326,7 @@ func (t *materialTable) prepare(r *Renderer) error {
 		if !ok || !t.holds(m) {
 			m = nil
 		}
-		if m == nil || next == nil || m.lit != next.lit || !joinsBatch(&r.batches[i], &r.batches[i+1]) {
+		if m == nil || next == nil || m.lit != next.lit || m.rate != next.rate || !joinsBatch(&r.batches[i], &r.batches[i+1]) {
 			end = int32(i + 1)
 		} else {
 			t.joins++
@@ -408,6 +408,7 @@ func (t *materialTable) draw(r *Renderer, i int, m *material, msh *mesh, key gfx
 		c.SetBindGroup(2, t.group)
 		*bound = pipe
 	}
+	r.setRate(c, &b, m)
 	r.drawBatch(b, msh, drawCulled)
 	t.stats.Draws++
 	t.stats.Joined += end - i - 1

@@ -296,6 +296,9 @@ func (r *Renderer) ready(key gfx.PipelineKey) (id gfx.PipelineID, ok, failed boo
 // pipeline.
 func (r *Renderer) readyFor(key gfx.PipelineKey, mirrored bool) (id gfx.PipelineID, ok, failed bool) {
 	if !mirrored {
+		if key.ShadingRate {
+			return r.rated(key)
+		}
 		return r.ready(key)
 	}
 	key, _ = r.readyLight(mirrorKey(key))

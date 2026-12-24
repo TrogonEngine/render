@@ -20,6 +20,7 @@ func TestNativeFeatureBits(t *testing.T) {
 	}{
 		{"bindless textures", gpupolicy.BindlessTextures, gputypes.Features(gw.FeatureBindlessTextures), gfx.FeatureBindlessTextures},
 		{"async compute", gpupolicy.AsyncCompute, gputypes.Features(gw.FeatureAsyncCompute), gfx.FeatureAsyncCompute},
+		{"shading rates", gpupolicy.VariableRateShading, gputypes.Features(gw.FeatureVariableRateShading), gfx.FeatureVariableRateShading},
 	} {
 		if c.here != c.gpu {
 			t.Errorf("%s: gpupolicy has %#x, gpu has %#x", c.name, uint64(c.here), uint64(c.gpu))

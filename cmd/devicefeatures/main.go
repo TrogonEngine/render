@@ -49,6 +49,9 @@ var scenes = []scene{
 		report: func(s *set) string { return fmt.Sprintf("%+v", s.r.MaterialTable()) }},
 	{name: "02-async-compute", needs: gfx.FeatureAsyncCompute, setup: (*set).fill, frame: (*set).dam, ticks: 90,
 		config: func(c *render.Config) { c.AsyncCompute = true }},
+	{name: "03-shading-rate", needs: gfx.FeatureVariableRateShading, setup: (*set).gallery, frame: visit, ticks: 40,
+		config: func(c *render.Config) { c.AdaptiveShading = render.DefaultAdaptiveShading },
+		report: (*set).rates},
 }
 
 type set struct {

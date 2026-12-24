@@ -47,6 +47,8 @@ type material struct {
 	tableAdded                  uint64
 	tableClass                  uint16 // the materials that can share a draw sort together
 	tableMaps                   [5]uint32
+	rate                        gfx.ShadingRate
+	cuts                        bool // its shader discards pixels
 }
 
 func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }
@@ -145,6 +147,14 @@ func (r *Renderer) PrewarmMaterials() error {
 		if m.table != 0 {
 			needed = append(needed, r.sceneKey(tableKey(m.lit), true))
 		}
+		if r.ratesWanted() && !m.blend {
+			rated := r.sceneKey(m.lit, true)
+			rated.ShadingRate = true
+			needed = append(needed, rated)
+			if m.table != 0 {
+				needed = append(needed, tableKey(rated))
+			}
+		}
 		if r.extras.rigid {
 			for _, key := range needed {
 				key.VertexLayout = 1
@@ -189,6 +199,9 @@ func (r *Renderer) createMaterial(d *gfx.MaterialDesc, impostor bool) (gfx.Mater
 	r.cache.Request(r.extraKeys(m.keys()...)...)
 	if r.msaa() || r.anyMSAA() {
 		r.requestSamples(m.lit)
+	}
+	if r.ratesWanted() {
+		r.requestRates(&m)
 	}
 	id := gfx.MaterialID(r.materials.Insert(m))
 	r.autoGI.material(id, d)
@@ -385,6 +398,10 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 	m := material{coatingFactors: u.Params, coatingGlow: p.Emissive.Vec4(u.Alpha[1]), cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || d.Surface != nil || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, shadowless: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
 	m.relief = r.displaced.surface(d)
+	if !d.ShadingRate.Valid() {
+		return material{}, fmt.Errorf("render: material %q: %d is not a shading rate", d.Label, d.ShadingRate)
+	}
+	m.rate, m.cuts = d.ShadingRate, r.cutsPixels(&m, d.Surface != nil)
 	if o.Strand && !d.NoCastShadows && m.builtinPBR() {
 		m.strandShadow = o.StrandShadow
 	}
