@@ -21,6 +21,7 @@ const (
 	shadowClear         = "god3.shadow_clear"
 	ssaoShader          = "god3.ssao"
 	skyShader           = "god3.sky"
+	plainSkyShader      = "god3.sky_plain"
 	motionResolveShader = "trogon.motion.resolve"
 	layerShader         = "trogon.temporal.layers"
 	opticalShader       = "trogon.optical"
@@ -44,6 +45,8 @@ const (
 	envIrrShader        = "god3.env_irradiance"
 	errorShader         = "god3.error"
 	blitShader          = "god3.blit"
+	outlineShader       = "trogon.outline"
+	ssaoOblique         = 1 // feature of ssaoShader: a view with a Clip plane
 )
 
 // Feature keys of [LitShader], as bits of [gfx.PipelineKey.Features].
@@ -56,10 +59,25 @@ const (
 	LitAlphaMask
 	// LitThinGlass blends a pair of reflecting interfaces over the scene.
 	LitThinGlass
+	// The variants of traced lighting (path_trace.go): write the material
+	// instead of light, only what the surface emits, or all but the sun and
+	// the local lights.
+	litSurfaceBuffer
+	litEmissionOnly
+	litNoDirect
+	// litDispersion bends each wavelength by its own angle in glass whose
+	// material has an Abbe number (Environment.GlassDispersion).
+	litDispersion
+	// litDeepHair lets strands shade each other in a gfx.HairVolume.
+	litDeepHair
+
+	litFeatureEnd // the first bit after litFeatures
 )
 
 // litFeatures are the names of LitShader's feature bits, in bit order.
-func litFeatures() []string { return []string{"UNLIT", "NORMAL_MAP", "ALPHA_MASK", "THIN_GLASS"} }
+func litFeatures() []string {
+	return []string{"UNLIT", "NORMAL_MAP", "ALPHA_MASK", "THIN_GLASS", "SURFACE_BUFFER", "EMISSION_ONLY", "NO_DIRECT", "DISPERSION", "DEEP_HAIR"}
+}
 
 // Formats of the renderer's own targets.
 const (
@@ -148,14 +166,18 @@ func meshVertexLayout() []gfx.VertexBufferLayout {
 // layouts are the renderer's bind-group layouts, made from the generated
 // descriptions.
 type layouts struct {
-	airFilterPass, temporalPass                                                gfx.BindGroupLayoutID
-	airSamples                                                                 gfx.BindGroupLayoutID
-	skin                                                                       gfx.BindGroupLayoutID
-	morph, skinMorph                                                           gfx.BindGroupLayoutID // created with the first mesh that has targets
-	frame, litPass, material, shadowPass, aoPass, postPass, envPass, bloomPass gfx.BindGroupLayoutID
-	pixelGI, rtCompute, rtResolvePass, cullCompute                             gfx.BindGroupLayoutID
-	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass                gfx.BindGroupLayoutID
-	particleLook, particleScene                                                gfx.BindGroupLayoutID
+	airFilterPass, temporalPass                                                               gfx.BindGroupLayoutID
+	airSamples                                                                                gfx.BindGroupLayoutID
+	skin                                                                                      gfx.BindGroupLayoutID
+	morph, skinMorph                                                                          gfx.BindGroupLayoutID // created with the first mesh that has targets
+	frame, litPass, material, shadowPass, aoPass, postPass, envPass, bloomPass                gfx.BindGroupLayoutID
+	caustics, causticsDraw                                                                    gfx.BindGroupLayoutID
+	path, pathResolve, pixelGI, rtCompute, rtResolvePass, cullCompute                         gfx.BindGroupLayoutID
+	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass, outlinePass                  gfx.BindGroupLayoutID
+	particleLook, particleScene, reducePass, portalPass                                       gfx.BindGroupLayoutID
+	skyAir, skyAirDepth, fogVolume, cloudPass, cloudDepth, opticsPass, auroraPass, layersPass gfx.BindGroupLayoutID
+	seaSurface, plumePass, liquidPass, liquidLook                                             gfx.BindGroupLayoutID
+	lookPass, lookLightPass, heatPass, stylePass                                              gfx.BindGroupLayoutID
 }
 
 func (l *layouts) create(dev gfx.Device) error {
@@ -166,11 +188,18 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.skin, layoutSkin()}, {&l.frame, layoutFrame()}, {&l.litPass, layoutLitPass()}, {&l.material, layoutMaterial()},
 		{&l.shadowPass, layoutShadowPass()}, {&l.aoPass, layoutAoPass()}, {&l.postPass, layoutPostPass()},
 		{&l.envPass, layoutEnvPass()}, {&l.bloomPass, layoutBloomPass()},
-		{&l.pixelGI, layoutPixelGiCompute()}, {&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
+		{&l.caustics, layoutCausticsCompute()}, {&l.causticsDraw, layoutCausticsPass()}, {&l.path, layoutPathCompute()}, {&l.pathResolve, layoutPathResolvePass()}, {&l.pixelGI, layoutPixelGiCompute()}, {&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
-		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()},
+		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()}, {&l.outlinePass, layoutOutlinePass()},
 		{&l.particleLook, layoutParticleLook()}, {&l.particleScene, layoutParticleScene()},
+		{&l.reducePass, layoutReducePass()}, {&l.portalPass, layoutPortalPass()},
+		{&l.skyAir, layoutSkyAirPass()}, {&l.skyAirDepth, layoutSkyAirDepth()}, {&l.fogVolume, layoutFogVolumePass()}, {&l.cloudPass, layoutCloudPass()}, {&l.cloudDepth, layoutCloudDepth()}, {&l.opticsPass, layoutOpticsPass()}, {&l.auroraPass, layoutAuroraPass()}, {&l.layersPass, layoutLayersPass()},
+		{&l.plumePass, layoutPlumePass()}, {&l.liquidPass, layoutLiquidPass()}, {&l.liquidLook, layoutLiquidLook()},
+		{&l.lookPass, layoutLookPass()}, {&l.lookLightPass, layoutLookLightPass()}, {&l.heatPass, layoutHeatPass()}, {&l.stylePass, layoutStylePass()},
 	} {
+		if e.dst == &l.frame {
+			e.desc.Entries[1].Visibility = gfx.StageVertex
+		}
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
 			return err
@@ -180,7 +209,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.particleLook, &l.particleScene} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene, &l.reducePass, &l.portalPass, &l.skyAir, &l.skyAirDepth, &l.fogVolume, &l.cloudPass, &l.cloudDepth, &l.opticsPass, &l.auroraPass, &l.layersPass, &l.seaSurface, &l.plumePass, &l.liquidPass, &l.liquidLook, &l.lookPass, &l.lookLightPass, &l.heatPass, &l.stylePass} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -207,9 +236,25 @@ func builtinPrograms() []builtinProgram {
 	}
 	envGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.envPass} }
 	bloomGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.bloomPass} }
+	portalGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.portalPass} }
 	lensGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.lensPass} }
 	rtGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.rtResolvePass} }
-	return []builtinProgram{
+	causticGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.causticsDraw} }
+	postGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.postPass} }
+	cloudGroups := func(l *layouts) []gfx.BindGroupLayoutID {
+		return []gfx.BindGroupLayoutID{l.frame, l.cloudPass, l.cloudDepth}
+	}
+	cloudSkyGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.envPass, l.cloudPass} }
+	opticsGroups := func(l *layouts) []gfx.BindGroupLayoutID {
+		return []gfx.BindGroupLayoutID{l.frame, l.opticsPass, l.cloudDepth}
+	}
+	opticsSkyGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.envPass, l.opticsPass} }
+	auroraGroups := func(l *layouts) []gfx.BindGroupLayoutID {
+		return []gfx.BindGroupLayoutID{l.frame, l.auroraPass, l.cloudDepth}
+	}
+	auroraSkyGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.envPass, l.auroraPass} }
+	airGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.skyAir} }
+	return append(slices.Concat(lookPrograms(), lightPrograms(), heatPrograms(), stylePrograms()), []builtinProgram{
 		{LitShader, "lit.wgsl", "vs_main", "fs_main", meshGroups, true, litFeatures()},
 		{motionShader, "motion.wgsl", "vs_main", "fs_main", meshGroups, true, []string{"WEIGHTED_MOTION"}},
 		{pickShader, "pick.wgsl", "vs_main", "fs_main", meshGroups, true, nil},
@@ -221,9 +266,12 @@ func builtinPrograms() []builtinProgram {
 		{shadowClear, "shadow_clear.wgsl", "vs_main", "", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.shadowPass}
 		}, false, nil},
+		{outlineShader, "outline.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.outlinePass}
+		}, false, []string{"LINEAR_OUT"}},
 		{ssaoShader, "ssao.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.aoPass}
-		}, false, nil},
+		}, false, []string{"OBLIQUE"}},
 		{skyShader, "sky.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.litPass}
 		}, false, nil},
@@ -234,7 +282,7 @@ func builtinPrograms() []builtinProgram {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
 		}, false, nil},
 		{layerShader, "temporal_layers.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
-			return []gfx.BindGroupLayoutID{l.frame, l.postPass, l.postPass}
+			return []gfx.BindGroupLayoutID{l.frame, l.layersPass, l.layersPass}
 		}, false, []string{"COMPOSE", "DUAL", "RESET_LAYER", "MERGE_MOTION", "EXTRA_PAIR"}},
 		{opticalShader, "optical.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
@@ -271,6 +319,45 @@ func builtinPrograms() []builtinProgram {
 		{rtResolveAO, "rt_resolve.wgsl", "vs_main", "fs_ao", rtGroups, false, nil},
 		{rtResolveRefl, "rt_resolve.wgsl", "vs_main", "fs_refl", rtGroups, false, nil},
 		{pixelGIResolve, "pixel_gi_resolve.wgsl", "vs_main", "fs_main", rtGroups, false, nil},
+		{pathResolveShader, "path_resolve.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.pathResolve}
+		}, false, []string{"GLASS"}},
+		{causticShader, "caustics.wgsl", "vs_main", "fs_main", causticGroups, false, nil},
+		{causticSplat, "caustics.wgsl", "vs_splat", "fs_splat", causticGroups, false, nil},
+		{fogVolumeShader, "fog_volume.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.fogVolume}
+		}, false, nil},
+		{fogLightShader, "fog_volume_light.wgsl", "vs_main", "fs_light", postGroups, false, nil},
+		{fogSumShader, "fog_volume_light.wgsl", "vs_main", "fs_sum", postGroups, false, nil},
+		{fogDrawShader, "fog_volume_light.wgsl", "vs_main", "fs_draw", postGroups, false, nil},
+		{cloudMarchShader, "cloud_draw.wgsl", "vs_main", "fs_march", cloudGroups, false, nil},
+		{cloudBlendShader, "cloud_draw.wgsl", "vs_main", "fs_blend", cloudGroups, false, nil},
+		{cloudDrawShader, "cloud_draw.wgsl", "vs_main", "fs_draw", cloudGroups, false, nil},
+		{cloudShadeShader, "cloud_shade.wgsl", "vs_main", "fs_main", cloudSkyGroups, false, nil},
+		{auroraShapeShader, "aurora_shape.wgsl", "vs_main", "fs_main", auroraSkyGroups, false, nil},
+		{auroraShader, "aurora_draw.wgsl", "vs_main", "fs_march", auroraGroups, false, nil},
+		{auroraDrawShader, "aurora_draw.wgsl", "vs_main", "fs_draw", auroraGroups, false, nil},
+		{auroraEnvShader, "aurora_env.wgsl", "vs_face", "fs_aurora", auroraSkyGroups, false, nil},
+		{haloShader, "optics_draw.wgsl", "vs_main", "fs_halo", opticsGroups, false, nil},
+		{rainbowShader, "optics_draw.wgsl", "vs_main", "fs_rainbow", opticsGroups, false, nil},
+		{haloEnvShader, "optics_env.wgsl", "vs_face", "fs_halo", opticsSkyGroups, false, nil},
+		{rainbowEnvShader, "optics_env.wgsl", "vs_face", "fs_rainbow", opticsSkyGroups, false, nil},
+		{plainSkyShader, "sky_plain.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame}
+		}, false, nil},
+		{cloudEnvShader, "cloud_env.wgsl", "vs_face", "fs_clouds", cloudSkyGroups, false, nil},
+		{boltShader, "bolt.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame}
+		}, false, nil},
+		{skyAirShader, "sky_air_draw.wgsl", "vs_main", "fs_main", airGroups, false, nil},
+		{skyAirView, "sky_air_tables.wgsl", "vs_main", "fs_view", airGroups, false, nil},
+		{skyAirFar, "sky_air_tables.wgsl", "vs_main", "fs_far", airGroups, false, nil},
+		{skyAirVeil, "sky_air_veil.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.skyAir, l.skyAirDepth}
+		}, false, nil},
+		{skyAirEnv, "sky_air_env.wgsl", "vs_face", "fs_air", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.envPass, l.skyAir}
+		}, false, nil},
 		{envSkyShader, "env.wgsl", "vs_face", "fs_sky", envGroups, false, nil},
 		{envSpecShader, "env.wgsl", "vs_face", "fs_prefilter", envGroups, false, nil},
 		{envIrrShader, "env.wgsl", "vs_face", "fs_irradiance", envGroups, false, nil},
@@ -283,6 +370,22 @@ func builtinPrograms() []builtinProgram {
 		{particleDepthShader, "particle_depth.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.aoPass}
 		}, false, nil},
+		{capsuleShader, "capsule_shadow.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.aoPass}
+		}, false, nil},
+		{plumeShader, "plume_march.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.litPass, l.plumePass}
+		}, false, nil},
+		{liquidNearShader, "liquid_spheres.wgsl", "vs_near", "fs_near", liquidGroups, false, nil},
+		{liquidThickShader, "liquid_spheres.wgsl", "vs_thick", "fs_thick", liquidGroups, false, nil},
+		{liquidAcrossShader, "liquid_smooth.wgsl", "vs_main", "fs_across", liquidGroups, false, nil},
+		{liquidDownShader, "liquid_smooth.wgsl", "vs_main", "fs_down", liquidGroups, false, nil},
+		{liquidTidyShader, "liquid_smooth.wgsl", "vs_main", "fs_tidy", liquidGroups, false, nil},
+		{liquidShader, "liquid_shade.wgsl", "vs_main", "fs_main", liquidShadeGroups, false, nil},
+		{liquidDepthShader, "liquid_shade.wgsl", "vs_main", "fs_depth", liquidShadeGroups, false, nil},
+		{plumeShadowShader, "plume_shadow.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.aoPass, l.plumePass}
+		}, false, nil},
 		{decalShader, "decal.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.litPass, l.material, l.decalPass}
 		}, false, append(litFeatures()[:2], "FILTER_RECEIVERS")},
@@ -294,7 +397,15 @@ func builtinPrograms() []builtinProgram {
 		{blitShader, "blit.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.blitPass}
 		}, false, nil},
-	}
+		{reduceShader, "reduce.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.reducePass}
+		}, false, nil},
+		{portalShader, "portal.wgsl", "vs_main", "fs_main", portalGroups, false, nil},
+		{portalDepthShader, "portal.wgsl", "vs_main", "fs_depth", portalGroups, false, nil},
+		{portalAirShader, "portal_air.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
+		}, false, []string{"CLIPPED_VIEW"}},
+	}...)
 }
 
 // Pipeline keys of the built-in passes.

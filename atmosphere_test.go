@@ -209,6 +209,7 @@ func TestFog(t *testing.T) {
 }
 
 func TestDecals(t *testing.T) {
+	sideBySide(t)
 	const w, h = 64, 64
 	s := newStage(t, w, h, Config{AntiAliasing: AAOff})
 	white := mgl32.Vec4{1, 1, 1, 1}

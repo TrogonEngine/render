@@ -36,6 +36,12 @@ fn pg_cached(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(pg_color(l), 1.0);
 }
 
+#ifdef TROGON_LIGHT_EXTRAS
+const PG_SOURCES: u32 = 3u; // the sun, one lamp and the moon
+#else
+const PG_SOURCES: u32 = 2u;
+#endif
+
 // Sunlight, and one local light picked in proportion to what it would add.
 fn pg_direct(p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
     var chosen = 0u;
@@ -65,18 +71,27 @@ fn pg_direct(p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, u: vec2<f32>) -> vec3<f
     if (pick > 0.0) { local *= total * stride / pick; }
 
     var sum = vec3<f32>(0.0);
-    // One call site for both shadow rays: some compilers inline each.
-    for (var k = 0u; k < 2u; k++) {
+    // One call site for every shadow ray: some compilers inline each.
+    for (var k = 0u; k < PG_SOURCES; k++) {
         var light = local;
         var dir = vec3<f32>(0.0, 1.0, 0.0);
         var reach = 0.0;
         if (k == 0u) {
             let to_sun = -frame.sun_dir.xyz;
             let nl = dot(n, to_sun);
-            if (nl <= 0.0) { continue; }
+            if (nl <= 0.0 || !hit_shares(frame.light_extra.y)) { continue; }
             light = frame.sun_color.rgb * (nl * cloud_visibility(p));
             dir = normalize(to_sun);
             reach = RT_FAR;
+#ifdef TROGON_LIGHT_EXTRAS
+        } else if (k == 2u) {
+            // The second directional light.
+            let nl = -dot(n, frame.moon_dir.xyz);
+            if (nl <= 0.0 || !hit_shares(frame.light_extra.z)) { continue; }
+            light = frame.moon_color.rgb * (nl * moon_cloud_visibility(p));
+            dir = -frame.moon_dir.xyz;
+            reach = RT_FAR;
+#endif
         } else if (pick > 0.0 && rt_lights[chosen].color_shadow.w >= 0.0) {
             let beam = rt_lights[chosen].position_range.xyz - p;
             let extent = length(beam);
@@ -115,6 +130,7 @@ fn pg_path(start: vec3<f32>, first: vec3<f32>, id: vec2<u32>, turn: u32) -> vec3
         sum += beta * inst.emission.rgb * ray_map(hit, 8u, 16u);
         beta *= albedo;
         if (all(beta < vec3<f32>(0.001))) { break; }
+        take_surface(inst.albedo.w);
         sum += beta * pg_direct(o, n, -d, hash2(id, 211u + 4u * k + 977u * turn));
         let known = pg_cached(p, n);
         if (known.w > 0.0) {

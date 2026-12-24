@@ -15,8 +15,10 @@ type viewportSnapshot struct {
 	packet                  gfx.FramePacket
 	published, reused       uint64
 	valid, sun, fog, volume bool
+	moon                    bool
 	transient               bool // outstanding placement or view-dependent page selection
 	morphBase               uint32
+	impostors               bool // some meshes may switch to a picture by distance
 }
 
 // Release the potentially large packet when switching worlds or
@@ -62,6 +64,11 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 				e.use.touch(p)
 			}
 		}
+		for _, i := range p.impostors {
+			if i.use.published == c.published {
+				i.use.touch(p)
+			}
+		}
 		c.published = p.publishing
 		c.reused++
 		p.moving = len(c.moving) != 0
@@ -83,7 +90,7 @@ func (p *Plugin) viewport(ctx *core.SystemCtx, r gfx.Renderer, s world.Store, ds
 	f.Morphs = append(f.Morphs[:0], dst.Morphs[morphs:]...)
 	f.Lights = append(f.Lights[:0], dst.Lights[lights:]...)
 	f.Decals = append(f.Decals[:0], dst.Decals[decals:]...)
-	f.Sun, f.Fog = dst.Sun, dst.Fog
+	f.Sun, f.Moon, f.Fog = dst.Sun, dst.Moon, dst.Fog
 	f.Environment.Fog = dst.Environment.Fog
 	c.morphBase = uint32(morphs)
 	c.published = p.publishing
@@ -100,6 +107,9 @@ func (c *viewportSnapshot) appendTo(dst *gfx.FramePacket) {
 	c.publishRanges(dst)
 	if c.sun {
 		dst.Sun = f.Sun
+	}
+	if c.moon {
+		dst.Moon = f.Moon
 	}
 	if c.fog {
 		dst.Fog = f.Fog

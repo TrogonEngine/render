@@ -210,6 +210,9 @@ func (r *Renderer) drawEffects(ctx *gfx.PassContext, accumulating bool) error {
 	started := false
 	for i, e := range ctx.Packet.GPUEmitters {
 		look := lookOf(ctx.Packet, &gfx.Billboard{Look: e.Look})
+		if e.Mesh == 0 && look.Blend == gfx.ParticleUnseen {
+			continue // heat.go draws it
+		}
 		additive := e.Mesh == 0 && look.Blend == gfx.ParticleAdditive
 		if accumulating != (r.frame.OpticalBlend != 0 && !additive) {
 			continue
@@ -238,8 +241,14 @@ func (r *Renderer) drawEffects(ctx *gfx.PassContext, accumulating bool) error {
 			}
 			started = true
 			c.SetBindGroup(0, ctx.FrameGroup)
-			c.SetBindGroup(1, t.litGroup)
 		}
+		group := r.blendedGroup(t, t.litGroup)
+		if e.Mesh != 0 {
+			if mat, ok := r.material(e.Material); ok && !mat.blend {
+				group = t.litGroup // it uses the ambient occlusion
+			}
+		}
+		c.SetBindGroup(1, group)
 		c.SetPipeline(pipe)
 		if e.Mesh != 0 {
 			m, _ := r.meshes.Get(meshHandle(e.Mesh))

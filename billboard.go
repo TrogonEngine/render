@@ -199,7 +199,7 @@ func (r *Renderer) quadCamera(j int, v *gfx.View) instanceCamera {
 	if !r.builtins || r.cfg.NoInstanceCulling {
 		return instanceCamera{}
 	}
-	proj := v.Proj
+	proj := clippedProj(v)
 	if r.temporal() && j < len(r.views) {
 		t := &r.views[j]
 		if t.nativeW > 0 && t.nativeH > 0 {
@@ -235,6 +235,9 @@ func (r *Renderer) packQuads(p *gfx.FramePacket, uploads *instanceUploads, oldVa
 		r.quadOrder = r.quadOrder[:0]
 		for i := range p.Billboards {
 			q := &p.Billboards[i]
+			if lookOf(p, q).Blend == gfx.ParticleUnseen {
+				continue // heat.go draws it
+			}
 			at := v.View.Mul4x1(q.Position.Vec4(1))
 			if camera.enabled && !camera.contains(at.Vec3().Vec4(quadRadius(q, &v.View))) {
 				continue
@@ -313,7 +316,7 @@ func (p quadPass) Encode(ctx *gfx.PassContext) error {
 	c.BeginPass(p.r.viewPass(ctx))
 	defer c.EndPass()
 	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, t.litGroup)
+	c.SetBindGroup(1, p.r.blendedGroup(t, t.litGroup))
 	c.SetBindGroup(3, p.r.looks.sceneGroup(t))
 	base := len(p.r.order)
 	for _, run := range p.r.quadRuns {

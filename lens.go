@@ -130,7 +130,7 @@ func (r *Renderer) fillLens(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
 	} else {
 		t.lens.measured = false
 	}
-	if l.FStop > 0 && l.FocusDistance > 0 && finite(l.FStop, l.FocusDistance) && !r.low() && v.Proj[5] > 0 {
+	if l.FStop > 0 && l.FocusDistance > 0 && v.Clip == (mgl32.Vec4{}) && finite(l.FStop, l.FocusDistance) && !r.low() && v.Proj[5] > 0 {
 		// The thin lens: the focal length that gives the view's angle on the
 		// sensor, and the disk a point at infinity spreads to.
 		focal := sensor / 2 * v.Proj[5]
@@ -281,20 +281,36 @@ func (p lensPass) defocus(ctx *gfx.PassContext) error {
 // lens. ok is false until everything it needs is built: the view is then
 // shown without its lens.
 func (r *Renderer) lensPost(t *viewTargets) (pipe gfx.PipelineID, group gfx.BindGroupID, ok bool, err error) {
-	if !r.lensOn() || r.frame.Lens[3] > 0 && !t.lens.measured {
+	if !r.lensOn() && !t.look.on || r.frame.Lens[3] > 0 && !t.lens.measured {
 		return 0, 0, false, nil
 	}
 	key := r.tonemapKey(t.outFormat)
-	if r.spatial() {
+	if r.spatial() || t.look.style.on() {
 		key = r.edgeInputKey()
 	}
 	key.Features |= tonemapLens
-	pipe, ok, failed := r.optional(key)
-	if failed {
-		return 0, 0, false, errBuiltinFailed
+	if t.look.on {
+		var failed bool
+		if pipe, ok, failed = r.optional(r.fogLightKey(lookKey(key))); failed {
+			return 0, 0, false, errBuiltinFailed
+		}
+		if ok {
+			if _, err := r.lookGroup(t); err != nil {
+				return 0, 0, false, err
+			}
+			t.look.ready = true
+		} else if !r.lensOn() {
+			return 0, 0, false, nil
+		}
 	}
 	if !ok {
-		return 0, 0, false, nil
+		var failed bool
+		if pipe, ok, failed = r.optional(r.fogLightKey(key)); failed {
+			return 0, 0, false, errBuiltinFailed
+		}
+		if !ok {
+			return 0, 0, false, nil
+		}
 	}
 	l := &t.lens
 	hud := t.surface && r.hud.scale > 0

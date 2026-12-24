@@ -11,7 +11,7 @@ func opticalKey() gfx.PipelineKey {
 // Explicit layers and arbitrary material shaders require their authored
 // ordering. Decide before uploading the frame so every fragment agrees.
 func (r *Renderer) canAccumulate(p *gfx.FramePacket) bool {
-	if r.hasRefractivePanes(2) {
+	if r.hasRefractivePanes(2) || len(p.Volumes) > 0 {
 		return false
 	}
 	for _, b := range r.blended {
@@ -60,6 +60,7 @@ func (r *Renderer) drawOptical(ctx *gfx.PassContext) error {
 		}
 		k := r.materialShape(msh, mat.lit, b)
 		k.Blend = gfx.BlendAdditive
+		k = r.dispersed(k, mat, b.mirrored)
 		pipe, ok, failed := r.readyFor(k, b.mirrored)
 		if failed {
 			c.EndPass()
@@ -70,6 +71,7 @@ func (r *Renderer) drawOptical(ctx *gfx.PassContext) error {
 			continue
 		}
 		c.SetPipeline(pipe)
+		c.SetBindGroup(1, r.groupFor(t, mat, t.transparentGroup))
 		c.SetBindGroup(2, mat.colorGroup(false))
 		mode := drawDirect
 		if r.resident.indirect(b) {
@@ -91,6 +93,7 @@ func (r *Renderer) drawOptical(ctx *gfx.PassContext) error {
 			continue
 		}
 		run.key.SampleCount, run.key.Blend = 0, gfx.BlendAdditive
+		c.SetBindGroup(1, r.blendedGroup(t, t.transparentGroup))
 		c.SetBindGroup(3, r.looks.sceneGroup(t))
 		if err = r.drawQuads(ctx, &run, len(r.order)+int(run.first), run.size); err != nil {
 			c.EndPass()
@@ -119,7 +122,7 @@ func (r *Renderer) drawOptical(ctx *gfx.PassContext) error {
 	c.BeginPass(r.viewPass(ctx))
 	defer c.EndPass()
 	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, t.litGroup)
+	c.SetBindGroup(1, r.blendedGroup(t, t.litGroup))
 	c.SetBindGroup(3, r.looks.sceneGroup(t))
 	for _, run := range r.quadRuns {
 		if run.view == ctx.ViewIndex && run.key.Blend == gfx.BlendAdditive {

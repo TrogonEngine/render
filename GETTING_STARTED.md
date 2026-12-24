@@ -31,6 +31,7 @@ It opens a window with sprites over a 3D scene. Drag a tile with the left button
 | [`null`](null) | The backend that draws nothing, for servers and tests |
 | [`scene2d`](scene2d) | Sprites and tile maps, alone or over a 3D view |
 | [`worldui`](worldui) | Screens on panels in the 3D scene |
+| [`debugdraw`](debugdraw) | Lines and wire shapes in the 3D scene |
 | [`testscene`](testscene) | Shared reference geometry |
 | [`dynamicgi`](dynamicgi) | Moving lights, diffuse probes and a lighting report |
 | [`geometrypages`](geometrypages) | Hierarchical mesh streaming |
@@ -273,6 +274,14 @@ pixel with the hit test at several panel sizes, distances and angles, clicks
 controls through the depth probe and hides one behind a cube. Set
 `TROGON_WORLDUI_OUT` to an existing directory to save the PNGs.
 
+## Outlines and debug lines
+
+`Renderer.SetOutlines` draws a line around selected entities, and
+[debugdraw](debugdraw) draws depth-tested lines, boxes, capsules and other wire
+shapes. See [outlines and debug lines](docs/outlines-and-debug-lines.md).
+
+To draw distant objects as pictures, see [impostors](docs/impostors.md).
+
 ## Screens with glass
 
 [screenui](screenui) draws the screens of a game over its frame, with panes of
@@ -416,6 +425,14 @@ along its +Y.
 | `gfx.fog` | Fog that thins out with height, from the entity's height up. It covers the scene and the sky, glows towards the sun with `Sun`, and particles take it at their own distance. The first one in the world counts. |
 | `gfx.decal` | Projects a material onto what lies in the entity's box, along its -Z. It takes the scene's light and shadows and fades on surfaces turned away from it. |
 | `gfx.lens` | On the camera's entity: auto exposure, vignette, film grain, and depth of field by f-stop and focus distance. |
+| `gfx.air`, `gfx.clouds`, `gfx.fog_volume`, `gfx.sky_optics`, `gfx.aurora` | The atmosphere of a planet, painted clouds, patches of fog, rainbows and halos, and northern lights. See [docs/sky.md](docs/sky.md#in-a-scene). |
+| `gfx.post_volume` | A camera look in a place: exposure, grading, a colour table, lens flare, halation, local exposure and stylised looks. See [docs/camera-looks.md](docs/camera-looks.md). |
+| `gfx.heat_haze` | Hot air that bends the light behind it, over a fire, asphalt or an engine. See [docs/camera-looks.md](docs/camera-looks.md#hot-air). |
+| `gfx.clip_play` | Plays the baked motion of a mesh, for crowds and imported caches. See [docs/ground.md](docs/ground.md#baked-motion-for-crowds). |
+| `gfx.cloth`, `gfx.cloth_collider` | Make a sheet of cloth from the mesh of the entity, and mark the bodies that push it. See [docs/ground.md](docs/ground.md#cloth). |
+| `gfx.tracks`, `gfx.track_source` | Keep footprints and wheel tracks around the camera, and mark what presses them. See [docs/ground.md](docs/ground.md#tracks-in-snow-sand-and-mud). |
+| `gfx.grass`, `gfx.grass_pusher` | Let plants bend away around the camera, and mark what pushes them. See [docs/ground.md](docs/ground.md#grass-that-bends-away). |
+| `gfx.hair_volume` | Let the hair around a head shade itself. See [docs/ground.md](docs/ground.md#hair-that-shades-itself). |
 
 They are also plain fields of the frame packet: `Fog`, `Decals` and `View.Lens`.
 A scene without them renders the same pixels with the same passes as before.

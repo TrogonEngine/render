@@ -1,7 +1,11 @@
 #include "photometry.wgsl"
+#ifdef TROGON_LIGHT_EXTRAS
+#include "light_image.wgsl"
+#endif
 #include "local_shadow_face.wgsl"
 #include "daylight.wgsl"
 #include "cloud_shadow.wgsl"
+#include "fog_grid.wgsl"
 
 // Integrate the shadow footprint of a shaft segment with a symmetric
 // pair of filtered comparisons. Both positions stay inside the segment.
@@ -76,10 +80,50 @@ fn fog_local_visibility(i:u32,p:vec3<f32>,delta:vec3<f32>)->f32 {
     return textureSampleCompareLevel(fog_shadows,fog_compare,uv,i32(frame.counts.w+slot),q.z+frame.shadow.w);
 }
 
+#ifdef TROGON_LIGHT_EXTRAS
+fn fog_moon_cascade(p: vec3<f32>, layer: u32) -> f32 {
+    let clip = frame.moon_cascades[layer] * vec4<f32>(p, 1.0);
+    let uv = vec2<f32>(0.5 + 0.5 * clip.x, 0.5 - 0.5 * clip.y);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || clip.z < 0.0 || clip.z > 1.0) { return 1.0; }
+    return textureSampleCompareLevel(fog_shadows, fog_compare, uv, i32(frame.light_extra.w + layer), clip.z + frame.shadow.y);
+}
+
+// How much of the second directional light reaches a point in the air.
+fn fog_moon_visibility(p: vec3<f32>, view_z: f32) -> f32 {
+    for (var c = 0u; c < u32(frame.moon_dir.w); c++) {
+        if (view_z <= frame.cascade_splits[c]) { return fog_moon_cascade(p, c); }
+    }
+    return 1.0;
+}
+
+// The light of a tube: that of the part of its axis the point sees, from
+// where it is nearest. fillFogLamps leaves its intensity in the colour.
+fn tube_fog(light: Light, i: u32, p: vec3<f32>, eye_ray: vec3<f32>, g: f32) -> vec3<f32> {
+    let to = p - light.position_range.xyz;
+    let half_length = max(length(light.cone.xyz), 1e-3);
+    let axis = light.cone.xyz / half_length;
+    let along = dot(to, axis);
+    let near = to - axis * clamp(along, -half_length, half_length);
+    let d2 = max(0.01, dot(near, near));
+    let f = d2 / (light.position_range.w * light.position_range.w);
+    if (f >= 1.0) { return vec3<f32>(0.0); }
+    let away = max(length(to - axis * along), max(light.cone.w, 0.05));
+    let seen = (atan((half_length - along) / away) + atan((half_length + along) / away)) / (2.0 * half_length * away);
+    let phase = (1.0 - g * g) / pow(max(0.01, 1.0 + g * g + 2.0 * g * dot(eye_ray, near) * inverseSqrt(d2)), 1.5);
+    return fog_local_visibility(i, p, -to) * light.color_shadow.rgb * (light.color_shadow.w * (1.0 - f * f) * (1.0 - f * f) * phase * seen);
+}
+#endif
+
 fn local_fog(p:vec3<f32>,eye_ray:vec3<f32>,g:f32)->vec3<f32>{
     var sum=vec3<f32>(0.0);
     for(var i=0u;i<frame.fog_lamp_count;i++){
         let light=frame.fog_lamps[i];
+#ifdef TROGON_LIGHT_EXTRAS
+        if light.direction_type.w < -0.5 {
+            sum+=tube_fog(light,i,p,eye_ray,g);
+            continue;
+        }
+#endif
         let delta=light.position_range.xyz-p;
         let d2=max(0.01,dot(delta,delta));
         let f=d2/(light.position_range.w*light.position_range.w);
@@ -90,6 +134,17 @@ fn local_fog(p:vec3<f32>,eye_ray:vec3<f32>,g:f32)->vec3<f32>{
             window*=clamp((dot(-dir,light.direction_type.xyz)-light.cone.x)*light.cone.y,0.0,1.0);
         }
         let phase=(1.0-g*g)/pow(max(0.01,1.0+g*g-2.0*g*dot(eye_ray,dir)),1.5);
+#ifdef TROGON_LIGHT_EXTRAS
+        // fillFogLamps adds the picture to the type in 1/256ths. A beam is
+        // smooth along the eye ray: a sixty-fourth of it is sharp enough.
+        let picture=u32(fract(light.direction_type.w)*256.0+0.5);
+        if picture>0u {
+            if window<=0.0 {continue;}
+            sum+=fog_local_visibility(i,p,delta)*light.color_shadow.rgb*projected_image(light,picture,dir,0.03125)*
+                (light.color_shadow.w*window*window*phase*beam_attenuation(light,dir)/max(0.04,d2));
+            continue;
+        }
+#endif
         sum+=fog_local_visibility(i,p,delta)*light.color_shadow.rgb*(light.color_shadow.w*window*window*phase*beam_attenuation(light,dir)/max(0.04,d2));
     }
     return sum;
@@ -104,7 +159,12 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
     let ray = normalize(v.xyz);
     // Rotate the ray into world space without subtracting large camera positions.
     let dir = (vec4<f32>(ray, 0.0) * frame.view).xyz;
+#ifdef CLIPPED_VIEW
+    // Depth 0 lies past infinity here, except in a corner of the image.
+    let scene = length(v.xyz) / max(v.w, 1e-8);
+#else
     let scene = length(v.xyz) / max(abs(v.w), 1e-8);
+#endif
     let mu = clamp(dot(dir, -frame.sun_dir.xyz), -1.0, 1.0);
     var far_air = cloud_bank(dir,scene,jitter);
     // A depth of zero is sky, which already supplies the horizon radiance.
@@ -126,6 +186,17 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
     let g = frame.fog_light.y;
     let phase = (1.0 - g*g) / pow(max(0.01, 1.0 + g*g - 2.0*g*mu), 1.5);
     let sunlight = frame.sun_color.rgb * (frame.fog_light.x * phase);
+#ifdef TROGON_LIGHT_EXTRAS
+    // The moon lights this fog as the sun does, beams included.
+    let moon_mu = dot(dir, -frame.moon_dir.xyz);
+    let moon_beam = frame.sun_shafts.rgb * (0.13 + 0.87 * pow(max(moon_mu, 0.0), 8.0));
+    let moonlight = frame.moon_color.rgb * (frame.fog_light.x * (1.0 - g*g) / pow(max(0.01, 1.0 + g*g - 2.0*g*moon_mu), 1.5));
+    let moonlit = any(frame.moon_color.rgb > vec3<f32>(0.0)) && (frame.fog_light.x > 0.0 || frame.sun_shafts.w > 0.0);
+    if (frame.fog_grid.z > 0.0) {
+        // Volumes in front hide the fog and clouds behind them.
+        far_air = vec4<f32>(far_air.rgb * fog_until(fog_atlas, post_sampler, uv, scene).a, far_air.w);
+    }
+#endif
     let noisy = frame.fog_light.z > 0.0 && frame.fog_noise.w > 0.0;
     let shafts = frame.sun_shafts.w > 0.0;
     let shadowed = frame.sun_dir.w > 0.5 && (frame.fog_light.x > 0.0 || shafts);
@@ -133,7 +204,12 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
     let bounced = any(bounce > vec3<f32>(0.0));
     let height = frame.camera_pos.y-frame.fog_layer.x;
     let falloff = frame.fog_layer.y;
-    if (!noisy && !shadowed && !bounced && frame.fog_lamp_count==0u) {
+#ifdef TROGON_LIGHT_EXTRAS
+    let plain = !moonlit && frame.fog_grid.z <= 0.0;
+#else
+    let plain = true;
+#endif
+    if (plain && !noisy && !shadowed && !bounced && frame.fog_lamp_count==0u) {
         let mean = fog_mean_density((height+dir.y*start)*falloff,(height+dir.y*end)*falloff);
         let t = exp(-frame.air_color.w*mean*(end-start));
         // Keep analytic extinction and approximate the broad shadow at
@@ -275,6 +351,15 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
             source += bounce*mean*mean;
         }
         let through = exp(-density * stride);
+#ifdef TROGON_LIGHT_EXTRAS
+        if (moonlit) {
+            let open = fog_moon_visibility(p, view_depth) * moon_cloud_visibility(p);
+            var glow = moonlight;
+            if (in_beam) { glow += frame.moon_color.rgb * moon_beam * (1.0 - smoothstep(0.63 * range, range, view_depth)); }
+            source += open * glow;
+        }
+        if (frame.fog_grid.z > 0.0) { source *= fog_until(fog_atlas, post_sampler, uv, d).a; }
+#endif
         scatter += trans*(1.0-through)*source;
         trans = trans * through;
         if (edge >= end || trans < 0.001) { break; }

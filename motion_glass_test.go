@@ -9,6 +9,7 @@ import (
 )
 
 func TestMotionGlass(t *testing.T) {
+	sideBySide(t)
 	const w, h = 96, 64
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
 	r, p := s.r, s.p
@@ -58,6 +59,7 @@ func TestMotionGlass(t *testing.T) {
 }
 
 func TestMotionParticles(t *testing.T) {
+	sideBySide(t)
 	const w, h = 96, 64
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
 	p, r := s.p, s.r
@@ -105,6 +107,7 @@ func TestMotionParticles(t *testing.T) {
 }
 
 func TestOverlappingMotion(t *testing.T) {
+	sideBySide(t)
 	const w, h = 64, 64
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, DisableRayTracing: true})
 	d := defaultMaterialDesc()

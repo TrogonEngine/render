@@ -52,6 +52,7 @@ func decalLayout() []gfx.VertexBufferLayout {
 // optional is ready for a pipeline that few scenes need: the first use
 // requests it in the background, and the frame goes without meanwhile.
 func (r *Renderer) optional(key gfx.PipelineKey) (id gfx.PipelineID, ok, failed bool) {
+	key, _ = r.readyLight(key)
 	if _, st := r.cache.state(key); st == pipeMissing {
 		r.cache.Request(key)
 		r.incomplete = true

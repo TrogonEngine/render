@@ -356,6 +356,11 @@ func blendState(b gfx.BlendMode) *gputypes.BlendState {
 		one := gputypes.BlendComponent{SrcFactor: gputypes.BlendFactorOne, DstFactor: gputypes.BlendFactorOne,
 			Operation: gputypes.BlendOperationAdd}
 		s = gputypes.BlendState{Color: one, Alpha: one}
+	case gfx.BlendMultiply:
+		s.Color = gputypes.BlendComponent{SrcFactor: gputypes.BlendFactorDst, DstFactor: gputypes.BlendFactorZero,
+			Operation: gputypes.BlendOperationAdd}
+		s.Alpha = gputypes.BlendComponent{SrcFactor: gputypes.BlendFactorDstAlpha, DstFactor: gputypes.BlendFactorZero,
+			Operation: gputypes.BlendOperationAdd}
 	default:
 		return nil
 	}

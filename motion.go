@@ -93,8 +93,8 @@ func (s *motionStream) add(r *Renderer, p *gfx.FramePacket, in *gfx.Instance, lo
 	s.next[in.MotionID] = motionPose{record: uint32(len(s.data) / motionStride), blended: mat.blend, bend: mat.wind, model: in.Transform, mesh: in.Mesh, submesh: in.Submesh, lod: lod, palette: palette, morph: shape}
 	prev := s.last[in.MotionID]
 	valid := prev.blended == mat.blend && prev.bend == mat.wind && prev.mesh == in.Mesh && prev.submesh == in.Submesh && prev.lod == lod
-	if d := m.deformation; d != nil && d.GPU() {
-		if err := s.snapshots.track(r, d, m.vbuf); err != nil {
+	if m.snapshots(r) {
+		if err := s.snapshots.track(r, in.Mesh, m); err != nil {
 			return err
 		}
 		valid = valid && s.snapshots.meshes[in.Mesh].ready

@@ -358,6 +358,10 @@ func (s *feedbackPipeline) observe(p *gfx.FramePacket, animated bool) {
 		prev.Morphs = append(prev.Morphs[:0], p.Morphs...)
 		changed = true
 	}
+	if len(p.Plays) != 0 && prev.PlaySeconds != p.PlaySeconds || !slices.Equal(prev.Plays, p.Plays) {
+		prev.Plays, prev.PlaySeconds = append(prev.Plays[:0], p.Plays...), p.PlaySeconds
+		changed = true
+	}
 	if changed {
 		prev.Revision = p.Revision
 		prev.Environment.Wind = p.Environment.Wind

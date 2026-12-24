@@ -42,8 +42,10 @@ func effectiveRange(l *gfx.Light) float32 {
 	return float32(math.Sqrt(float64(max(l.Intensity*m, 0) * 100)))
 }
 
-// isArea reports whether a light is a rectangle or a disc.
-func isArea(l *gfx.Light) bool { return l.Type == gfx.LightRect || l.Type == gfx.LightDisc }
+// isArea reports whether a light is a rectangle, a disc or a tube.
+func isArea(l *gfx.Light) bool {
+	return l.Type == gfx.LightRect || l.Type == gfx.LightDisc || l.Type == gfx.LightTube
+}
 
 // minAreaSide is the smallest side of an area light, in metres: smaller
 // ones shine as that.
@@ -51,7 +53,8 @@ const minAreaSide = 1e-3
 
 // areaFrame returns an area light's front normal and its half sides: the
 // rectangle's right and up axes times half its width and height, or the
-// disc's two axes times its radius.
+// disc's two axes times its radius. A tube's right runs to its tip and its
+// up is its radius: it is at least as long as it is thick.
 func areaFrame(l *gfx.Light) (front, right, up mgl32.Vec3) {
 	front = mgl32.Vec3{0, -1, 0}
 	if l.Direction.Len() > 0 {
@@ -70,6 +73,8 @@ func areaFrame(l *gfx.Light) (front, right, up mgl32.Vec3) {
 	w, h := max(l.Width, minAreaSide)/2, max(l.Height, minAreaSide)/2
 	if l.Type == gfx.LightDisc {
 		h = w
+	} else if l.Type == gfx.LightTube {
+		w = max(w, h)
 	}
 	return front, right.Mul(w), up.Mul(h)
 }
@@ -122,12 +127,13 @@ func (r *Renderer) selectLights(lights []gfx.Light, eye mgl32.Vec3, picked []uin
 
 // fillViewFrame fills the frame uniform of a view (r.frameData) and the
 // view's shadow casters.
-func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
+func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets, view int) {
 	f := &r.frame
 	*f = gpuFrame{}
-	vp := v.Proj.Mul4(v.View)
+	proj := clippedProj(v)
+	vp := proj.Mul4(v.View)
 	t.frustum = cameraFrustum(vp, false)
-	fogSources := r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
+	fogSources := r.fillCamera(p, v.View, proj, t.w, t.h, t.bw, t.bh)
 	if r.cfg.OrderIndependentTransparency && r.canAccumulate(p) {
 		f.OpticalBlend = 1
 	}
@@ -153,7 +159,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	}
 	// Ray tracing replaces SSAO, contact shadows and sun shadow maps: its
 	// resolve writes the AO map.
-	t.rtOn = r.rt.on
+	t.rtOn = r.rt.on && t.role != roleScene
 	if t.rtOn {
 		f.Soft[1], f.Soft[3], f.Env[3] = 0, 1, 1
 		if t.indirect.on {
@@ -161,6 +167,8 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		}
 		t.aoOn = true
 	}
+	r.shadeCapsules(t)
+	r.shadePlumes(v, t)
 	if t.surface && r.hud.scale > 0 {
 		f.Hud = r.hud.rect(t.nativeW, t.nativeH)
 		f.HudOpacity = r.hud.opacity
@@ -177,7 +185,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		}
 		f.Post = mgl32.Vec4{min(max(s, 0), 1), 1 / float32(t.bloomN), float32(t.bloomUsed[0][0]), float32(t.bloomUsed[0][1])}
 	}
-	if r.sunShadows(p) && !t.rtOn {
+	t.moon.cascades = 0
+	sun, moon := r.sunShadows(p) && !t.rtOn, r.moonShadows(p) && r.moon.layers > 0
+	if sun {
 		r.fitCascades(p, v, t)
 		if shafts := fogRGB(p.Environment.Fog.SunShafts); f.AirColor[3] > 0 && shafts != (mgl32.Vec3{}) {
 			end := f.CascadeSplits[t.cascades-1]
@@ -185,6 +195,14 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 				end = min(end, limit)
 			}
 			f.SunShafts = shafts.Vec4(end)
+		}
+	}
+	if moon {
+		if !sun {
+			r.fitSlices(v, p.Moon.ShadowDistance, t)
+		}
+		if err := r.fitMoon(p, t); err != nil {
+			r.log.Warn("render: the second directional light has no shadows", "err", err)
 		}
 	}
 	if t.volume.pipe != 0 {
@@ -246,7 +264,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 					r.stats.Lights.ShadowOverflow++
 				}
 			}
-			if slot >= 0 && !r.cfg.VirtualShadows && l.Volumetric > 0 && !isArea(l) {
+			if slot >= 0 && !r.cfg.VirtualShadows && inFog(l) {
 				for j := uint32(0); j < f.FogLampCount; j++ {
 					if fogSources[j] == int(i) {
 						f.FogSlots[j/4][j%4] = uint32(slot) + 1
@@ -300,7 +318,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		}
 	}
 	r.fillProbes(p)
-	if r.temporal() {
+	if t.role == roleScene {
+		r.portalJitter(f, view)
+	} else if r.temporal() {
 		if r.fidelity != nil {
 			f.TemporalUpscale = 2
 			if r.fidelity.linear {
@@ -328,6 +348,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		}
 	}
 
+	t.fogVolumes.fillFrame(r, v)
+	r.clouds.fillFrame(f, r.strikes.moon)
+	f.FlashInfo, f.Flashes = r.strikes.flashes()
 	f.Encode(r.frameData[:])
 }
 
@@ -348,11 +371,18 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	}
 	f.SunDir = dir.Vec4(0)
 	f.SunColor = p.Sun.Color.Vec4(p.Sun.Ambient)
+	f.LightExtra[0] = r.shared.images.offset
+	f.LightExtra[1] = uint32(unshared(p.Sun.Channels))
+	fillMoon(f, p)
 	fillDaylight(f, &p.Environment)
+	r.air.fillFrame(f, p)
 	fillFog(f, p.Environment.Fog)
 	fillWeather(f, p.Environment.Wind, p.Environment.Clouds)
 	fillClimate(f, p.Environment.Climate)
 	f.SmokeBox, f.SmokeSide = r.shared.smoke.box, uint32(r.cfg.SmokeGrid)
+	f.TrailArea, f.TrailInfo, f.TrailLook = r.trails.place()
+	r.grass.fill(f)
+	f.HairInfo = r.hair.place()
 	g := &r.shared.ground
 	f.GroundOffset = g.offset
 	f.GroundPatch, f.Storms, f.Precipitation = g.patch, g.cells, g.precipitation
@@ -384,7 +414,11 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	if r.low() {
 		limit = min(limit, 4)
 	}
-	return fillFogLamps(f, p.Lights, limit)
+	var reach float32
+	if r.fogVolumes.on {
+		reach = r.fogVolumes.reach
+	}
+	return fillFogLamps(f, p.Lights, limit, reach)
 }
 
 // fillProbes writes the packet's room probes into r.frame. A probe not
@@ -417,8 +451,11 @@ func (r *Renderer) fillProbes(p *gfx.FramePacket) {
 // colour the radiance that makes it as bright, straight in front, as a
 // point light of its intensity: pi * intensity / area, in the units where
 // a light's colour is what a white surface facing it reflects. Its shadow
-// slot is its front's, the back's the next (areaFaces).
+// slot is its front's, the back's the next (areaFaces). A tube light is a
+// two-sided rectangle with a mark (tube_geometry.wgsl) and its area is that
+// of its outline from the side.
 func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
+	slot += float32(l.Image) / 128
 	g.PositionRange = l.Position.Vec4(effectiveRange(l))
 	if isArea(l) {
 		front, right, up := areaFrame(l)
@@ -427,12 +464,16 @@ func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 		if l.Type == gfx.LightDisc {
 			typ, area = 4, math.Pi*right.Len()*right.Len()
 		}
-		if l.TwoSided {
+		if l.Type == gfx.LightTube {
+			r := up.Len()
+			typ, area = 3.25, 4*(right.Len()-r)*r+math.Pi*r*r
+		} else if l.TwoSided {
 			typ++
 		}
 		g.DirectionType = front.Vec4(typ)
 		g.ColorShadow = l.Color.Mul(l.Intensity * math.Pi / area).Vec4(slot)
 		g.Cone = right.Vec4(up.Len())
+		g.DirectionType[3] += float32(unshared(l.Channels)) / 1024
 		return
 	}
 	dir := lightAxis(l)
@@ -440,7 +481,7 @@ func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 	if l.Type == gfx.LightSpot {
 		typ = 1
 	}
-	g.DirectionType = dir.Vec4(typ)
+	g.DirectionType = dir.Vec4(typ + float32(unshared(l.Channels))/1024)
 	g.ColorShadow = l.Color.Mul(l.Intensity).Vec4(slot)
 	co, invSpan := photometry.SpotFalloff(l)
 	packed := photometry.Pack(l)
@@ -494,7 +535,7 @@ func slotsOf(l *gfx.Light) int {
 			return 5
 		}
 		return 1
-	case isArea(l):
+	case isArea(l) && l.Type != gfx.LightTube:
 		return areaFaces(l)
 	}
 	return 6
@@ -537,6 +578,7 @@ func (r *Renderer) lightSlots(l *gfx.Light, t *viewTargets) {
 	eachLightFace(l, func(vp mgl32.Mat4, params mgl32.Vec4) {
 		t.shadowVP[r.cascades()+t.slots] = vp
 		t.shadowReach[r.cascades()+t.slots] = l.Position.Vec4(lightReach(l))
+		t.shadowSkip[r.cascades()+t.slots] = unshared(l.Channels)
 		r.frame.Slots[t.slots] = vp
 		r.frame.SlotParams[t.slots] = params
 		t.slots++
@@ -551,7 +593,9 @@ func eachLightFace(l *gfx.Light, emit func(mgl32.Mat4, mgl32.Vec4)) {
 	add := func(vp mgl32.Mat4, a, b, fl float32) {
 		emit(vp, mgl32.Vec4{a, b, fl / 2, max(radius, 0)})
 	}
-	if isArea(l) {
+	if l.Type == gfx.LightTube {
+		radius = areaRadius(l)
+	} else if isArea(l) {
 		// A perspective from the centre, softened by the light's size.
 		front, _, _ := areaFrame(l)
 		radius = areaRadius(l)
@@ -605,11 +649,9 @@ func (r *Renderer) ambientOcclusion(p *gfx.FramePacket) bool {
 	return !r.low() && !r.opts.noAO && !p.Environment.NoAO
 }
 
-// fitCascades splits the view's shadow distance into the sun's cascades
-// (practical split), fits each slice in a sphere, and snaps its shadow
-// projection to whole texels so shadows do not shimmer as the camera
-// moves.
-func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
+// fitSlices splits the view's shadow distance into cascades (practical
+// split) and fits each slice in a sphere: its centre, and its radius in w.
+func (r *Renderer) fitSlices(v *gfx.View, far float32, t *viewTargets) {
 	f := &r.frame
 	n := r.cascades()
 	pr := v.Proj
@@ -617,14 +659,13 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 	if pr[11] == -1 && pr[10] == 0 && pr[14] > 0 { // PerspectiveReverseZ
 		near = pr[14]
 	}
-	far := p.Sun.ShadowDistance
 	if far <= 0 {
 		far = defaultShadowTo
 	}
 	far = max(far, near*2)
 	tanX, tanY := 1/pr[0], 1/pr[5]
+	offX, offY := pr[8]*tanX, pr[9]*tanY // of a projection off its axis
 	invView := v.View.Inv()
-	dir := p.Sun.Direction.Normalize()
 	size := float32(r.cfg.ShadowSize)
 	prev, start := near, near
 	for c := range n {
@@ -641,7 +682,7 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 				d = split
 			}
 			sx, sy := float32(k&1*2-1), float32(k>>1&1*2-1)
-			w := invView.Mul4x1(mgl32.Vec4{sx * tanX * d, sy * tanY * d, -d, 1})
+			w := invView.Mul4x1(mgl32.Vec4{sx*tanX*d + offX*d, sy*tanY*d + offY*d, -d, 1})
 			corners[k] = w.Vec3()
 			center = center.Add(corners[k])
 		}
@@ -651,10 +692,7 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 			radius = max(radius, cr.Sub(center).Len())
 		}
 		radius = float32(math.Ceil(float64(radius)*16)) / 16
-		vp := sunMatrix(center, dir, radius, size)
-		t.shadowVP[c] = vp
-		t.shadowReach[c] = mgl32.Vec4{}
-		f.Cascades[c] = vp
+		t.slices[c] = center.Vec4(radius)
 		f.CascadeSplits[c] = split
 		f.CascadeTexel[c] = 2 * radius / size
 		f.CascadeDepth[c] = 2*radius + shadowBackoff
@@ -669,6 +707,21 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 			start -= (split - prev) * cascadeOverlap
 		}
 		prev = split
+	}
+}
+
+// fitCascades fits the sun's projections to the view's slices, each snapped
+// to whole texels, so that shadows do not shimmer as the camera moves.
+func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
+	r.fitSlices(v, p.Sun.ShadowDistance, t)
+	f, n := &r.frame, r.cascades()
+	dir := p.Sun.Direction.Normalize()
+	for c, s := range t.slices[:n] {
+		vp := sunMatrix(s.Vec3(), dir, s[3], float32(r.cfg.ShadowSize))
+		t.shadowVP[c] = vp
+		t.shadowReach[c] = mgl32.Vec4{}
+		t.shadowSkip[c] = unshared(p.Sun.Channels)
+		f.Cascades[c] = vp
 	}
 	t.cascades = n
 	f.Counts[1] = uint32(n)

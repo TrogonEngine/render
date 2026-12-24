@@ -30,6 +30,11 @@ type OceanConfig struct {
 	CellSize                     float32
 	Grid                         int
 	Radius, Amplitude, WindAngle float32 // wind angle in radians in XZ
+	// Sea replaces the eight swells with a whole spectrum of waves, computed
+	// on the GPU, that follows a wind speed and fetch. Amplitude scales its
+	// waves and WindAngle turns them. It needs Vulkan, DX12 or Metal:
+	// elsewhere NewOcean returns gfx.ErrUnsupported.
+	Sea *SeaConfig
 }
 
 // OceanFrame positions the surface in packet space. Origin is the absolute
@@ -78,6 +83,11 @@ type Ocean struct {
 	live          liveGeometry
 	waves         [waveCount]swell
 	columns       [][waveCount]wavePhase
+
+	sea     *oceanSea  // nil without OceanConfig.Sea
+	place   [2]float64 // absolute centre of the last Append
+	seconds float64
+	calm    float32
 }
 
 const oceanShader = "trogon.ocean"
@@ -95,7 +105,7 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 	if cfg.Radius == 0 {
 		cfg.Radius = 2500
 	}
-	if cfg.Amplitude == 0 && cfg.CellSize == 0 {
+	if cfg.Amplitude == 0 && (cfg.CellSize == 0 || cfg.Sea != nil) {
 		cfg.Amplitude = 1
 	}
 	if cfg.ReflectionSize != 0 && (cfg.ReflectionSize < 64 || cfg.ReflectionSize > 4096) {
@@ -113,6 +123,13 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 			return nil, err
 		}
 		r.oceanRegistered = true
+	}
+	var sea *Sea
+	if cfg.Sea != nil {
+		var err error
+		if sea, err = newSea(*cfg.Sea, cfg.WindAngle, cfg.Amplitude); err != nil {
+			return nil, err
+		}
 	}
 	n := (cfg.Grid + 1) / 2
 	width := n*2 + 1
@@ -134,7 +151,9 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 		o.waves[j] = swell{math.Cos(a), math.Sin(a), k, speed, h, band.phase, ls, lc}
 		steepness += k * h
 	}
-	if steepness > 0 {
+	if sea != nil {
+		o.waves = [waveCount]swell{}
+	} else if steepness > 0 {
 		o.chop = min(1.15, .93/steepness)
 	}
 	// Power spacing concentrates samples around the camera. Keep the same
@@ -180,10 +199,22 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 		}
 		target, planar = mirror.color, mirrorScale
 	}
+	program, features := oceanShader, []string(nil)
+	if sea != nil {
+		msh, _ := r.meshes.Get(meshHandle(o.mesh))
+		if o.sea, err = r.newOceanSea(sea, msh, width, o.axis[width-1]); err != nil {
+			if mirror != nil {
+				mirror.free(r)
+			}
+			return nil, errors.Join(err, r.DestroyMesh(o.mesh), r.DestroyTexture(o.detail))
+		}
+		msh.sea = o.sea
+		program, features = seaShader, []string{"TROGON_SEA"}
+	}
 	// Ocean packs wind, wave amplitude and the planar projection scale
 	// in the four base-colour channels of its custom material.
 	o.mat, err = r.CreateMaterial(&gfx.MaterialDesc{
-		Shader: oceanShader, Label: "ocean", NoCastShadows: true,
+		Shader: program, Features: features, Label: "ocean", NoCastShadows: true,
 		Textures: gfx.MaterialTextures{Normal: o.detail, BaseColor: target},
 		Params:   gfx.MaterialParams{BaseColor: mgl32.Vec4{float32(o.wind[0]), float32(o.wind[1]), min(cfg.Amplitude, 2), planar}, Roughness: 1},
 	})
@@ -195,6 +226,9 @@ func (r *Renderer) NewOcean(cfg OceanConfig) (*Ocean, error) {
 	}
 	mat, _ := r.material(o.mat)
 	mat.mirror = mirror
+	if o.sea != nil {
+		mat.extra = o.sea.surfaceGroup
+	}
 	return o, nil
 }
 
@@ -221,12 +255,23 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 	// Separate wave phase into X and Z components. The grid needs
 	// only two sin/cos evaluations per axis sample per wave.
 	for i, w := range o.waves {
+		if o.sea != nil {
+			break
+		}
 		phase := math.Remainder(((float64(c[0])+f.Origin[0])*w.x+(float64(c[2])+f.Origin[1])*w.z)*w.k+w.phase-f.Seconds*w.speed, math.Pi*2)
 		for col, x := range o.axis {
 			a := &o.columns[col][i]
 			a.sin, a.cos = math.Sincos(float64(x)*w.x*w.k + phase)
 		}
 	}
+	place, seconds, calm := o.place, o.seconds, o.calm
+	o.place, o.seconds, o.calm = [2]float64{float64(c[0]) + f.Origin[0], float64(c[2]) + f.Origin[1]}, f.Seconds, f.Calm
+	uploaded := false
+	defer func() {
+		if !uploaded {
+			o.place, o.seconds, o.calm = place, seconds, calm // still the surface that HeightAt reads
+		}
+	}()
 	// Preserve the last successful upload for readers if the next write
 	// fails. A raster-only surface needs no separate published copy.
 	if o.scratch == nil {
@@ -248,13 +293,19 @@ func (o *Ocean) Append(p *gfx.FramePacket, f OceanFrame) error {
 	if err := o.r.dev.WriteBuffer(m.vbuf, 0, o.scratch); err != nil {
 		return err
 	}
+	if o.sea != nil {
+		if err := o.sea.raise(o.r, f, uint32(len(o.axis)*len(o.axis))); err != nil {
+			return err
+		}
+		o.sea.host(o)
+	}
 	if m.ripples != nil {
 		if err := m.ripples.advance(o.r, f); err != nil {
 			return err
 		}
 	}
 	o.data, o.scratch = o.scratch, o.data
-	o.center, o.uploaded = c, true
+	o.center, o.uploaded, uploaded = c, true, true
 	o.live.data = o.data
 	o.live.publish(o.r, o.mesh, m.vbuf, true)
 	// Project the absolute centre in double precision. The detail layers
@@ -344,7 +395,7 @@ func (o *Ocean) rows(f OceanFrame, start, end int) {
 			var y, dx, dz, sx, sz, xx, zz, xz, trail float64
 			r2 := float64(x*x + z*z)
 			amount := float64(min(1, max(.025, .14+depth*.53))) * max(0, 1-r2/110000)
-			if amount > 0 {
+			if amount > 0 && o.sea == nil {
 				for i, w := range waves {
 					a, b := o.columns[col][i], row[i]
 					s, co := a.sin*b.cos+a.cos*b.sin, a.cos*b.cos-a.sin*b.sin
@@ -389,7 +440,19 @@ func (o *Ocean) rows(f OceanFrame, start, end int) {
 			// stays against the hull as individual wave crests pass it.
 			edge := float32(3)
 			if f.Waterline != nil {
+				if o.sea != nil {
+					// Vertices far from the hull keep the open sea's value.
+					if e := f.Waterline(px, pz); e > 3+2*float32(o.sea.height) {
+						dx, dz = 0, 0
+					} else {
+						d := o.sea.shift(o, x, z, depth+level-c[1])
+						dx, dz = float64(d[0]), float64(d[2])
+					}
+				}
 				edge = min(edge, max(-3, f.Waterline(px+float32(dx), pz+float32(dz))))
+				if o.sea != nil {
+					dx, dz = 0, 0 // the GPU moves the vertex
+				}
 			}
 			v := [12]float32{x + float32(dx), float32(y), z + float32(dz), float32(nx), float32(det), float32(nz), depth, level - c[1], float32(trail), x, z, edge}
 			putFloats(o.scratch[k:], v[:])
@@ -400,12 +463,17 @@ func (o *Ocean) rows(f OceanFrame, start, end int) {
 
 // HeightAt samples the last CPU ocean in packet space. Floating objects
 // follow shoaling, channels and wakes. Optional GPU ripple detail is visual.
-// Returns false outside the mesh or before the first Append.
+// Returns false outside the mesh or before the first Append. A wind sea
+// answers from the CPU's copy of its waves without those shorter than a metre.
 func (o *Ocean) HeightAt(x, z float32) (float32, bool) {
 	if !o.uploaded || o.r == nil || o.r.closed {
 		return 0, false
 	}
 	x, z = x-o.center[0], z-o.center[2]
+	if o.sea != nil {
+		y, ok := o.seaHeight(x, z)
+		return o.center[1] + y, ok
+	}
 	// Horizontal displacement is bounded by the sum of wave amplitudes.
 	var bound float32
 	for _, w := range o.waves {

@@ -38,7 +38,7 @@ func (r *Renderer) joinDepth(p *gfx.FramePacket, prev *batch, b batch) bool {
 	}
 	for k := range b.count {
 		a, d := &p.Instances[r.order[prev.first+k]], &p.Instances[r.order[b.first+k]]
-		if a.Transform != d.Transform || a.Palette != d.Palette || b.morphed && a.Morphs != d.Morphs {
+		if a.Transform != d.Transform || a.Palette != d.Palette || a.Channels != d.Channels || b.morphed && (a.Morphs != d.Morphs || a.Play != d.Play) {
 			return false
 		}
 	}

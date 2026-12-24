@@ -5,6 +5,7 @@ import (
 
 	"github.com/trogonengine/core/contracts/assets"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render"
 	"github.com/trogonengine/render/virtualtexture"
 )
 
@@ -51,8 +52,10 @@ type meshEntry struct {
 	logged  bool
 	// mats is each submesh's default material, from the mesh asset; the
 	// zero GUID is the renderer's default material.
-	mats   []uuid.UUID
-	morphs meshMorphs
+	mats     []uuid.UUID
+	morphs   meshMorphs
+	clips    meshClips
+	capsules fittedCapsules
 }
 
 // Optional extension of gfx.Renderer. Simple renderers can continue to
@@ -110,6 +113,20 @@ func (p *Plugin) renderer(r gfx.Renderer) {
 		e.retry = uploadRetry{}
 		e.id, e.rev, e.tex = 0, 0, gfx.MaterialTextures{}
 	}
+	p.cloths.forget()
+	clear(p.screenPictures)
+	for _, f := range p.films {
+		f.screen, f.mat, f.failed = nil, 0, false
+	}
+	for _, e := range p.clips {
+		clear(e.frames) // they went with the device
+	}
+	for _, e := range p.skies.tables {
+		e.rev, e.set = 0, false
+	}
+	for _, i := range p.impostors {
+		i.image, i.stamp = render.Impostor{}, 0
+	}
 	p.resetShaders()
 }
 
@@ -136,7 +153,7 @@ func (p *Plugin) refresh() bool {
 	for g, e := range p.materials {
 		changed = p.updateMaterial(g, e) || changed
 	}
-	return changed
+	return p.finishBake() || changed
 }
 
 // meshFor returns the upload entry for a mesh GUID, requesting the mesh
@@ -303,6 +320,7 @@ func (p *Plugin) updateMesh(g uuid.UUID, e *meshEntry) bool {
 	e.skinned, e.joints = len(data.Skin) > 0, joints
 	e.id, e.logged, e.rev, e.retry = id, false, rev, uploadRetry{}
 	e.morphs.load(m)
+	e.clips.load(m)
 	if p.cfg.MotionRadius == 0 {
 		e.motion = meshBounds(&data, joints)
 	}

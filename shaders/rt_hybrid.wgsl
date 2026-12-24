@@ -95,13 +95,14 @@ fn shade_ray(hit: Hit, hp: vec3<f32>, rd: vec3<f32>, cell: vec2<u32>, receiver: 
     var hn = mapped_hit_normal(hit);
     if (dot(hn, rd) > 0.0) { hn = -hn; }
     let albedo = rt_instances[hit.inst].albedo.rgb * ray_map(hit,7u,1u) * surface_color(hit).rgb;
+    let hit_rough = take_surface(rt_instances[hit.inst].albedo.w);
     let to_sun = -frame.sun_dir.xyz;
     var lit = 0.0;
     let nl = dot(hn, to_sun);
-    if (nl > 0.0) {
+    if (nl > 0.0 && hit_shares(frame.light_extra.y)) {
         lit = nl * cloud_visibility(hp) * visibility(hp + hn * 0.01, normalize(to_sun), RT_FAR, false);
     }
-    var light = frame.sun_color.rgb * lit + reflected_ambient(hp, hn)*ray_map(hit,11u,8u).r;
+    var light = hit_moon(hp, hn) + frame.sun_color.rgb * lit + reflected_ambient(hp, hn)*ray_map(hit,11u,8u).r;
     if (reuse && frame.reservoir_bank != 0u && frame.ray_light_count > 8u) {
         light += sample_lights(cell, receiver, hit.inst, hp, hn, -rd);
     } else {
@@ -113,6 +114,6 @@ fn shade_ray(hit: Hit, hp: vec3<f32>, rd: vec3<f32>, cell: vec2<u32>, receiver: 
     let mr = ray_map(hit,9u,2u);
     let metallic = emission.w * mr.b;
     let color = emission.rgb * ray_map(hit,8u,16u) + albedo * (1.0 - metallic) * light;
-    let gloss = 1.0-smoothstep(0.05,0.25,rt_instances[hit.inst].albedo.w*mr.g);
+    let gloss = 1.0-smoothstep(0.05,0.25,hit_rough*mr.g);
     return RaySurface(color,albedo*(metallic*gloss),hn);
 }

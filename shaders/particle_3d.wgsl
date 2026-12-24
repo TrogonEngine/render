@@ -8,6 +8,9 @@
 #include "particle_scene.wgsl"
 #include "pbr.wgsl"
 #include "fog.wgsl"
+#ifdef TROGON_LIGHT_EXTRAS
+#include "air_media.wgsl"
+#endif
 #include "particle.wgsl"
 #include "particle_atlas.wgsl"
 
@@ -224,6 +227,32 @@ fn area_particle_light(k: u32, world: vec3<f32>, n: vec3<f32>, scatter: f32, spi
     return lights[k].color_shadow.rgb * atten;
 }
 
+#ifdef TROGON_LIGHT_EXTRAS
+// tube_particle_light is the same for the tube light k, whose outline
+// narrows to its round end as it turns towards the particle.
+fn tube_particle_light(k: u32, world: vec3<f32>, n: vec3<f32>, scatter: f32, spin: vec2<f32>) -> vec3<f32> {
+    let at = lights[k].position_range;
+    let to = world - at.xyz;
+    let tube = lights[k].cone;
+    let t = tube_facing(to, tube.xyz, tube.w);
+    let f = t.past / (at.w * at.w);
+    if (f >= 1.0) {
+        return vec3<f32>(0.0);
+    }
+    let away = inverseSqrt(t.past);
+    let side = length(cross(to, tube.xyz)) / (length(tube.xyz) * max(length(to), 1e-4));
+    let straight = max(length(tube.xyz) - tube.w, 0.0);
+    let area = 4.0 * straight * tube.w * side + 3.14159265 * tube.w * tube.w;
+    let window = 1.0 - f * f;
+    var atten = scattered(n, -t.end * away, scatter) * window * window * area / (3.14159265 * max(t.past, 0.04));
+    let slot = lights[k].color_shadow.w;
+    if (atten > 0.0 && slot >= 0.0) {
+        atten = atten * slot_shadow(u32(slot) + local_shadow_face(to, vec4<f32>(0.0), 0.0), world, n, length(to), spin);
+    }
+    return lights[k].color_shadow.rgb * atten;
+}
+#endif
+
 // particle_light is the light a white particle reflects at world.
 fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos: vec2<f32>) -> vec3<f32> {
     var intensity = frame.env.x;
@@ -246,6 +275,12 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
     if (sun > 0.0) {
         sum = sum + frame.sun_color.rgb * (sun * sun_shadow(world, n, view_dist, spin));
     }
+#ifdef TROGON_LIGHT_EXTRAS
+    let moon = scattered(n, -frame.moon_dir.xyz, scatter);
+    if (moon > 0.0) {
+        sum = sum + moon_light(world, n, view_dist, spin) * moon;
+    }
+#endif
     let cl = clusters[cluster_of(pos, view_dist)];
     var left=select(1024u,frame.pixel_lights,frame.pixel_lights>0u);
     for (var words = cl.y; words != 0u && left>0u; words = words & (words - 1u)) {
@@ -254,6 +289,13 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
             left--;
             let k = word * 32u + firstTrailingBit(bits);
             let at = lights[k].position_range;
+#ifdef TROGON_LIGHT_EXTRAS
+            if (!shares_channel(light_unshared(k))) { continue; }
+            if (is_tube(lights[k].direction_type.w)) {
+                sum = sum + tube_particle_light(k, world, n, scatter, spin);
+                continue;
+            }
+#endif
             if (lights[k].direction_type.w > 1.5) {
                 sum = sum + area_particle_light(k, world, n, scatter, spin);
                 continue;
@@ -277,6 +319,14 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
                 slot = slot + f32(local_shadow_face(-d, spot, lights[k].cone.x));
                 atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
             }
+#ifdef TROGON_LIGHT_EXTRAS
+            let picture = light_picture(k);
+            if (picture > 0u) {
+                atten = max(atten, 0.0);
+                sum = sum + lights[k].color_shadow.rgb * projected_image(lights[k], picture, dir, picture_pixel(world, sqrt(dist2))) * atten;
+                continue;
+            }
+#endif
             sum = sum + lights[k].color_shadow.rgb * max(atten, 0.0);
         }
     }
@@ -349,6 +399,9 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
     return vec4<f32>(prior_ndc.xy-now,prior_ndc.z,tag);
 #endif
 #else
+#ifdef TROGON_LIGHT_EXTRAS
+    color = in_air(color, select(select(1.0, alpha, premultiplied), 0.0, additive), in.world);
+#endif
     if (frame.fog.x > 0.0) {
         // What an additive particle is laid over has its fog already.
         let ray = in.world - frame.camera_pos.xyz;
@@ -359,6 +412,9 @@ fn fs_main(in: QuadOut) -> @location(0) vec4<f32> {
         }
         color = mix(color, through, fog_cover(dir, length(ray)));
     }
+#ifdef TROGON_LIGHT_EXTRAS
+    color = in_volumes(color, select(select(1.0, alpha, premultiplied), 0.0, additive), in.world);
+#endif
     if (frame.optical_blend != 0u && !additive) {
         if (premultiplied) { color /= max(alpha, 0.00001); }
         return optical_weight(color, alpha);

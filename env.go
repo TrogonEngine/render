@@ -127,9 +127,9 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 		sky = skyOf(p)
 	}
 	period := uint64(p.Environment.SkyRefreshFrames)
-	animated := asset == nil && period > 1 && p.Environment.Daylight.SunRadius > 0
+	animated := asset == nil && period > 1 && (p.Environment.Daylight.SunRadius > 0 || r.air.on || r.clouds.on || r.aurora.on)
 	due := !animated || r.stats.Frames+1-s.envFrame >= period
-	if !s.envReady || asset != s.envIBL || sky != s.envSky && due {
+	if !s.envReady || asset != s.envIBL || (r.skyChanged(sky) || asset == nil && (!r.clouds.stamp.near(&r.clouds.captured) || !r.optics.stamp.near(&r.optics.captured) || !r.aurora.stamp.near(&r.aurora.captured))) && due {
 		switchingIBL := asset != nil || s.envIBL != nil
 		if asset != nil {
 			if err := r.uploadIBL(asset); err != nil {
@@ -149,6 +149,7 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 				if err := r.dev.WriteTexture(s.brdf, 0, 0, s.defaultBRDF); err != nil {
 					return fmt.Errorf("render: restore procedural BRDF: %w", err)
 				}
+				s.brdfVersion++
 			}
 			captures.sky = true
 		}
@@ -162,7 +163,13 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 				}
 			}
 		}
-		s.envReady, s.envSky, s.envIBL = true, sky, asset
+		s.envReady, s.envSky, s.envIBL, r.air.captured = true, sky, asset, r.air.stamp
+		r.clouds.captured = r.clouds.stamp
+		r.clouds.stamp.drawn = r.clouds.on
+		r.optics.captured = r.optics.stamp
+		r.optics.stamp.drawn = r.optics.on
+		r.aurora.captured = r.aurora.stamp
+		r.aurora.stamp.drawn = r.aurora.on
 	}
 	// Explicit requests have priority. Otherwise refresh the most overdue
 	// room so that a fast probe cannot starve later placements.
@@ -250,6 +257,7 @@ func (r *Renderer) uploadIBL(asset *ibl.Map) error {
 	if err := r.dev.WriteTexture(s.brdf, 0, 0, asset.BRDF); err != nil {
 		return fmt.Errorf("render: IBL BRDF: %w", err)
 	}
+	s.brdfVersion++
 	return nil
 }
 
@@ -258,6 +266,7 @@ func (r *Renderer) uploadIBL(asset *ibl.Map) error {
 // built in the background makes the frame incomplete; one that failed
 // returns ok false and failed true.
 func (r *Renderer) ready(key gfx.PipelineKey) (id gfx.PipelineID, ok, failed bool) {
+	key, _ = r.readyLight(key)
 	id, st := r.cache.state(key)
 	switch st {
 	case pipeReady:
@@ -289,7 +298,7 @@ func (r *Renderer) readyFor(key gfx.PipelineKey, mirrored bool) (id gfx.Pipeline
 	if !mirrored {
 		return r.ready(key)
 	}
-	key = mirrorKey(key)
+	key, _ = r.readyLight(mirrorKey(key))
 	if _, st := r.cache.state(key); st == pipeMissing {
 		r.cache.Request(key)
 		r.incomplete = true
@@ -312,7 +321,11 @@ func mirrorKey(key gfx.PipelineKey) gfx.PipelineKey {
 // envPipelines returns the three environment pipelines, or ok false.
 func (r *Renderer) envPipelines() (sky, spec, irr gfx.PipelineID, ok bool, err error) {
 	var ok1, ok2, ok3, f1, f2, f3 bool
-	sky, ok1, f1 = r.ready(fullscreenKey(envSkyShader, 0, hdrFormat))
+	if r.air.on {
+		sky, ok1, f1 = r.optional(r.envSkyKey())
+	} else {
+		sky, ok1, f1 = r.ready(r.envSkyKey())
+	}
 	spec, ok2, f2 = r.ready(fullscreenKey(envSpecShader, 0, hdrFormat))
 	irr, ok3, f3 = r.ready(fullscreenKey(envIrrShader, 0, hdrFormat))
 	if f1 || f2 || f3 {
@@ -337,7 +350,14 @@ func (r *Renderer) captureSky(sky gfx.Sky) (bool, error) {
 		c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: s.capCube, Layer: face}})
 		c.SetPipeline(skyP)
 		c.SetBindGroup(0, s.envSkyG)
+		if r.air.on {
+			c.SetBindGroup(1, r.air.envG)
+		}
 		c.Draw(3, 1, 0, face)
+		r.captureAurora(face)
+		r.captureHalo(face)
+		r.captureClouds(face)
+		r.captureRainbow(face)
 		c.EndPass()
 	}
 	r.filterCapture(0, spec, irr)
@@ -407,6 +427,13 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			continue
 		}
 		if !m.blend {
+			key := r.lightKey(r.materialShape(msh, m.capture, b))
+			if b.mirrored {
+				key = mirrorKey(key)
+			}
+			if _, pending := r.readyLight(key); pending {
+				return false, nil
+			}
 			if _, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored); !ok && !failed {
 				return false, nil
 			}
@@ -442,7 +469,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: gfx.DepthAttachment{Target: s.shadowMap, Layer: 0}})
 		c.SetBindGroup(0, s.capFrameG[0])
 		c.SetBindGroup(1, s.capShadowG)
-		r.drawCasters(sunVP, mgl32.Vec4{}, false)
+		r.drawCasters(sunVP, mgl32.Vec4{}, unshared(p.Sun.Channels), false)
 		c.EndPass()
 	}
 	// Every face shades the lights that reach the probe's box, brightest
@@ -477,6 +504,9 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		*f = gpuFrame{}
 		r.fillCamera(p, cubeFace(pl.Position, face), proj, size, size, size, size)
 		frustum := cameraFrustum(f.ViewProj, false)
+		if p.Moon.Shadows {
+			f.MoonColor = mgl32.Vec4{} // a room without its shadows would fill with it
+		}
 		f.CameraPos[3] = 1 // capturing: shade with the sky, not probes
 		f.Counts[3] = uint32(r.cascades())
 		if shadows {
@@ -513,7 +543,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			if !ok || m.blend || m.rigid && !r.batchIntersects(b, &frustum) {
 				continue
 			}
-			pipe, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored)
+			pipe, ok, failed := r.readyFor(r.lightKey(r.materialShape(msh, m.capture, b)), b.mirrored)
 			if failed {
 				pipe, ok = errPipe, true // its winding may be wrong; it marks a failure
 				if msh.extra {
@@ -525,6 +555,9 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			}
 			c.SetPipeline(pipe)
 			c.SetBindGroup(2, m.colorGroup(failed))
+			if m.extra != 0 && !failed {
+				c.SetBindGroup(3, m.extra)
+			}
 			r.drawBatch(b, msh, drawDirect)
 		}
 		c.EndPass()

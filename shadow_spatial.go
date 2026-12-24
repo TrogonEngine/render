@@ -23,7 +23,8 @@ func fixedWindRoot(in *gfx.Instance, old *[instanceStride]byte) bool {
 	equal := func(offset int, v float32) bool {
 		return binary.LittleEndian.Uint32(old[offset:]) == math.Float32bits(v)
 	}
-	return equal(48, in.Transform[12]) && equal(52, in.Transform[13]) && equal(56, in.Transform[14]) && equal(76, in.Color[3]) && equal(92, in.Fade)
+	return equal(48, in.Transform[12]) && equal(52, in.Transform[13]) && equal(56, in.Transform[14]) && equal(76, in.Color[3]) && equal(92, in.Fade) &&
+		old[channelByte] == unshared(in.Channels)
 }
 
 // Remember the previous model before packing overwrites the GPU mirror.

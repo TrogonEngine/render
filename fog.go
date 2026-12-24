@@ -1,6 +1,8 @@
 package render
 
 import (
+	"math"
+
 	"github.com/go-gl/mathgl/mgl32"
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render/dynamicgi/windfield"
@@ -66,21 +68,29 @@ func fillWeather(f *gpuFrame, w gfx.Wind, clouds gfx.CloudLayer) {
 
 const defaultCloudScale = 180
 
+// inFog reports whether a light shines on fog.
+func inFog(l *gfx.Light) bool {
+	return l.Volumetric > 0 && (!isArea(l) || l.Type == gfx.LightTube)
+}
+
+// Lamps farther than reach, or than the global fog, light no fog.
 // Return packet indices for matching the ranked beams to shadow maps.
 // Indices stay on the CPU. Equal scores retain packet order.
-func fillFogLamps(f *gpuFrame, lights []gfx.Light, limit int) (sources [MaxVolumetricLights]int) {
-	if f.AirColor[3] <= 0 {
+func fillFogLamps(f *gpuFrame, lights []gfx.Light, limit int, reach float32) (sources [MaxVolumetricLights]int) {
+	if f.AirColor[3] > 0 {
+		reach = max(reach, f.FogLayer[3])
+	}
+	if reach <= 0 {
 		return
 	}
 	var scores [MaxVolumetricLights]float32
 	for i := range lights {
 		l := &lights[i]
-		if !(l.Volumetric > 0) || isArea(l) {
+		if !inFog(l) {
 			continue
 		}
 		distance := l.Position.Sub(f.CameraPos.Vec3()).Len()
-		reach := effectiveRange(l)
-		if distance > reach+f.FogLayer[3] {
+		if distance > reach+effectiveRange(l) {
 			continue
 		}
 		gain := min(l.Volumetric, 16)
@@ -97,7 +107,16 @@ func fillFogLamps(f *gpuFrame, lights []gfx.Light, limit int) (sources [MaxVolum
 		}
 		scores[at] = score
 		sources[at] = i
-		encodeLight(&f.FogLamps[at], l, gain)
+		encodeLight(&f.FogLamps[at], l, 0)
+		f.FogLamps[at].ColorShadow[3] = gain
+		f.FogLamps[at].DirectionType[3] = float32(math.Trunc(float64(f.FogLamps[at].DirectionType[3])))
+		if l.Type == gfx.LightTube {
+			f.FogLamps[at].DirectionType[3] = -1 // tube_fog, with the shadow faces of a point
+			color := l.Color.Mul(l.Intensity)
+			copy(f.FogLamps[at].ColorShadow[:3], color[:])
+		} else if l.Image > 0 {
+			f.FogLamps[at].DirectionType[3] = f.FogLamps[at].DirectionType[3] + float32(l.Image)/256
+		}
 		f.FogLampCount = min(uint32(limit), f.FogLampCount+1)
 	}
 	return sources

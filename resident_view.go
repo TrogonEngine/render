@@ -12,12 +12,14 @@ type residentViewKey struct {
 	effectTick                                  uint64
 	effectAlpha                                 float32
 	revision, world, reloads, irradiance, grain uint64
-	sun                                         gfx.DirectionalLight
+	sun, moon                                   gfx.DirectionalLight
 	fog                                         gfx.Fog
 	environment                                 gfx.Environment
 	gi                                          GIConfig
 	passes                                      int
 	hardware, geometry, virtual                 bool
+	portals                                     uint64
+	play                                        float64
 }
 
 type residentViewCache struct {
@@ -104,7 +106,7 @@ func (r *Renderer) renderIfChanged(p *gfx.FramePacket, revision uint64) (bool, e
 		}
 		c.surface = false
 		for i := range p.Views {
-			c.surface = c.surface || p.Views[i].Target != gfx.TargetOffscreen
+			c.surface = c.surface || p.Views[i].Target != gfx.TargetOffscreen && p.Views[i].Target != gfx.TargetTexture
 		}
 		c.key = key
 		c.views = append(c.views[:0], p.Views...)
@@ -117,7 +119,7 @@ func (r *Renderer) renderIfChanged(p *gfx.FramePacket, revision uint64) (bool, e
 func (r *Renderer) viewKey(p *gfx.FramePacket, revision uint64) residentViewKey {
 	k := residentViewKey{
 		revision: revision, world: p.Revision, reloads: r.stats.Shaders.Reloads,
-		sun: p.Sun, fog: p.Fog, environment: p.Environment,
+		sun: p.Sun, moon: p.Moon, fog: p.Fog, environment: p.Environment,
 		gi: r.DynamicGI(), passes: r.passes.seq,
 	}
 	if len(p.GPUEmitters) > 0 {
@@ -129,6 +131,13 @@ func (r *Renderer) viewKey(p *gfx.FramePacket, revision uint64) residentViewKey 
 	k.hardware, k.geometry, k.virtual = r.GraphicsFeatures()
 	if v := p.Environment.Irradiance; v != nil {
 		k.irradiance = v.Version
+	}
+	k.portals = r.portals.observe(p)
+	if len(p.Plays) > 0 {
+		k.play = p.PlaySeconds
+	}
+	if r.shared.images.playing(p) {
+		k.grain = p.Frame
 	}
 	for i := range p.Views {
 		if p.Views[i].Lens.Grain > 0 {
@@ -159,6 +168,13 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 		if v.Lens.AutoExposure && p.Elapsed > 0 {
 			return false
 		}
+		if v.Target == gfx.TargetTexture {
+			// One that waits for its Interval may show an older scene.
+			if r.portals.waits(i) || t.out == 0 {
+				return false
+			}
+			continue
+		}
 		if v.Target != gfx.TargetOffscreen {
 			if !t.surface || t.nativeW == 0 || t.nativeH == 0 {
 				return false
@@ -174,6 +190,12 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 
 func (r *Renderer) stableFrames(p *gfx.FramePacket) int {
 	for i := range p.Views {
+		if r.LightTracingActive(i) != gfx.TracedLightOff {
+			return max(r.views[i].path.stable, r.causticFrames(i))
+		}
+		if r.CausticsActive(i) {
+			return r.causticFrames(i)
+		}
 		if r.PixelGIActive(i) {
 			return 1 + pixelGIFrames
 		}
@@ -185,11 +207,14 @@ func (r *Renderer) stableFrames(p *gfx.FramePacket) int {
 	}
 	n := 1
 	for i := range p.Views {
+		if p.Views[i].Target == gfx.TargetTexture {
+			n = max(n, 8) // a camera that sees its own screen
+		}
 		if h := r.views[i].volume.filter; h != nil && h.pipe != 0 {
 			return 1 + len(temporalOffsets())
 		}
 		if p.Views[i].Lens.MotionBlur > 0 {
-			n = 2
+			n = max(n, 2)
 		}
 	}
 	return n

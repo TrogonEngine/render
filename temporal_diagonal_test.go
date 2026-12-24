@@ -12,6 +12,7 @@ import (
 // area of a diagonal strip inside each pixel. Its first difference removes
 // real motion from the shimmer measurement, including changes of direction.
 func TestTemporalDiagonalCoverage(t *testing.T) {
+	sideBySide(t)
 	const w, h = 88, 72
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
 	p := s.p

@@ -70,6 +70,11 @@ func (r *Renderer) bucketFor(t *viewTargets, w, h uint32) (bw, bh uint32, reallo
 	}
 	step := uint64(r.cfg.TargetBucket)
 	bw, bh = r.bucketSize(w), r.bucketSize(h)
+	if t.role == roleScene {
+		// An opening grows and shrinks all the time as the camera moves.
+		bw, bh = r.bucketSize(roomySize(w)), r.bucketSize(roomySize(h))
+		step = max(step, uint64(max(bw, bh)/4))
+	}
 	switch {
 	case t.nativeBW == 0 || w > t.nativeBW || h > t.nativeBH:
 		return bw, bh, true // nothing yet, or growing: now
@@ -90,7 +95,10 @@ type viewTargets struct {
 	feedbackKey        feedbackKey
 	taa                temporalTargets
 	edges              edgeTargets
+	outline            outlineTargets
 	volume             volumeTargets
+	moon               moonTargets
+	slices             [maxCascades]mgl32.Vec4 // the view's shadow slices: centre, radius
 	history            lensHistory
 	msColor, msDepth   gfx.TextureID
 	airSamples         gfx.BindGroupID
@@ -162,6 +170,10 @@ type viewTargets struct {
 
 	rtOn     bool
 	indirect pixelGITargets
+	path     pathTargets
+	caustics causticTargets
+	plumes   plumeTargets
+	liquid   liquidTargets
 
 	occ occlusionTargets // the depth pyramid and last frame's visible meshlets
 
@@ -180,6 +192,9 @@ type viewTargets struct {
 	// shadowReach is each light layer's light position and range (zero
 	// for a cascade): a caster beyond it cannot shade what the light lights.
 	shadowReach [maxShadowProjections]mgl32.Vec4
+	// shadowSkip is the light channels each layer's light is not in: an
+	// instance outside all the others casts no shadow there.
+	shadowSkip [maxShadowProjections]uint8
 	// Shared by the depth, opaque and decal passes for this view.
 	frustum instanceCamera
 	aoOn    bool
@@ -196,6 +211,20 @@ type viewTargets struct {
 	// light index was last shaded in this view.
 	picked, favored []uint64
 	frames          uint64
+	capsules        bool
+
+	role       viewRole
+	idle       int // frames a portal's targets went unused
+	blur       gpuMips
+	shown      gfx.BindGroupID // hdr or blur, for the portal passes
+	shownKey   [2]gfx.TextureID
+	airGroup   gfx.BindGroupID
+	air        airTargets
+	fogVolumes fogTargets
+	clouds     cloudTargets
+	optics     opticsTargets
+	aurora     auroraTargets
+	look       lookTargets
 }
 
 // Check the destination even if tracing or culling was just enabled
@@ -230,11 +259,16 @@ func (r *Renderer) viewTargets(i int, w, h uint32) (*viewTargets, error) {
 		r.freeTargets(t, true)
 		label := fmt.Sprintf("view%d", i)
 		usage := gfx.TextureRenderTarget | gfx.TextureCopySrc | gfx.TextureSampled // passes after tone mapping may read it
-		if t.out, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".color", Width: bw, Height: bh,
-			Format: r.cfg.ColorFormat, Usage: usage, Tag: gfx.MemRenderTarget}); err != nil {
-			return nil, err
-		}
 		t.outFormat = r.cfg.ColorFormat
+		if t.role == roleTexture {
+			t.outFormat = gfx.FormatRGBA8UnormSRGB
+		}
+		if t.role != roleScene {
+			if t.out, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".color", Width: bw, Height: bh,
+				Format: t.outFormat, Usage: usage, Tag: gfx.MemRenderTarget}); err != nil {
+				return nil, err
+			}
+		}
 		if err := r.ensureTargets(t, label, bw, bh); err != nil {
 			r.freeTargets(t, false)
 			return nil, err
@@ -324,8 +358,8 @@ func (r *Renderer) surfaceTargets(i int, st gfx.SurfaceTexture, v *gfx.View) (*v
 // surfaceDirect reports whether a surface view draws its output straight
 // into the swapchain image. The swapchain image is the window's size and
 // the view's other targets are its bucket's, and a render pass's
-// attachments must all be one size: only the built-in bloom and tone
-// mapping, which draw colour alone, may run from PassPost on. With passes
+// attachments must all be one size: only the built-in bloom, tone mapping
+// and outlines, which draw colour alone, may run from PassPost on. With passes
 // of the application there (they draw with the view's depth), or without
 // the built-in passes, the view draws into an output of its own and a
 // last pass copies it into the swapchain image.
@@ -336,7 +370,7 @@ func (r *Renderer) surfaceDirect() bool {
 	for k := range r.passes.entries {
 		if e := &r.passes.entries[k]; e.order >= gfx.PassPost {
 			switch e.pass.(type) {
-			case lensPass, bloomPass, tonemapPass:
+			case lensPass, bloomPass, tonemapPass, outlinePass:
 			default:
 				return false
 			}
@@ -448,7 +482,7 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 			Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
 			return err
 		}
-		fb := frameBindings{Frame: t.uniform}
+		fb := frameBindings{Frame: t.uniform, BendField: r.grass.texture}
 		if t.frameGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".frame", Layout: r.lay.frame,
 			Entries: fb.entries()}); err != nil {
 			return err
@@ -520,6 +554,11 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	if err := r.bloomTargets(t, label, w, h); err != nil {
 		return err
 	}
+	if r.fogVolumes.wanted {
+		if err := t.fogVolumes.createAtlas(r, label); err != nil {
+			return err
+		}
+	}
 	pb := r.postBindings(t, r.shared.white)
 	if r.shared.airNoise != 0 {
 		pb.AirBuffer = r.shared.airNoise
@@ -570,7 +609,7 @@ func (r *Renderer) litGroup(label string, ao gfx.TextureID, lights *lightBuffers
 	lb := litPassBindings{
 		ShadowTable: lights.shadowTable,
 		ShadowMap:   s.shadowMap, ShadowSampler: s.shadowSampler,
-		EnvSpecular: s.envSpec, EnvIrradiance: s.envIrr, BrdfLut: s.brdf,
+		EnvSpecular: s.envSpec, EnvIrradiance: s.envIrr, BrdfLut: r.litBRDF(),
 		AoMap: ao, ClampSampler: s.clampSampler,
 		Lights: lights.lights, Clusters: lights.clusters, LightIndex: lights.indices,
 		RtReflections: refl, LtcTable: s.ltc,
@@ -596,12 +635,18 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 		t.waterLights.free(r)
 		t.waterLights = nil
 	}
+	t.moon.free(r)
 	t.taa.release(r)
 	t.edges.release(r)
+	t.outline.release(r)
 	t.volume.release(r)
 	r.Defer(t.airSamples.Resource())
 	t.airSamples = 0
 	t.surface = false
+	t.blur.free(r)
+	r.Defer(t.shown.Resource())
+	r.Defer(t.airGroup.Resource())
+	t.shown, t.airGroup, t.shownKey = 0, 0, [2]gfx.TextureID{}
 	for _, id := range []*gfx.TextureID{&t.msColor, &t.msDepth, &t.hdr, &t.depth, &t.ao, &t.rtRefl, &t.refraction, &t.optical, &t.softDist} {
 		r.Defer(id.Resource())
 		*id = 0
@@ -623,12 +668,22 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	t.bloom, t.bloomDownU, t.bloomUpU = t.bloom[:0], t.bloomDownU[:0], t.bloomUpU[:0]
 	t.bloomDown, t.bloomUp, t.bloomN = t.bloomDown[:0], t.bloomUp[:0], 0
 	t.indirect.free(r)
+	t.path.free(r)
+	t.caustics.free(r)
+	t.air.free(r)
+	t.fogVolumes.free(r)
+	t.clouds.free(r)
+	t.optics.free(r)
+	t.aurora.free(r)
+	t.plumes.free(r)
+	t.liquid.free(r)
 	if t.rtOut != 0 {
 		r.Defer(t.rtOut.Resource())
 		t.rtOut = 0
 	}
 	t.occ.free(r)
 	t.lens.resize(r)
+	t.look.free(r)
 	if t.copy != 0 {
 		r.freeCopy(t)
 	}
@@ -733,6 +788,10 @@ func (r *Renderer) postBindings(t *viewTargets, prompt gfx.TextureID) postPassBi
 	if smoke == 0 {
 		smoke = r.shared.ltc
 	}
-	return postPassBindings{SmokeVolume: smoke, Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
+	atlas := r.shared.white
+	if t.fogVolumes.atlas != 0 {
+		atlas = t.fogVolumes.atlas
+	}
+	return postPassBindings{CloudShadeMap: r.cloudShade(), FogAtlas: atlas, SmokeVolume: smoke, LtcTable: r.shared.ltc, Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
 		AutoExposure: r.shared.white, AirBuffer: r.shared.white, FogDepth: t.depth, FogShadows: r.shared.shadowMap, FogCompare: r.shared.shadowSampler}
 }

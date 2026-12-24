@@ -90,13 +90,14 @@ func (r *Renderer) checkPixelGI(t *viewTargets) error {
 	return nil
 }
 
-func (r *Renderer) pixelGIProgram(file string, native bool) (gfx.ShaderID, error) {
+// rayProgram compiles a compute program, with the light extras or without.
+func (r *Renderer) rayProgram(file string, native, extras bool) (gfx.ShaderID, error) {
 	text, _ := builtinFile(file)
 	src, err := expand(file, text, nil)
 	if err != nil {
 		return 0, err
 	}
-	code, err := preprocess(src.text, func(name string) bool { return native && name == "NATIVE_RAYS" })
+	code, err := preprocess(src.text, func(name string) bool { return native && name == "NATIVE_RAYS" || extras && name == lightSwitch })
 	if err != nil {
 		return 0, err
 	}
@@ -127,7 +128,7 @@ func (r *Renderer) buildPixelGI() error {
 		if err := r.checkWorkgroup("per-pixel indirect light", 8, 8); err != nil {
 			return err
 		}
-		sh, err := r.pixelGIProgram("pixel_gi.wgsl", native)
+		sh, err := r.rayProgram("pixel_gi.wgsl", native, false)
 		if err != nil {
 			return err
 		}
@@ -140,7 +141,7 @@ func (r *Renderer) buildPixelGI() error {
 	if p.filter[len(p.filter)-1] != 0 {
 		return nil
 	}
-	sh, err := r.pixelGIProgram("pixel_gi_filter.wgsl", false)
+	sh, err := r.rayProgram("pixel_gi_filter.wgsl", false, false)
 	if err != nil {
 		return err
 	}
@@ -169,7 +170,7 @@ func (p *pixelGIPipelines) free(r *Renderer) {
 func (r *Renderer) preparePixelGI(t *viewTargets, i int) error {
 	g := &t.indirect
 	g.on = false
-	if !r.cfg.PixelGI || !r.rt.on || r.pixelGI.failed {
+	if !r.cfg.PixelGI || !r.rt.on || t.path.mode == gfx.TracedFull || r.pixelGI.failed {
 		if g.buf == 0 {
 			return nil
 		}
@@ -301,7 +302,7 @@ func (g *pixelGITargets) encode(ctx *gfx.PassContext, r *Renderer, t *viewTarget
 	if r.rt.native.active {
 		pipe = r.pixelGI.trace[1]
 	}
-	c.SetPipeline(pipe)
+	c.SetPipeline(r.rayPipeline(pipe, "pixel_gi.wgsl", "cs_indirect", r.rt.native.active))
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, group)
 	if r.rt.native.active {

@@ -13,7 +13,7 @@ const (
 	// MaxSurfaceDecals is the number of boxes that can share the pre-lighting pass.
 	MaxSurfaceDecals = len(gpuSurfaceDecals{}.Boxes)
 
-	surfaceEnabled           = LitThinGlass << 1 // immediately after litFeatures
+	surfaceEnabled           = litFeatureEnd // immediately after litFeatures
 	surfaceExcludeRestricted = surfaceEnabled << 1
 )
 
@@ -53,6 +53,10 @@ func (r *Renderer) SetSurfaceDecals(selectBox func(gfx.Decal) bool) error {
 			return fmt.Errorf("render: %w: surface decals require the opaque pass", gfx.ErrUnsupported)
 		}
 		desc := layoutSurfaceDecals()
+		for i := range desc.Entries {
+			// The vertex stage has no use for them, and needs the place.
+			desc.Entries[i].Visibility = gfx.StageFragment
+		}
 		desc.Entries = append(layoutMaterial().Entries, desc.Entries...)
 		layout, err := r.dev.CreateBindGroupLayout(&desc)
 		if err != nil {
@@ -169,7 +173,7 @@ func (s *surfaceState) prepare(r *Renderer, p *gfx.FramePacket) error {
 
 // Split only batches containing a boundary between eligible and excluded
 // receivers. Shift both the instance and the indirect cull-job ranges.
-func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *mesh) error {
+func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *mesh, lit gfx.PipelineKey) error {
 	s := &r.decals.surface
 	receives := func(i uint32) bool {
 		return s.restricted == 0 || r.decals.filter.Receiver(ctx.ViewIndex, ctx.Packet.Instances[r.order[i]])
@@ -188,7 +192,7 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 				run.count++
 			}
 		}
-		k := m.lit
+		k := lit
 		project := selected || s.restricted < s.count
 		if project {
 			k.Shader += ".surface"
@@ -197,7 +201,7 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 				k.Features |= surfaceExcludeRestricted
 			}
 		}
-		k = r.sceneKey(r.materialShape(msh, k, b), true)
+		k = r.hair.shaded(r, r.sceneKey(r.materialShape(msh, k, b), true), m, b.mirrored)
 		if b.mirrored {
 			k = mirrorKey(k)
 		}

@@ -34,7 +34,8 @@ type shared struct {
 
 	white, whiteLinear, flatNormal gfx.TextureID // 1x1 material defaults
 	brdf                           gfx.TextureID // split-sum BRDF table
-	ltc                            gfx.BufferID  // LTC entries, projector maps, optional ground grid
+	ltc                            gfx.BufferID  // LTC entries, projector maps, optional ground grid, light images
+	images                         lightImages
 	shadowMap                      gfx.TextureID // 2D array: cascades, then spots
 
 	// Environment: cube arrays, cube 0 the sky and cube 1+i probe slot i.
@@ -53,6 +54,7 @@ type shared struct {
 	capLights                  lightBuffers    // a capture's lights, all in one cluster
 
 	defaultBRDF []byte   // restored when switching back from a baked sky
+	brdfVersion uint64   // counts the changes of brdf
 	envIBL      *ibl.Map // immutable baked map in cube zero, or nil for procedural
 	envReady    bool     // cube zero and BRDF agree with the cached environment
 	envSky      gfx.Sky  // the sky captured
@@ -113,6 +115,7 @@ func (r *Renderer) createShared() error {
 		return err
 	}
 	s.defaultBRDF = ibl.BRDFTable(ibl.BRDFSize)
+	s.brdfVersion = 1
 	if err = dev.WriteTexture(s.brdf, 0, 0, s.defaultBRDF); err != nil {
 		return err
 	}
@@ -123,16 +126,28 @@ func (r *Renderer) createShared() error {
 	if err = s.ground.init(r, len(ltc)); err != nil {
 		return err
 	}
-	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: uint64(len(ltc) + len(s.ground.data)),
-		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemProbe}); err != nil {
+	if err = s.images.init(r.cfg.LightImages, len(ltc)+len(s.ground.data)); err != nil {
+		return err
+	}
+	tables := uint64(len(ltc) + len(s.ground.data) + s.images.bytes())
+	if s.images.bytes() > 0 && tables > r.cullLimit() {
+		return fmt.Errorf("render: light images: %w", gfx.ErrUnsupported)
+	}
+	copied := gfx.BufferUsage(0)
+	if dev.Caps().Backend.DesktopCompute() {
+		copied = gfx.BufferCopySrc // extendTable
+	}
+	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: tables,
+		Usage: gfx.BufferStorage | gfx.BufferCopyDst | copied, Tag: gfx.MemProbe}); err != nil {
 		return err
 	}
 	if err = dev.WriteBuffer(s.ltc, 0, ltc); err != nil {
 		return err
 	}
-	if s.shadowMap, err = dev.CreateTexture(&gfx.TextureDesc{Label: "shadows", Width: r.cfg.ShadowSize, Height: r.cfg.ShadowSize,
-		Format: gfx.FormatDepth32Float, Usage: gfx.TextureRenderTarget | gfx.TextureSampled,
-		Dimension: gfx.TextureDim2DArray, Layers: r.shadowLayers(), Tag: gfx.MemShadow}); err != nil {
+	if err = s.images.upload(r); err != nil {
+		return err
+	}
+	if s.shadowMap, err = r.createShadowAtlas(r.shadowLayers()); err != nil {
 		return err
 	}
 	size, cubes := r.cfg.ProbeSize, uint32(1+MaxProbes)
@@ -182,7 +197,7 @@ func (r *Renderer) createShared() error {
 			Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
 			return err
 		}
-		fb := frameBindings{Frame: s.capFrameU[f]}
+		fb := frameBindings{Frame: s.capFrameU[f], BendField: r.grass.texture}
 		if s.capFrameG[f], err = dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "capture.frame", Layout: r.lay.frame,
 			Entries: fb.entries()}); err != nil {
 			return err
@@ -244,5 +259,5 @@ func (s *shared) free(r *Renderer) {
 		s.capCube, s.capDepth, s.dummyCube} {
 		r.Defer(t.Resource())
 	}
-	*s = shared{}
+	*s = shared{images: s.images} // for a renderer that replaces this one
 }

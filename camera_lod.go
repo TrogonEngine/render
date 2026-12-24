@@ -97,7 +97,7 @@ func (g *cameraLevels) reserve(r *Renderer, p *gfx.FramePacket) bool {
 	}
 	n := len(p.Instances)
 	stride := uint64(32)
-	if len(p.Joints) != 0 || len(p.Morphs) != 0 {
+	if len(p.Joints) != 0 || len(p.Morphs) != 0 || len(p.Plays) != 0 {
 		stride += 16
 	}
 	size := uint64(cameraLODHeader) + uint64(n)*stride + uint64(min(n, r.meshes.Len()))*(1+gfx.MaxMeshLODs)*16

@@ -56,11 +56,12 @@ func (r *Renderer) encodeLow(ctx *gfx.PassContext, t *viewTargets, pipe gfx.Pipe
 		e.upscale = id
 	}
 	c := ctx.Cmds
-	c.BeginPass(gfx.RenderPassDesc{Label: "fsr.input", Color: gfx.ColorAttachment{Target: e.low, Load: gfx.LoadClear}, Width: t.w, Height: t.h})
+	c.BeginPass(gfx.RenderPassDesc{Label: "fsr.input", Color: gfx.ColorAttachment{Target: t.gradeInto(e.low), Load: gfx.LoadClear}, Width: t.w, Height: t.h})
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, group)
+	t.bindSamples(c)
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
-	return nil
+	return r.drawStyle(ctx, t, e.low)
 }

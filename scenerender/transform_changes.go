@@ -55,6 +55,9 @@ func (p *Plugin) patchTransforms(ctx *core.SystemCtx, s world.Store, journal wor
 		if !ok {
 			return false
 		}
+		if c.impostors && (s.Get(e, gfx.CameraComponentID) != nil || s.Get(e, gfx.SceneImpostorComponentID) != nil) {
+			return false // the distance decides what is drawn
+		}
 		// An entity may also carry a camera, light or other contribution.
 		refresh = refresh || s.Get(e, gfx.CameraComponentID) != nil || s.Get(e, gfx.SunComponentID) != nil ||
 			s.Get(e, gfx.SceneLightComponentID) != nil || s.Get(e, gfx.SceneFogComponentID) != nil || s.Get(e, gfx.SceneDecalComponentID) != nil

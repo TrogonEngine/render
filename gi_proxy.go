@@ -14,7 +14,7 @@ type giProxyCache struct {
 }
 
 func (c *giProxyCache) retain(id gfx.MeshID, upload, base *gfx.MeshData) {
-	if len(upload.LODs) == 0 || len(upload.Morphs)+len(upload.Skin) > 0 {
+	if len(upload.LODs) == 0 || len(upload.Morphs)+len(upload.Skin) > 0 || upload.Baked != nil {
 		return
 	}
 	idx := upload.LODs[len(upload.LODs)-1].Indices

@@ -25,19 +25,24 @@ type material struct {
 	neuralGroup                 gfx.BindGroupID // colour passes only, with the compressed base map
 	proxyGroup                  gfx.BindGroupID // lazy RGBA binding for neural decal projectors
 	blend, refractive           bool
+	disperses                   bool    // glass with an Abbe number
+	strandShadow                float32 // of hair that shades itself
 	glass                       *rayGlass
 	mask                        bool // alpha-tested: the masked depth and shadow programs
 	wind                        gfx.WindBend
 	margin                      float32
 	rigid                       bool       // declared safe to cull against the original mesh bounds
 	noCast                      bool       // left out of shadow maps
+	shadowless                  bool       // its descriptor says so
 	base                        mgl32.Vec4 // base colour, for ray-traced reflections
 	rayMaps                     gfx.MaterialTextures
 	virtualBase, clampBase      bool
-	emission                    mgl32.Vec4      // RGB emission and metallic weight for ray hits
-	rough                       float32         // roughness, for ray-traced reflections
-	lit                         gfx.PipelineKey // opaque pass
-	capture                     gfx.PipelineKey // room-probe capture
+	emission                    mgl32.Vec4        // RGB emission and metallic weight for ray hits
+	rough                       float32           // roughness, for ray-traced reflections
+	lit                         gfx.PipelineKey   // opaque pass
+	capture                     gfx.PipelineKey   // room-probe capture
+	relief                      *displacedSurface // nil for a surface that keeps its shape
+	extra                       gfx.BindGroupID   // group 3 of a wind sea, which owns it
 }
 
 func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }
@@ -102,7 +107,7 @@ func defaultMaterialDesc() gfx.MaterialDesc {
 
 func (r *Renderer) createDefaultMaterial() error {
 	d := defaultMaterialDesc()
-	m, err := r.makeMaterial(&d)
+	m, err := r.makeMaterial(&d, false)
 	if err != nil {
 		return err
 	}
@@ -160,10 +165,14 @@ func (r *Renderer) PrewarmMaterials() error {
 // queued for the background builder; until they are built, draws with it
 // are left out and the frame is not settled.
 func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
+	return r.createMaterial(d, false)
+}
+
+func (r *Renderer) createMaterial(d *gfx.MaterialDesc, impostor bool) (gfx.MaterialID, error) {
 	if r.closed {
 		return 0, gfx.ErrClosed
 	}
-	m, err := r.makeMaterial(d)
+	m, err := r.makeMaterial(d, impostor)
 	if err != nil {
 		return 0, err
 	}
@@ -178,7 +187,7 @@ func (r *Renderer) CreateMaterial(d *gfx.MaterialDesc) (gfx.MaterialID, error) {
 	return id, nil
 }
 
-func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
+func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, error) {
 	shader := d.Shader
 	if shader == "" {
 		shader = LitShader
@@ -212,7 +221,15 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 			return material{}, err
 		}
 	}
+	if shader == gfx.ShaderFuzz {
+		if err := r.fuzzProgram(d); err != nil {
+			return material{}, err
+		}
+	}
 	names := slices.Clone(d.Features)
+	if shader == gfx.ShaderFuzz {
+		names = append(names, "FUZZ")
+	}
 	if neural.encoded != 0 {
 		names = append(names, "NEURAL_BASE_COLOR")
 	}
@@ -266,7 +283,10 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	}
 	bend := d.Wind
 	margin := bend.Sway + bend.Bend + bend.Flutter
-	if !(bend.Sway >= 0 && bend.Bend >= 0 && bend.Flutter >= 0 && margin <= 10000) {
+	if bend.Push > 0 {
+		margin++ // the bent metre lies down at most
+	}
+	if !(bend.Push >= 0 && bend.Push <= 100 && bend.Sway >= 0 && bend.Bend >= 0 && bend.Flutter >= 0 && margin <= 10000) {
 		return material{}, fmt.Errorf("render: invalid wind displacement for material %q", d.Label)
 	}
 	o := p.Optics
@@ -290,6 +310,16 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		Params:       mgl32.Vec4{p.Metallic, p.Roughness, orOne(p.NormalScale), orOne(p.Occlusion)},
 		Alpha:        mgl32.Vec4{p.AlphaCutoff, 0, 0, p.GlassIOR},
 		UvSets:       [4]uint32{uint32(d.Textures.UV1)},
+		Push:         mgl32.Vec4{bend.Push},
+	}
+	if o.Film > 0 {
+		u.Film = mgl32.Vec4{o.Film, o.FilmIOR, o.FilmThickness, 0}
+		if o.FilmIOR == 0 {
+			u.Film[1] = 1.3
+		}
+	}
+	if p.GlassIOR > 1 && o.AbbeNumber > 0 && features&LitThinGlass == 0 {
+		u.Film[3] = glassSpread(p)
 	}
 	if o.UseDielectricF0 {
 		u.Coating[3] = 1
@@ -307,6 +337,9 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	}
 	if o.Strand {
 		u.UvSets[3] |= 4
+	}
+	if impostor {
+		u.UvSets[3] |= 16
 	}
 	useCoverage := neural.coverage != 0 && d.Alpha != gfx.AlphaOpaque
 	if useCoverage {
@@ -341,8 +374,12 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 	}
 	var data [gpuMaterialSize]byte
 	u.Encode(data[:])
-	m := material{coatingFactors: u.Params, coatingGlow: p.Emissive.Vec4(u.Alpha[1]), cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || d.Surface != nil || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
+	m := material{coatingFactors: u.Params, coatingGlow: p.Emissive.Vec4(u.Alpha[1]), cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || d.Surface != nil || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, shadowless: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
+	m.relief = r.displaced.surface(d)
+	if o.Strand && !d.NoCastShadows && m.builtinPBR() {
+		m.strandShadow = o.StrandShadow
+	}
 	if d.Alpha == gfx.AlphaBlend {
 		m.blend, m.lit.Blend = true, gfx.BlendAlpha
 		// Solid cables blend the pixel footprint of a physical wire.
@@ -350,6 +387,7 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc) (material, error) {
 		if p.GlassIOR > 0 {
 			m.glass = newRayGlass(p)
 			m.refractive = p.Thickness > 0
+			m.disperses = u.Film[3] > 0 && m.builtinPBR()
 		}
 	}
 	if d.DoubleSided {
@@ -547,6 +585,7 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 			}
 		}
 		r.textures[id] = t.Format
+		r.displaced.remember(id, w, h)
 		r.rememberAlpha(id, f, w, h, mips[first])
 		r.autoGI.texture(id, f, w, h, mips[first:])
 		return id, len(mips) - first, nil
@@ -587,6 +626,8 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 	}
 	r.invalidateResident()
 	delete(r.textures, id)
+	delete(r.displaced.sizes, id)
+	r.live.forget(r, id)
 	r.looks.forget(r, id)
 	delete(r.autoGI.src.Textures, id)
 	delete(r.rt.alpha, id)

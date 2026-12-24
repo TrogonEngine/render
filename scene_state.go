@@ -109,6 +109,10 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 			s.SetMorph(i, w)
 		}
 	}
+	if syncArray(&q.Plays, p.Plays) {
+		s.regroup = true
+		s.version++
+	}
 	if len(q.Probes) != len(p.Probes) {
 		q.Probes = append(q.Probes[:0], p.Probes...)
 		s.version++
@@ -142,6 +146,30 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 	if syncArray(&q.Decals, p.Decals) {
 		s.version++
 	}
+	if syncArray(&q.Capsules, p.Capsules) {
+		s.version++
+	}
+	if syncArray(&q.Portals, p.Portals) {
+		s.version++
+	}
+	if syncArray(&q.Strikes, p.Strikes) {
+		s.version++
+	}
+	if syncArray(&q.FogVolumes, p.FogVolumes) {
+		s.version++
+	}
+	if syncArray(&q.Volumes, p.Volumes) {
+		s.version++
+	}
+	if syncArray(&q.PostVolumes, p.PostVolumes) {
+		s.version++
+	}
+	if syncArray(&q.HeatVolumes, p.HeatVolumes) {
+		s.version++
+	}
+	if syncArray(&q.Liquids, p.Liquids) {
+		s.version++
+	}
 	s.UpdateFrame(p)
 }
 
@@ -158,7 +186,8 @@ func syncArray[T comparable](dst *[]T, src []T) bool {
 func (s *Scene) UpdateFrame(p *gfx.FramePacket) {
 	q := &s.packet
 	q.Frame, q.Tick, q.Alpha, q.Elapsed, q.Revision = p.Frame, p.Tick, p.Alpha, p.Elapsed, p.Revision
-	q.Sun, q.Environment, q.Fog = p.Sun, p.Environment, p.Fog
+	q.Sun, q.Moon, q.Environment, q.Fog = p.Sun, p.Moon, p.Environment, p.Fog
+	q.PlaySeconds = p.PlaySeconds
 	syncArray(&q.Views, p.Views)
 }
 
@@ -407,7 +436,7 @@ func (a *sceneState) patchMeshes(r *Renderer, p *gfx.FramePacket) (bool, error) 
 	for _, i := range edits {
 		in := &p.Instances[i]
 		m, ok := r.meshes.Get(meshHandle(in.Mesh))
-		if !ok || m.dynamic && m.deformation == nil && r.rt.streams[in.Mesh] == nil || len(m.levels) > 0 || i < len(r.mirror) && mirroredTransform(&in.Transform) != r.mirror[i] {
+		if !ok || m.dynamic && !m.streamed() && r.rt.streams[in.Mesh] == nil || len(m.levels) > 0 || i < len(r.mirror) && mirroredTransform(&in.Transform) != r.mirror[i] {
 			return false, nil
 		}
 	}
@@ -445,6 +474,7 @@ func (a *sceneState) patchMeshes(r *Renderer, p *gfx.FramePacket) (bool, error) 
 			clear(data[80:])
 			putU32(data[88:], uint32(i)+1)
 		}
+		data[channelByte] = unshared(in.Channels)
 		shape := r.morphs.shape(int32(i))
 		poseChange := shape.state != 0 && len(a.source.weights) > 0 || in.Palette != 0 && len(a.source.joints) > 0
 		if !fresh && data == *dst && !poseChange {
@@ -459,7 +489,7 @@ func (a *sceneState) patchMeshes(r *Renderer, p *gfx.FramePacket) (bool, error) 
 				if int(slot)/probeChunk < len(a.blocks) {
 					a.blocks[int(slot)/probeChunk].extend(pos)
 				}
-				putU32(data[80:], probeFor(p, pos))
+				putU32(data[80:], probeWord(probeFor(p, pos), in))
 			}
 			m, _ := r.meshes.Get(meshHandle(in.Mesh))
 			mat, _ := r.material(in.Material)

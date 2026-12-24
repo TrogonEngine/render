@@ -58,6 +58,8 @@ func checkRankedLights(t *testing.T, backend gfx.Backend) {
 	p.Lights[1].Position[2] = 10
 	p.Lights[2].Type = gfx.LightRect
 	p.Lights[2].Width, p.Lights[2].Height = 2, 1
+	p.Lights[3].Type, p.Lights[3].Channels = gfx.LightTube, 5
+	p.Lights[3].Width, p.Lights[3].Height = 2, .1
 	check := func(first, last int, ranked bool) {
 		t.Helper()
 		p.Frame++

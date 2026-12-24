@@ -6,6 +6,9 @@
 #include "sky_radiance.wgsl"
 #include "rain_ripples.wgsl"
 #include "ground.wgsl"
+#ifdef TROGON_SEA
+#include "sea_shade.wgsl"
+#endif
 
 struct OceanOut {
     @builtin(position) @invariant clip: vec4<f32>,
@@ -15,6 +18,9 @@ struct OceanOut {
     @location(3) flow: vec4<f32>,
     @location(4) waterline: f32,
     @location(5) level: f32,
+#ifdef TROGON_SEA
+    @location(6) rest: vec2<f32>,
+#endif
 };
 
 @vertex fn vs_main(v: VSIn) -> OceanOut {
@@ -31,6 +37,9 @@ struct OceanOut {
     let local = vec2<f32>(dot(v.tangent.yz,wind),dot(v.tangent.yz,across));
     o.flow = vec4<f32>(local + v.color.xy, v.color.zw);
     o.waterline = v.tangent.w;
+#ifdef TROGON_SEA
+    o.rest = v.tangent.yz;
+#endif
     return o;
 }
 
@@ -61,7 +70,13 @@ struct OceanOut {
     let slopes = (chop.xy-0.5)*0.26+(a.xy-0.5)*0.41 + (mid*0.92+mid.yx*vec2<f32>(-0.39,0.39))*0.32
                  + (fine*0.89+fine.yx*vec2<f32>(0.465,-0.465))*0.21;
     let depth = max(0.0,v.water.x);
+#ifdef TROGON_SEA
+    let puff = textureSampleLevel(normal_tex,material_sampler,p*vec2<f32>(2.0,4.0)-vec2<f32>(6.0,1.0)*t,lod+1.6).w;
+    let water = sea_look(v.rest,depth,mix(0.78,1.24,smoothstep(0.24,0.76,0.66*puff+0.34*chop.w)));
+    let crest = water.crest;
+#else
     let crest = v.water.y;
+#endif
     let strength = v.flow.w*sqrt(material.base_color.z)*(0.81+0.53*smoothstep(0.0,1.2,depth));
     // Short gravity waves bridge the gap between the displaced mesh
     // and the capillary texture. Cull each band by its projected period.
@@ -70,7 +85,11 @@ struct OceanOut {
     let resolved = vec2<f32>(1.0)-smoothstep(vec2<f32>(0.19),vec2<f32>(0.52),fwidth(phase));
     let wave = cos(6.2831853*(phase-vec2<f32>(266.0,330.0)*t)+chop.xy*3.2)*resolved;
     let local = slopes + wave.x*vec2<f32>(0.048,0.017) + wave.y*vec2<f32>(0.036,-0.019);
+#ifdef TROGON_SEA
+    var ripple = -water.slope;
+#else
     var ripple = (wind*local.x+across*local.y)*strength;
+#endif
     let ground = sample_ground(v.world.xz);
     let rain_rate = max(frame.water_light.y,storm_at(v.world.xz).y);
     if (rain_rate > 0.0 && d < 22.0) {
@@ -86,16 +105,36 @@ struct OceanOut {
     // underlying swell. Keep these bands in the advected ocean domain.
     let gust = textureSampleLevel(normal_tex,material_sampler,p*vec2<f32>(2.0,4.0)-vec2<f32>(6.0,1.0)*t,lod+1.6);
     let rough = smoothstep(0.24,0.76,0.66*gust.w+0.34*chop.w);
+#ifndef TROGON_SEA
     ripple *= mix(0.82,1.62,rough);
+#endif
     let n = normalize(normalize(v.normal)+vec3<f32>(ripple.x,0.0,ripple.y));
     let facing = clamp(dot(n,view),0.0,1.0);
+#ifdef TROGON_SEA
+    // Waves too small to see still tilt the water. Seen at a low angle, what
+    // shows is mostly their sides that face the eye, which reflect the sky
+    // higher up and less strongly (Bruneton et al. 2010, Real-time Realistic
+    // Ocean Lighting using Seamless Transitions from Geometry to BRDF).
+    let slant = sqrt(water.variance);
+    var sky = reflected_direction(-view,n);
+    sky = normalize(vec3<f32>(sky.x,sqrt(sky.y*sky.y+2.2*water.variance),sky.z));
+#else
     let sky = reflected_direction(-view,n);
+#endif
     let sun = clamp(dot(sky,light),0.0,1.0);
     let grazing = pow(1.0-facing,5.0);
+#ifdef TROGON_SEA
+    let fresnel = 0.021+0.95*pow(1.0-facing,5.0*exp(-2.69*slant))/(1.0+22.7*pow(slant,1.5));
+#else
     let fresnel = 0.021+0.91*grazing;
+#endif
     let du = dpdx(sky);
     let dv = dpdy(sky);
+#ifdef TROGON_SEA
+    let angular_span = min(0.6,sqrt(dot(du,du)+dot(dv,dv)+8.0*water.variance));
+#else
     let angular_span = sqrt(dot(du,du)+dot(dv,dv));
+#endif
     // Match the active sky. Include the broad sunset glow here and
     // evaluate the much narrower sun reflection separately below.
     let sky_ray = normalize(vec3<f32>(sky.x,max(0.001,sky.y),sky.z));
@@ -155,7 +194,13 @@ struct OceanOut {
     let body = vec3<f32>(0.009,0.073,0.086)+throughput*vec3<f32>(0.033,0.162,0.083)
               + vec3<f32>(0.008,0.114,0.066)*lagoon;
     let back = clamp(dot(view,-light),0.0,1.0);
+#ifdef TROGON_SEA
+    // Light passes through the thin tops of waves, green.
+    let lift = (v.water.w-v.level)*sea.shape.x;
+    let transmission = smoothstep(-0.02,0.55,crest)*smoothstep(-0.05,0.75,lift);
+#else
     let transmission = smoothstep(0.01,0.42,crest)*smoothstep(-0.25,0.85,v.water.w-v.level);
+#endif
     let scatter = vec3<f32>(0.003,0.19,0.13)*transmission*(0.32+back*back);
     let illum = 0.47+0.38*max(0.0,dot(n,light))+0.23*n.y+crest*0.39;
     // Hulls and pilings occlude the water at the contact line. Keep
@@ -168,16 +213,33 @@ struct OceanOut {
     let diffuse = 0.64*screen.x+0.36*direct*bed_light;
     let ambient = mix(vec3<f32>(1.0),vec3<f32>(0.085,0.15,0.26),frame.horizon.w);
     var color = mix((body*illum + scatter)*diffuse*ambient,reflected,fresnel);
+#ifdef TROGON_SEA
+    let blur = 0.0; // the variance below widens the lobe
+#else
     // Widen the sun lobe where the finest wind waves fall below a pixel.
     let blur = smoothstep(23.0,145.0,d);
+#endif
     // Integrate a wider, dimmer glint when reflected directions span
     // more than the sun disk. Preserve the integrated lobe intensity.
     let variance = angular_span*angular_span/24.0;
     let sharpness = mix(2750.0,235.0,blur);
+#ifdef TROGON_SEA
+    let focus = 1.0/(1.0+variance*sharpness);
+#else
     let focus = 1.0/(1.0+min(0.004,variance)*sharpness);
+#endif
     let glitter = pow(sun,sharpness*focus)*focus*mix(19.5,1.27,blur);
     let warm = frame.sun_color.rgb*mix(vec3<f32>(1.0,0.79,0.49),vec3<f32>(1.4,1.25,1.04),frame.horizon.w);
     color += direct*clear_sky*warm*(glitter+0.19*pow(sun,80.0))*(0.36+0.64*grazing);
+
+#ifdef TROGON_LIGHT_EXTRAS
+    // The second directional light glitters by the same lobe.
+    let moon = clamp(dot(sky,-frame.moon_dir.xyz),0.0,1.0);
+    if (moon > 0.0) {
+        let path = pow(moon,sharpness*focus)*focus*mix(19.5,1.27,blur)+0.19*pow(moon,80.0);
+        color += moon_light(v.world,normalize(v.normal),view_depth,spin)*path*(0.36+0.64*grazing);
+    }
+#endif
 
     // A cellular sheet tears apart behind the moving compression front.
     let warp = (chop.xy-0.5)*0.22 + (a.xy-0.5)*0.095+(b.xy-0.5)*0.041;
@@ -188,7 +250,18 @@ struct OceanOut {
     let spray = dot(a.xy-0.5, vec2<f32>(0.22,0.18));
     let front = smoothstep(0.25,0.38,crest+0.15*(grain-0.45)+spray);
     let trail = smoothstep(0.17,0.36,v.water.z+0.11*(grain-0.44)-spray);
+#ifdef TROGON_SEA
+    // Foam is a sheet where water breaks. It opens into lace as it thins,
+    // and streaks along the wind. Too far away to see, it is a tint.
+    let streak = textureSampleLevel(normal_tex,material_sampler,p*vec2<f32>(4.0,19.0)-vec2<f32>(2.0,0.0)*t+warp*0.5,lod+3.4);
+    let fray = 1.5*(lace-0.55)+1.1*(streak.w-0.5)+0.5*(grain-0.5);
+    let soft = 0.45+1.6*water.blur;
+    let thin = smoothstep(-soft,soft+0.35,water.foam-0.15+fray);
+    let thick = smoothstep(0.1,1.5+soft,water.foam+0.5*fray);
+    let breaker = max(thin*(0.22+0.4*lace)*(1.0-thick)+thick*(0.66+0.34*lace),trail*(0.065+0.79*lace));
+#else
     let breaker = front*(0.54+0.48*lace)+trail*(0.065+0.79*lace);
+#endif
     // The leading edge follows the beach contour. The swash behind
     // it forms broken parallel ribbons as the water recedes.
     let runup = depth+0.13*(grain-0.48)+0.052*(b.w-0.5)+0.055*mid.x;
@@ -221,6 +294,14 @@ struct OceanOut {
         color = clustered_lighting(color,v.clip.xy,view_depth,v.world,n,view,pigment,
                                    vec3<f32>(0.021),water_rough,spin,vec4<f32>(0.0),layers);
     }
+#ifdef TROGON_SEA
+    // The mesh ends here. Meet the sky behind it before it does.
+    if (frame.daylight.w <= 0.0) {
+        horizon = textureSampleLevel(env_specular,clamp_sampler,normalize(vec3<f32>(-view.x,0.002,-view.z)),0,0.0).rgb;
+    }
+    color = mix(color, horizon, smoothstep(0.55,0.98,length(v.rest)/sea.shape.y));
+#else
     color = mix(color, horizon, smoothstep(120.0,1050.0,d));
+#endif
     return vec4<f32>(max(color,vec3<f32>(0.0)),1.0);
 }

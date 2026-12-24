@@ -241,6 +241,10 @@ func multisampled(k gfx.PipelineKey, write bool) gfx.PipelineKey {
 	return k
 }
 func (r *Renderer) sceneKey(k gfx.PipelineKey, write bool) gfx.PipelineKey {
+	k = r.lightKey(k)
+	if !write && r.lightExtras.media && r.cache.hasLightExtras(k.Shader) {
+		k.Lighting = 1
+	}
 	if r.msaa() {
 		return multisampled(k, write)
 	}

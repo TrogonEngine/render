@@ -25,6 +25,12 @@ type shadowLayer struct {
 	uniform gfx.BufferID // last view buffer written for this projection
 	valid   bool
 	windDue uint64
+	skip    uint8 // viewTargets.shadowSkip
+}
+
+// holds reports whether the layer still has the shadows a view needs there.
+func (e *shadowLayer) holds(t *viewTargets, layer int) bool {
+	return e.valid && e.vp == t.shadowVP[layer] && e.reach == t.shadowReach[layer] && e.skip == t.shadowSkip[layer]
 }
 
 // One record per physical map or page. The last view to write it
@@ -173,7 +179,7 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 		// Unbounded vertex programs still require a full refresh. Paged
 		// shadows keep both footprints for all bounded moving casters.
 		mutable := m.dynamic || mat.texturedShadow() || mat.margin > 0
-		if mutable && ((!r.cfg.VirtualSunShadows && !r.cfg.VirtualShadows) || m.dynamic && m.deformation == nil || !mat.rigid) {
+		if mutable && ((!r.cfg.VirtualSunShadows && !r.cfg.VirtualShadows) || m.dynamic && !m.streamed() || !mat.rigid) {
 			s.invalidate()
 			return
 		}
@@ -184,7 +190,8 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 		// Alpha coverage may be edited in place. Dynamic streams and
 		// masks only touch projections intersecting the affected object.
 		dirty := mat.texturedShadow() || m.dynamic || mat.margin > 0 && windChanged
-		if !refresh && !dirty && len(moved) == 0 && !jointsChanged && !playing && r.morphs.uploads.count == 0 {
+		pushed := mat.wind.Push > 0 && r.grass.moved
+		if !refresh && !dirty && !pushed && len(moved) == 0 && !jointsChanged && !playing && r.morphs.uploads.count == 0 {
 			pose += int(b.count)
 			continue
 		}
@@ -197,6 +204,7 @@ func (s *shadowCache) prepare(r *Renderer, p *gfx.FramePacket) {
 			sway := modified && moved[0].fixedRoot && windChanged
 			changed := refresh || dirty || modified
 			in := &p.Instances[i]
+			changed = changed || pushed && r.grass.touches(&in.Transform, m)
 			var joints []mgl32.Mat4
 			if m.joints != 0 && playback {
 				changed = changed || playing && r.animation.changedPalette(p, in.Palette)

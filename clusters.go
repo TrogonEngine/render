@@ -224,7 +224,7 @@ type volume struct {
 
 func lightVolume(l *gfx.Light, view mgl32.Mat4) volume {
 	v := volume{pos: view.Mul4x1(l.Position.Vec4(1)).Vec3(), reach: lightReach(l) * 1.001}
-	if isArea(l) && !l.TwoSided {
+	if isArea(l) && !l.TwoSided && l.Type != gfx.LightTube {
 		// A one-sided area light lights the half-space in front of it: a
 		// cone of 90 degrees around its front.
 		front, _, _ := areaFrame(l)

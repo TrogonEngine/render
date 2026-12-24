@@ -1,5 +1,7 @@
 # Camera looks and post-process volumes
 
+This page covers exposure, grading and volumes. Colour tables, lens flare, halation, local exposure, hot air and stylised looks are in [camera-looks.md](camera-looks.md).
+
 Run the example in the Render module with Go 1.27.
 
 ```sh

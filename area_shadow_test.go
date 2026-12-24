@@ -96,6 +96,7 @@ func penumbraWidth(v []float64) int {
 // penumbra widens with the light's size, in both shadow paths; a
 // two-sided light shadows from its back too.
 func TestAreaLightShadows(t *testing.T) {
+	sideBySide(t)
 	for _, paged := range []bool{false, true} {
 		name := "fixed"
 		if paged {

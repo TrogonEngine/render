@@ -100,6 +100,16 @@ fn slope(p: vec3<f32>, px: vec2<i32>, step: vec2<i32>) -> vec3<f32> {
     return select(a, b, dot(a, a) <= 0.0 || (dot(b, b) > 0.0 && abs(b.z) < abs(a.z)));
 }
 
+// The trace casts a sun ray only from surfaces that face the sun, and calls
+// the others lit. Next to an edge their cells must not brighten a surface in
+// shadow, so this tells the two kinds apart by the normal of the cell.
+fn cell_faces(word: u32, sun: vec3<f32>) -> bool {
+    let e = unpack4x8unorm(word).zw * 2.0 - 1.0;
+    let flat = dot(e, e);
+    // A miss stores a normal that is too long.
+    return flat < 1.1 && dot(vec3<f32>(e, sqrt(max(0.0, 1.0 - flat))), sun) > 0.0;
+}
+
 // Ambient occlusion and sun visibility: the mean over four by four cells of
 // the pixel's own surface. The window's flanks add up to one across its
 // period, so every pixel weighs the trace's sixteen sample sets equally.
@@ -113,8 +123,11 @@ fn fs_ao(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let n = across / max(length(across), 1e-20);
     let home = px / 2;
     let f = vec2<f32>(px - home * 2) * 0.5;
-    var sum = vec2<f32>(0.0);
+    let sun = (frame.view * vec4<f32>(-frame.sun_dir.xyz, 0.0)).xyz;
+    var sum = 0.0;
     var weight = 0.0;
+    var lit = 0.0;
+    var lit_weight = 0.0;
     for (var y = -2; y <= 3; y++) {
         for (var x = -2; x <= 3; x++) {
             let cell = home + vec2<i32>(x, y);
@@ -123,15 +136,24 @@ fn fs_ao(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             if (area <= 0.0 || any(cell < vec2<i32>(0)) || any(cell >= cells)) { continue; }
             let d = view_pos(min(cell * 2, size - vec2<i32>(1))) - p;
             let w = area * max(0.0, 1.0 - abs(dot(d, n)) / (0.01 * abs(p.z) + 0.002));
-            sum += unpack4x8unorm(rt_result[u32(cell.y * cells.x + cell.x) * 3u]).xy * w;
+            let word = rt_result[u32(cell.y * cells.x + cell.x) * 3u];
+            let traced = unpack4x8unorm(word).xy;
+            sum += traced.x * w;
             weight += w;
+            // Where the surface has no cell of its own, the sun of another
+            // one nearby is a better guess than light.
+            let facing = select(0.0, w + 1e-4 * area, cell_faces(word, sun));
+            lit += traced.y * facing;
+            lit_weight += facing;
         }
     }
+    // With none around, keep the light that shines through leaves and cloth.
+    let shine = select(1.0, lit / max(lit_weight, 1e-8), lit_weight > 0.0);
     if (weight <= 0.001) {
         let cell = min(home, cells - vec2<i32>(1));
-        return vec4<f32>(unpack4x8unorm(rt_result[u32(cell.y * cells.x + cell.x) * 3u]).xy, 0.0, 1.0);
+        return vec4<f32>(unpack4x8unorm(rt_result[u32(cell.y * cells.x + cell.x) * 3u]).x, shine, 0.0, 1.0);
     }
-    return vec4<f32>(sum / weight, 0.0, 1.0);
+    return vec4<f32>(sum / weight, shine, 0.0, 1.0);
 }
 
 // Reflections, upsampled from the nearest cells.

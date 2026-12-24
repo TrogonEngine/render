@@ -28,6 +28,9 @@ fn f_schlick(f0: vec3<f32>, vh: f32) -> vec3<f32> {
 // reflects, so the diffuse term has no 1/pi and the specular term is
 // scaled by pi to match.
 #include "skin_profile.wgsl"
+#ifdef DEEP_HAIR
+#include "hair_volume.wgsl"
+#endif
 #include "strand.wgsl"
 
 // A single GGX bounce drops light that hits a second microfacet. ab is
@@ -257,7 +260,33 @@ fn ltc_cell(c: vec4<u32>) -> vec4<f32> {
     return vec4<f32>(unpack2x16float(c.x), unpack2x16float(c.y));
 }
 
+// LtcFit is the table's lobe for a roughness and a view angle: what turns
+// it into a cosine, and its scale and Fresnel terms.
+struct LtcFit {
+    minv: mat3x3<f32>,
+    lobe: vec2<f32>,
+};
+
+fn ltc_fit(rough: f32, nv: f32) -> LtcFit {
+    // The table's cells, bilinearly: 64 roughnesses by 64 view angles.
+    let cell = clamp(vec2<f32>(rough, sqrt(1.0 - clamp(nv, 0.0, 1.0))), vec2<f32>(0.0), vec2<f32>(1.0)) * 63.0;
+    let c0 = vec2<u32>(floor(cell));
+    let c1 = min(c0 + vec2<u32>(1u), vec2<u32>(63u));
+    let part = cell - floor(cell);
+    let a = ltc_table[c0.x + c0.y * 64u];
+    let b = ltc_table[c1.x + c0.y * 64u];
+    let c = ltc_table[c0.x + c1.y * 64u];
+    let d = ltc_table[c1.x + c1.y * 64u];
+    let m = mix(mix(ltc_cell(a), ltc_cell(b), part.x), mix(ltc_cell(c), ltc_cell(d), part.x), part.y);
+    let lobe = mix(mix(unpack2x16float(a.z), unpack2x16float(b.z), part.x), mix(unpack2x16float(c.z), unpack2x16float(d.z), part.x), part.y);
+    let minv = mat3x3<f32>(vec3<f32>(m.x, 0.0, m.y), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(m.z, 0.0, m.w));
+    return LtcFit(minv, lobe);
+}
+
 #include "area_geometry.wgsl"
+#ifdef TROGON_LIGHT_EXTRAS
+#include "light_extras.wgsl"
+#endif
 
 // area_light adds the area light at index k. Its shadow is seen from its
 // centre, its front's in its slot and its back's in the next.
@@ -300,20 +329,18 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
         }
     }
     let polygon = area_shape(to, right, up, kind, n, v);
-    let nv = dot(n, v);
-    // The table's cells, bilinearly: 64 roughnesses by 64 view angles.
-    let cell = clamp(vec2<f32>(rough, sqrt(1.0 - clamp(nv, 0.0, 1.0))), vec2<f32>(0.0), vec2<f32>(1.0)) * 63.0;
-    let c0 = vec2<u32>(floor(cell));
-    let c1 = min(c0 + vec2<u32>(1u), vec2<u32>(63u));
-    let part = cell - floor(cell);
-    let a = ltc_table[c0.x + c0.y * 64u];
-    let b = ltc_table[c1.x + c0.y * 64u];
-    let c = ltc_table[c0.x + c1.y * 64u];
-    let d = ltc_table[c1.x + c1.y * 64u];
-    let m = mix(mix(ltc_cell(a), ltc_cell(b), part.x), mix(ltc_cell(c), ltc_cell(d), part.x), part.y);
-    let lobe = mix(mix(unpack2x16float(a.z), unpack2x16float(b.z), part.x), mix(unpack2x16float(c.z), unpack2x16float(d.z), part.x), part.y);
-    let minv = mat3x3<f32>(vec3<f32>(m.x, 0.0, m.y), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(m.z, 0.0, m.w));
-    let spec = area_form_factor(minv, polygon, front) * (f0 * lobe.x + (vec3<f32>(1.0) - f0) * lobe.y) * (vec3<f32>(1.0) + recovered);
+    let fit = ltc_fit(rough, dot(n, v));
+#ifdef TROGON_LIGHT_EXTRAS
+    let picture = light_picture(k);
+    if (picture > 0u) {
+        let level = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+        let shine = area_picture(fit.minv, polygon, front, picture) * (f0 * fit.lobe.x + (vec3<f32>(1.0) - f0) * fit.lobe.y) * (vec3<f32>(1.0) + recovered);
+        let wash = diffuse * area_picture(level, polygon, front, picture);
+        let color = lights[k].color_shadow.rgb * window;
+        return vec4<f32>(color * (wash + shine), skin_luma(color * wash));
+    }
+#endif
+    let spec = area_form_factor(fit.minv, polygon, front) * (f0 * fit.lobe.x + (vec3<f32>(1.0) - f0) * fit.lobe.y) * (vec3<f32>(1.0) + recovered);
     let diff = area_form_factor(mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0)), polygon, front);
     let light = lights[k].color_shadow.rgb;
     return vec4<f32>(light * (window * (diffuse * diff + spec)), skin_luma(light * diffuse) * (window * diff));
@@ -324,6 +351,14 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
 // reach costs one read, and fewer values are held while the shadow is
 // filtered.
 fn point_lobes(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec4<f32> {
+#ifdef TROGON_LIGHT_EXTRAS
+    if (!shares_channel(light_unshared(k))) {
+        return vec4<f32>(0.0);
+    }
+    if (is_tube(lights[k].direction_type.w)) {
+        return tube_light(k, world, n, v, diffuse, f0, rough, spin, layers.recovered);
+    }
+#endif
     if (lights[k].direction_type.w > 1.5) {
         return area_light(k, world, n, v, diffuse, f0, rough, spin, layers.recovered);
     }
@@ -346,11 +381,26 @@ fn point_lobes(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     }
     if (atten > 0.0 && slot >= 0.0) {
         slot = slot + f32(local_shadow_face(-d, spot, lights[k].cone.x));
+#ifdef DEEP_HAIR
+        let out = min(hair_exit(dir), 0.95*sqrt(dist2));
+        atten = atten * slot_shadow(u32(slot), world+dir*out, n, sqrt(dist2)-out, spin);
+#else
         atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
+#endif
     }
     if (atten <= 0.0) {
         return vec4<f32>(0.0);
     }
+#ifdef DEEP_HAIR
+    hair_tau = hair_march(dir, sqrt(dist2), spin);
+#endif
+#ifdef TROGON_LIGHT_EXTRAS
+    let picture = light_picture(k);
+    if (picture > 0u) {
+        let color = lights[k].color_shadow.rgb * projected_image(lights[k], picture, dir, picture_pixel(world, sqrt(dist2)));
+        return shade_scatter(n, v, dir, color * atten, diffuse, f0, rough, scatter, layers);
+    }
+#endif
     return shade_scatter(n, v, dir, lights[k].color_shadow.rgb * atten, diffuse, f0, rough, scatter, layers);
 }
 

@@ -376,6 +376,8 @@ func (rm *rtMesh) buildPart(part *rtPart, m *gfx.MeshData, indices []uint32, sto
 type rtScene struct {
 	streams    map[gfx.MeshID]*rayStream
 	delta      rayDelta
+	shadowless bool // the coverage says which materials cast no shadows
+	honest     bool // a reference of the scene's own look is being traced
 	coverage   rayCoverage
 	alpha      map[gfx.TextureID]rayAlpha
 	native     hardwareRays
@@ -413,6 +415,9 @@ func (s *rtScene) addMesh(id gfx.MeshID, m *gfx.MeshData, deltas []uint32, hardw
 	// The mesh upload already owns its packed morph deltas.
 	data := &gfx.MeshData{Format: m.Format, Vertices: slices.Clone(m.Vertices), Indices: slices.Clone(m.Indices),
 		Submeshes: slices.Clone(m.Submeshes), Skin: slices.Clone(m.Skin)}
+	if m.Baked != nil {
+		data.Baked = new(gfx.BakedMotion) // says how to read the deltas
+	}
 	s.bvh.add(bvhJob{id: id, m: data, deltas: deltas, hardware: hardware}, log)
 }
 
@@ -699,6 +704,10 @@ func (r *Renderer) prepareFrameRays(p *gfx.FramePacket, reuse bool) error {
 	}
 	scene := r.scenes.source
 	defer func() { clear(s.gpu.tasks) }()
+	env := &p.Environment
+	if want := s.honest || env.LightTracing.Mode != gfx.TracedLightOff || env.Caustics.Photons > 0; s.shadowless != want {
+		s.shadowless, reuse = want, false
+	}
 	if previous && reuse && scene != nil && scene.tail == 0 && !scene.full && !pending && !s.dirty && s.delta.native == (native != nil) && len(s.delta.index) == len(p.Instances) {
 		if ok, err := r.patchRayScene(p, scene, native); ok || err != nil {
 			s.sparse = err == nil
@@ -1017,7 +1026,7 @@ func (r *Renderer) rayGroup(t *viewTargets, slots *[2]rayTraceGroup, out gfx.Buf
 	if err != nil {
 		return 0, err
 	}
-	b := rtComputeBindings{RtPreviousHdr: t.hdr, RtPreviousDepth: depth, RtPreviousRefl: t.rtRefl, RtLights: t.lb.lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
+	b := rtComputeBindings{CloudShadeMap: r.cloudShade(), RtPreviousHdr: t.hdr, RtPreviousDepth: depth, RtPreviousRefl: t.rtRefl, RtLights: t.lb.lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes,
 		RtInstances: s.instances, RtOut: out, RtIrradiance: env, RtSampler: r.shared.clampSampler}
 	g, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "rt.trace", Layout: r.lay.rtCompute, Entries: b.entries()})
 	if err != nil {
@@ -1045,24 +1054,29 @@ func (p rtPass) Encode(ctx *gfx.PassContext) error {
 	if f1 || f2 {
 		return errBuiltinFailed
 	}
-	g, err := r.rtGroup(t)
-	if err != nil {
-		return fmt.Errorf("render: ray tracing: %w", err)
-	}
 	c := ctx.Cmds
-	c.BeginCompute()
-	pipe := r.rt.pipe
-	if r.rt.native.active {
-		pipe = r.rt.native.pipe
+	if t.path.alone {
+		// Traced paths light every material: nothing reads these results.
+		ok1, ok2 = false, false
+	} else {
+		g, err := r.rtGroup(t)
+		if err != nil {
+			return fmt.Errorf("render: ray tracing: %w", err)
+		}
+		c.BeginCompute()
+		pipe := r.rt.pipe
+		if r.rt.native.active {
+			pipe = r.rt.native.pipe
+		}
+		c.SetPipeline(r.rayPipeline(pipe, "rt.wgsl", "cs_trace", r.rt.native.active))
+		c.SetBindGroup(0, ctx.FrameGroup)
+		c.SetBindGroup(1, g)
+		if r.rt.native.active {
+			c.SetBindGroup(2, r.rt.native.group)
+		}
+		c.Dispatch(((t.w+1)/2+7)/8, ((t.h+1)/2+7)/8, 1)
+		c.EndPass()
 	}
-	c.SetPipeline(pipe)
-	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, g)
-	if r.rt.native.active {
-		c.SetBindGroup(2, r.rt.native.group)
-	}
-	c.Dispatch(((t.w+1)/2+7)/8, ((t.h+1)/2+7)/8, 1)
-	c.EndPass()
 	if t.indirect.on {
 		if err := t.indirect.encode(ctx, r, t); err != nil {
 			return fmt.Errorf("render: per-pixel indirect light: %w", err)
@@ -1126,10 +1140,12 @@ func (r *Renderer) rayRecord(in *gfx.Instance, m rtGeometry) gpuRtInstance {
 	if mat, ok := r.material(in.Material); ok {
 		emission = mat.emission
 		albedo = mgl32.Vec4{albedo[0] * mat.base[0], albedo[1] * mat.base[1], albedo[2] * mat.base[2], mat.rough}
-		if mat.lit.Shader == oceanShader {
+		if waterShader(mat.lit.Shader) {
 			albedo = mgl32.Vec4{.0015, .023, .062, mat.rough}
 		}
 	}
+	// Whole twos above the roughness are the light channels it is not in.
+	albedo[3] += 2 * float32(unshared(in.Channels))
 	return gpuRtInstance{Inv0: inv.Row(0), Inv1: inv.Row(1), Inv2: inv.Row(2),
 		Offsets: [4]uint32{m.nodeOff, m.triOff}, Albedo: albedo, Emission: emission}
 }

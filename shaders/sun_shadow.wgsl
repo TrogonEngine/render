@@ -112,8 +112,9 @@ fn cascade_sample(world: vec3<f32>, n: vec3<f32>, c: u32, spin: vec2<f32>) -> f3
     let p = frame.cascades[c] * vec4<f32>(world + n * (frame.shadow.z * frame.cascade_texel[c]), 1.0);
     let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
     // The fixed depth offset alone can skip the first ten centimetres
-    // of a near shadow. Limit it to one texel along the light direction.
-    let depth = p.z + min(frame.shadow.y, frame.cascade_texel[c] / frame.cascade_depth[c]);
+    // of a near shadow. Limit it to three texels along the light direction:
+    // fewer let the floor darken the foot of a wall that stands on it.
+    let depth = p.z + min(frame.shadow.y, 3.0 * frame.cascade_texel[c] / frame.cascade_depth[c]);
     if (!in_map(uv, depth)) {
         return 1.0;
     }

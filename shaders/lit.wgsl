@@ -5,23 +5,48 @@
 // probe, emission, and screen-space ambient occlusion. It writes linear
 // HDR.
 //
-// Feature keys: UNLIT, NORMAL_MAP, ALPHA_MASK, THIN_GLASS.
+// Feature keys: UNLIT, NORMAL_MAP, ALPHA_MASK, THIN_GLASS, and for traced
+// lighting (path_trace.go) SURFACE_BUFFER, which writes the material instead
+// of light, EMISSION_ONLY and NO_DIRECT. DISPERSION splits white light in
+// glass (dispersion.wgsl), and DEEP_HAIR lets strands shade each other
+// (hair_volume.wgsl).
 #include "lit_vertex.wgsl"
 #include "coverage.wgsl"
 #include "optical_weight.wgsl"
 #include "pbr.wgsl"
+#include "thin_film.wgsl"
 #include "pixel_gi_sample.wgsl"
 #include "character.wgsl"
 #include "fog.wgsl"
+#ifdef SURFACE_BUFFER
+#include "surface_buffer.wgsl"
+#endif
 
-fn surface_fog(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
-    if (material.alpha.z >= 0.0 || frame.fog.x <= 0.0) { return rgb; }
-    let ray = world - frame.camera_pos.xyz;
-    let dir = normalize(ray);
-    return mix(rgb, fog_light(dir), fog_cover(dir, length(ray)));
+#ifdef TROGON_LIGHT_EXTRAS
+#include "air_media.wgsl"
+#endif
+
+fn surface_fog(clear: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    var rgb = clear;
+#ifdef TROGON_LIGHT_EXTRAS
+    if (material.alpha.z < 0.0) { rgb = in_air(rgb, 1.0, world); }
+#endif
+    if (material.alpha.z >= 0.0) { return rgb; }
+    if (frame.fog.x > 0.0) {
+        let ray = world - frame.camera_pos.xyz;
+        let dir = normalize(ray);
+        rgb = mix(rgb, fog_light(dir), fog_cover(dir, length(ray)));
+    }
+#ifdef TROGON_LIGHT_EXTRAS
+    rgb = in_volumes(rgb, 1.0, world);
+#endif
+    return rgb;
 }
 #ifdef SURFACE_DECALS
 #include "surface_decals.wgsl"
+#endif
+#ifdef DISPERSION
+#include "dispersion.wgsl"
 #endif
 
 #include "rain_ripples.wgsl"
@@ -38,6 +63,9 @@ fn fs_main(in: LitOut) ->
     CoveredColor {
 #else
     @location(0) vec4<f32> {
+#endif
+#ifdef TROGON_LIGHT_EXTRAS
+    surface_unshared = in.unshared;
 #endif
     // @surface_uv
     // Every implicit-LOD sample comes first, in uniform control flow.
@@ -302,7 +330,10 @@ fn fs_main(in: LitOut) ->
         rough=mix(rough,mix(min(rough,0.19),0.075,pooling),layers.finish.x);
     }
     let diffuse = cover_color * ((1.0 - cover_metal) * (1.0 - 0.45 * layers.finish.x));
-    let f0 = mix(dielectric_f0, cover_color, cover_metal);
+    var f0 = mix(dielectric_f0, cover_color, cover_metal);
+    if (material.film.x > 0.0) {
+        f0 = film_f0(min(1.0, abs(dot(n, normalize(frame.camera_pos.xyz - in.world)))), f0, material.film);
+    }
     let screen = select(screen_shadows(in.clip.xy), vec2<f32>(1.0), material.alpha.z < 0.0);
     let occ = occlusion * screen.x;
     var indirect_n=n;
@@ -313,6 +344,16 @@ fn fs_main(in: LitOut) ->
         indirect_n=normalize(mix(n,world_bent,0.45*(1.0-screen.x)));
     }
 
+#ifdef SURFACE_BUFFER
+    let traced_material = surface_pack(cover_color * (1.0 - 0.45 * layers.finish.x * (1.0 - cover_metal)), n, rough, cover_metal);
+    return material_color(traced_material.rgb, traced_material.a, mask);
+#else
+#ifdef EMISSION_ONLY
+    return material_color(emission, opacity, mask);
+#else
+#ifdef DEEP_HAIR
+    hair_find(in.world);
+#endif
     // From here on each step adds its light before the next one starts, and
     // computes what it needs itself. GPUs with few registers otherwise build
     // the shader half as wide.
@@ -348,7 +389,12 @@ fn fs_main(in: LitOut) ->
     // @surface_indirect
     // Traced light already contains large-scale occlusion.
     let ambience = mix(irr * intensity * screen.x, ambient * gi_occlusion(screen.x), inside);
+#ifdef DEEP_HAIR
+    let covered = exp(-hair_depth.y*(vec3<f32>(1.0)-hair_albedo(diffuse)));
+    let indirect = mix(ambience, traced.rgb, traced.a) * occlusion * diffuse * covered;
+#else
     let indirect = mix(ambience, traced.rgb, traced.a) * occlusion * diffuse;
+#endif
     color = color + indirect;
     var diffuse_energy = skin_luma(indirect);
 
@@ -358,6 +404,9 @@ fn fs_main(in: LitOut) ->
     if (traced.a > 0.0) {
         reflected *= mix(1.0, traced_openness(traced.rgb, irr * intensity), traced.a);
     }
+#ifdef DEEP_HAIR
+    reflected *= exp(-hair_depth.y);
+#endif
 #ifdef THIN_GLASS
     // A parallel pane with negligible lateral displacement transmits the
     // framebuffer directly. Sum the two interfaces and internal bounces:
@@ -366,8 +415,16 @@ fn fs_main(in: LitOut) ->
     let r = (eta - 1.0) / (eta + 1.0);
     let edge = 1.0 - min(1.0, abs(dot(n,v)));
     let f = select(0.0, r*r + (1.0-r*r)*pow(edge,5.0), eta > 1.0);
-    let coverage = opacity * (2.0*f / (1.0+f));
-    let pane = surface_fog(reflected * albedo, in.world);
+    var share = vec3<f32>(2.0*f / (1.0+f));
+    if (material.film.x > 0.0) {
+        // The film covers one face, or is the whole pane at an IOR of 1.
+        let front = film_fresnel(1.0 - edge, vec3<f32>(r*r), material.film);
+        let past = vec3<f32>(1.0) - front;
+        share = mix(share, front + past*past*f / (vec3<f32>(1.0) - front*f), material.film.x);
+    }
+    let most = max(max(share.r, share.g), max(share.b, 1e-6));
+    let coverage = opacity * most;
+    let pane = surface_fog(reflected * albedo * (share / most), in.world);
     if (frame.optical_blend != 0u) {
         let optical = optical_weight(pane, coverage);
         return material_color(optical.rgb, optical.a, mask);
@@ -389,27 +446,65 @@ fn fs_main(in: LitOut) ->
     layers.recovered = recovered_specular(f0, ab);
     color = color + reflected * (f0 * ab.x + ab.y) * (vec3<f32>(1.0) + layers.recovered);
 
+#ifndef NO_DIRECT
     let view_dist = -(frame.view * vec4<f32>(in.world, 1.0)).z;
     let spin = shadow_spin(in.clip.xy);
+#ifdef TROGON_LIGHT_EXTRAS
+    sun_focus *= sun_channel();
+#endif
     let sun_l = -frame.sun_dir.xyz;
     if (strand || material.subsurface.w > 0.0 || dot(n, sun_l) > select(0.0, -0.5, material.scatter.w > 0.0)) {
         // Bias towards the lit side of the actual surface, independent
         // of the small variations in a normal map.
         let bias_normal = select(-geometric, geometric, dot(geometric, sun_l) >= 0.0);
-        let sun_vis = sun_shadow(in.world, bias_normal, view_dist, spin) * screen.y;
+        // An impostor is a flat picture, and so is its shadow: look for the
+        // sun from outside the object, or one would cut through the other.
+        // The bake measured how much the object shades itself.
+        let picture = (material.uv_sets.w & 16u) != 0u;
+#ifdef DEEP_HAIR
+        hair_tau = hair_depth.x;
+        let lift = hair_exit(sun_l);
+        // Contact shadows see solid hair.
+        let own = select(screen.y, 1.0, hair_home.w > 0.0);
+#else
+        let lift = select(0.0, length(in.tangent.xyz), picture);
+        let own = screen.y * select(1.0, occ_tex.a, picture && frame.sun_dir.w >= 0.5);
+#endif
+        let sun_vis = sun_shadow(in.world + sun_l*lift, bias_normal, view_dist, spin) * own;
         let direct = shade_scatter(n, v, sun_l, frame.sun_color.rgb * (sun_vis*sun_focus), diffuse, f0, rough, material.scatter, layers);
         color += direct.rgb;
         diffuse_energy += direct.w;
     }
+#ifdef TROGON_LIGHT_EXTRAS
+    let moon_l = -frame.moon_dir.xyz;
+    if (strand || material.subsurface.w > 0.0 || dot(n, moon_l) > select(0.0, -0.5, material.scatter.w > 0.0)) {
+        let side = select(-geometric, geometric, dot(geometric, moon_l) >= 0.0);
+#ifdef DEEP_HAIR
+        hair_tau = hair_depth.z;
+        let moon = moon_light(in.world+moon_l*hair_exit(moon_l), side, view_dist, spin);
+#else
+        let moon = moon_light(in.world, side, view_dist, spin);
+#endif
+        if (any(moon > vec3<f32>(0.0))) {
+            let direct = shade_scatter(n, v, moon_l, moon, diffuse, f0, rough, material.scatter, layers);
+            color += direct.rgb;
+            diffuse_energy += direct.w;
+        }
+    }
+#endif
     let local = clustered_lobes(vec4<f32>(color,diffuse_energy), in.clip.xy, view_dist, in.world, n, v, diffuse, f0, rough, spin, material.scatter, layers);
     color = local.rgb;
     diffuse_energy = local.w;
+#endif
     // Thin dielectric. Sample the same environment as the specular lobe,
     // using Snell's law and a Schlick split at the front interface.
     let ior = material.alpha.w;
     if (ior >= 1.0) {
         let face = select(-n, n, dot(n,v) >= 0.0);
         let cosine = abs(dot(face, v));
+#ifdef DISPERSION
+        let transmitted = dispersed(in.world, in.clip, v, face, ior, material.film.w, thickness, rough, layer, in.probe, intensity);
+#else
         let eta = 1.0 / ior;
         var through = -eta*v + (eta*cosine - sqrt(max(0.0, 1.0 - eta*eta*(1.0 - cosine*cosine)))) * face;
         let path = thickness / max(0.05, abs(dot(face, through)));
@@ -462,9 +557,13 @@ fn fs_main(in: LitOut) ->
             }
         }
         transmitted *= exp(-material.transmission.rgb * path);
+#endif
         let f = (ior - 1.0) / (ior + 1.0);
         let glass_f0 = select(vec3<f32>(f*f) * coat_maps.z, dielectric_f0, material.coating.w > 0.5);
-        let fresnel = f_schlick(glass_f0, clamp(cosine,0.0,1.0));
+        var fresnel = f_schlick(glass_f0, clamp(cosine,0.0,1.0));
+        if (material.film.x > 0.0) {
+            fresnel = mix(fresnel, film_fresnel(clamp(cosine,0.0,1.0), glass_f0, material.film), material.film.x);
+        }
         let glass_color = emission + mix(transmitted * albedo, reflected, fresnel);
         color = mix(color, glass_color, material.dielectric.w * glass_maps.x);
     }
@@ -506,6 +605,8 @@ fn fs_main(in: LitOut) ->
         return material_color(color,1.0+standing_water,mask);
     }
     return material_color(color, opacity, mask);
+#endif
+#endif
 #endif
 #endif
 }

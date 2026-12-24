@@ -34,6 +34,7 @@ type virtualShadow struct {
 	data            [gpuShadowTableSize]byte
 	demand          [maxVirtualFaces]uint8
 	reaches         [maxVirtualFaces]mgl32.Vec4
+	skips           [maxVirtualFaces]uint8
 	faces, reserved int
 }
 
@@ -75,7 +76,7 @@ func (r *Renderer) requestShadow(p *gfx.FramePacket, t *viewTargets, l *gfx.Ligh
 	eachLightFace(l, func(vp mgl32.Mat4, params mgl32.Vec4) {
 		i := v.faces
 		v.table.Faces[i] = gpuShadowFace{Matrix: vp, Params: params}
-		v.reaches[i] = reach
+		v.reaches[i], v.skips[i] = reach, unshared(l.Channels)
 		mask := v.receivers.tiles(vp, reach)
 		v.demand[i] = mask
 		if mask != 0 {
@@ -144,7 +145,7 @@ func (r *Renderer) mapShadowPages(t *viewTargets) {
 		for left := available; left != 0; left &= left - 1 {
 			page := bits.TrailingZeros64(left)
 			entry := &r.shadowCache.layers[base+page]
-			if entry.valid && entry.vp == q.vp && entry.reach == v.reaches[q.face] {
+			if entry.valid && entry.vp == q.vp && entry.reach == v.reaches[q.face] && entry.skip == v.skips[q.face] {
 				q.page = page
 				available &^= 1 << page
 				break
@@ -181,6 +182,7 @@ func (r *Renderer) mapShadowPages(t *viewTargets) {
 		t.pages[i] = layer
 		t.shadowVP[layer] = q.vp
 		t.shadowReach[layer] = v.reaches[q.face]
+		t.shadowSkip[layer] = v.skips[q.face]
 	}
 	t.slots = n
 	r.frame.Counts[3] = uint32(base)
@@ -208,7 +210,7 @@ func (r *Renderer) shadowPageClears(t *viewTargets) (uint32, gfx.PipelineID) {
 	for _, layer := range t.pages[:t.slots] {
 		entry := &r.shadowCache.layers[layer]
 		bit := uint32(1) << (base + (layer-base)/4)
-		if entry.valid && entry.vp == t.shadowVP[layer] && entry.reach == t.shadowReach[layer] {
+		if entry.holds(t, layer) {
 			hits |= bit
 		} else {
 			dirty |= bit

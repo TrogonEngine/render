@@ -11,6 +11,7 @@ import (
 )
 
 func TestRayCoveragePixels(t *testing.T) {
+	sideBySide(t)
 	rayCoveragePixels(t, newStage(t, 64, 64, Config{AntiAliasing: AAOff}), false)
 }
 
