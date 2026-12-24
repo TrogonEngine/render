@@ -43,6 +43,12 @@ type material struct {
 	capture                     gfx.PipelineKey   // room-probe capture
 	relief                      *displacedSurface // nil for a surface that keeps its shape
 	extra                       gfx.BindGroupID   // group 3 of a wind sea, which owns it
+	table                       uint32            // its place in the material table, 0 for none
+	tableAdded                  uint64
+	tableClass                  uint16 // the materials that can share a draw sort together
+	tableMaps                   [5]uint32
+	rate                        gfx.ShadingRate
+	cuts                        bool // its shader discards pixels
 }
 
 func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }
@@ -59,6 +65,7 @@ func (m *material) colorGroup(failed bool) gfx.BindGroupID {
 }
 
 func (m *material) free(r *Renderer) {
+	r.table.remove(r, m)
 	r.decals.surface.drop(r, m.uniform)
 	r.Defer(m.proxyGroup.Resource())
 	r.Defer(m.neuralGroup.Resource())
@@ -137,6 +144,17 @@ func (r *Renderer) PrewarmMaterials() error {
 	var keys []gfx.PipelineKey
 	add := func(m *material) {
 		needed := append(m.keys(), m.depthKey(true), shadowKey(true), r.sceneKey(m.lit, !m.blend))
+		if m.table != 0 {
+			needed = append(needed, r.sceneKey(tableKey(m.lit), true))
+		}
+		if r.ratesWanted() && !m.blend {
+			rated := r.sceneKey(m.lit, true)
+			rated.ShadingRate = true
+			needed = append(needed, rated)
+			if m.table != 0 {
+				needed = append(needed, tableKey(rated))
+			}
+		}
 		if r.extras.rigid {
 			for _, key := range needed {
 				key.VertexLayout = 1
@@ -181,6 +199,9 @@ func (r *Renderer) createMaterial(d *gfx.MaterialDesc, impostor bool) (gfx.Mater
 	r.cache.Request(r.extraKeys(m.keys()...)...)
 	if r.msaa() || r.anyMSAA() {
 		r.requestSamples(m.lit)
+	}
+	if r.ratesWanted() {
+		r.requestRates(&m)
 	}
 	id := gfx.MaterialID(r.materials.Insert(m))
 	r.autoGI.material(id, d)
@@ -377,6 +398,10 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 	m := material{coatingFactors: u.Params, coatingGlow: p.Emissive.Vec4(u.Alpha[1]), cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || d.Surface != nil || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, shadowless: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
 	m.relief = r.displaced.surface(d)
+	if !d.ShadingRate.Valid() {
+		return material{}, fmt.Errorf("render: material %q: %d is not a shading rate", d.Label, d.ShadingRate)
+	}
+	m.rate, m.cuts = d.ShadingRate, r.cutsPixels(&m, d.Surface != nil)
 	if o.Strand && !d.NoCastShadows && m.builtinPBR() {
 		m.strandShadow = o.StrandShadow
 	}
@@ -422,6 +447,7 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 			return material{}, err
 		}
 	}
+	r.table.add(r, &m, &u)
 	return m, nil
 }
 
@@ -625,6 +651,7 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 		return fmt.Errorf("%w: texture %x", gfx.ErrInvalidHandle, uint64(id))
 	}
 	r.invalidateResident()
+	r.table.drop(r, id)
 	delete(r.textures, id)
 	delete(r.displaced.sizes, id)
 	r.live.forget(r, id)

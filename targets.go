@@ -175,6 +175,8 @@ type viewTargets struct {
 	plumes   plumeTargets
 	liquid   liquidTargets
 
+	rates rateTargets
+
 	occ occlusionTargets // the depth pyramid and last frame's visible meshlets
 
 	// Shadow maps: one uniform and group per atlas layer.
@@ -628,6 +630,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 		r.Defer(t.out.Resource())
 	}
 	t.effects.free(r)
+	t.rates.free(r)
 	t.receivers.release(r)
 	r.Defer(t.waterGroup.Resource())
 	t.waterGroup = 0

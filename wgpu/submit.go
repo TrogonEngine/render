@@ -22,6 +22,7 @@ type stateCache struct {
 		id, offset uint64
 		format     gfx.IndexFormat
 	}
+	rate uint32
 }
 
 func (s *stateCache) reset() { *s = stateCache{} }
@@ -280,6 +281,17 @@ func (d *Device) submit(l *gfx.CommandList, queries passQueries) (gfx.Submission
 			}
 			calls++
 			draws++
+		case gfx.OpSetShadingRate:
+			if st.rate == c.Index {
+				skipped++
+				continue
+			}
+			if rate := gfx.ShadingRate(c.Index); c.Index > 255 || !rate.Valid() || !d.caps.Features.Has(gfx.FeatureVariableRateShading) {
+				return fail(i, fmt.Errorf("%w: shading rate %d", gfx.ErrUnsupported, c.Index))
+			}
+			pass.SetShadingRate(gw.ShadingRate(c.Index))
+			st.rate = c.Index
+			calls++
 		case gfx.OpDispatch, gfx.OpDispatchIndirect:
 			return fail(i, fmt.Errorf("%s in a render pass", c.Op))
 		default:
@@ -322,6 +334,14 @@ func (d *Device) submit(l *gfx.CommandList, queries passQueries) (gfx.Submission
 func (d *Device) fillPassDesc(p *gfx.RenderPassDesc) error {
 	d.passDesc.Label = p.Label
 	d.passDesc.ColorAttachments = d.colorAtt[:0]
+	d.passDesc.ShadingRate = nil
+	if p.ShadingRate != 0 {
+		rates, ok := d.textures.Get(core.Handle[textureObj](p.ShadingRate))
+		if !ok {
+			return d.invalid(p.ShadingRate.Resource())
+		}
+		d.passDesc.ShadingRate = rates.view
+	}
 	if (p.Width == 0) != (p.Height == 0) {
 		return fmt.Errorf("wgpu: pass %q has a drawn area of %dx%d", p.Label, p.Width, p.Height)
 	}

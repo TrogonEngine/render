@@ -112,6 +112,11 @@ func (l *Liquid) particles(t testing.TB) (all []mgl32.Vec4) {
 	if err := l.r.dev.(readableStorage).Device.(gfx.BufferReader).ReadBuffer(l.place, 0, data); err != nil {
 		t.Fatal(err)
 	}
+	return l.particlesIn(t, data)
+}
+
+func (l *Liquid) particlesIn(t testing.TB, data []byte) (all []mgl32.Vec4) {
+	t.Helper()
 	for i := 0; i < len(data); i += 16 {
 		var v mgl32.Vec4
 		for k := range v {

@@ -181,11 +181,14 @@ type Liquid struct {
 	added     []byte
 	data      [gpuLiquidSize]byte
 	cmd       gfx.CommandList
+	async     liquidAsync
 }
 
 type liquidPrograms struct {
 	layout                                                                       gfx.BindGroupLayoutID
 	clear, add, count, scan, sums, starts, sort, live, press, part, keep, finish gfx.PipelineID
+	showLayout                                                                   gfx.BindGroupLayoutID
+	show                                                                         gfx.PipelineID // see liquid_async.go
 }
 
 func (s *liquidPrograms) all() map[string]*gfx.PipelineID {
@@ -213,6 +216,8 @@ func (s *liquidPrograms) free(r *Renderer) {
 		r.Defer(id.Resource())
 	}
 	r.Defer(s.layout.Resource())
+	r.Defer(s.show.Resource())
+	r.Defer(s.showLayout.Resource())
 	*s = liquidPrograms{}
 }
 
@@ -222,6 +227,7 @@ type liquidState struct {
 	programs liquidPrograms
 	bytes    uint64
 	drawn    []liquidItem
+	late     bool // the frame shows a liquid without its last step
 }
 
 func (s *liquidState) close(r *Renderer) {
@@ -297,12 +303,22 @@ func (r *Renderer) NewLiquid(cfg LiquidConfig) (_ *Liquid, err error) {
 		return nil, fmt.Errorf("render: liquids need desktop compute: %w", gfx.ErrUnsupported)
 	}
 	l.size = n*112 + words*4 + uint64(len(field))*4
+	l.async.dev = r.asyncDevice()
+	async := l.async.dev != nil
+	if async {
+		l.size += 2 * n * 16
+	}
 	if used := r.plumes.simulated + uint64(r.plumes.words)*4; used+l.size > r.volumeMemory() {
 		return nil, fmt.Errorf("render: another liquid needs %d MB, more than Config.VolumeMemory has left", l.size>>20)
 	}
 	p := &r.liquids.programs
 	if err := p.build(r); err != nil {
 		return nil, err
+	}
+	if async {
+		if err := p.buildShow(r); err != nil {
+			return nil, err
+		}
 	}
 	defer func() {
 		if err != nil {
@@ -316,16 +332,22 @@ func (r *Renderer) NewLiquid(cfg LiquidConfig) (_ *Liquid, err error) {
 		usage gfx.BufferUsage
 	}{{"place", n * 16, store | gfx.BufferVertex}, {"speed", n * 16, store}, {"old_place", n * 16, store}, {"old_speed", n * 16, store}, {"guess", n * 16, store},
 		{"cells", words * 4, store | write}, {"added", n * 32, store | write}, {"field", uint64(len(field)) * 4, store | write}} {
-		if l.buffers[i], err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "liquid." + b.name, Size: b.size, Usage: b.usage, Tag: gfx.MemMesh}); err != nil {
+		if l.buffers[i], err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "liquid." + b.name, Size: b.size, Usage: b.usage, Tag: gfx.MemMesh, Async: async}); err != nil {
 			return nil, err
 		}
 	}
 	l.place = l.buffers[0]
+	if async {
+		if err = l.async.create(r, l); err != nil {
+			return nil, err
+		}
+	}
 	data := make([]byte, 0, len(field)*4)
 	for _, d := range field {
 		data = binary.LittleEndian.AppendUint32(data, math.Float32bits(d))
 	}
-	if err = r.dev.WriteBuffer(l.buffers[7], 0, data); err != nil {
+	l.r = r
+	if err = l.writeStep(l.buffers[7], data); err != nil {
 		return nil, err
 	}
 	for _, b := range []struct {
@@ -343,7 +365,6 @@ func (r *Renderer) NewLiquid(cfg LiquidConfig) (_ *Liquid, err error) {
 	if cfg.Field != nil {
 		l.cfg.Field = &LiquidField{Min: cfg.Field.Min, Cell: cfg.Field.Cell, Size: cfg.Field.Size}
 	}
-	l.r = r
 	r.liquids.bytes += l.size
 	l.id = gfx.LiquidID(r.liquids.liquids.Insert(l))
 	return l, nil
@@ -412,11 +433,13 @@ func (l *Liquid) Step(step LiquidStep) error {
 	u.Count = [4]uint32{used, uint32(cfg.Particles), fresh, uint32(len(step.Shapes))}
 	// A liquid that was never stepped has nothing to draw. Its slots past
 	// used are never read.
+	l.async.begin(r)
 	if err := l.write(&u, fresh, step.Reset || l.used == 0); err != nil {
 		return err
 	}
 	l.used = used
 	if used == 0 {
+		l.async.used[l.async.last] = 0
 		return nil
 	}
 	c, p := &l.cmd, &r.liquids.programs
@@ -448,11 +471,9 @@ func (l *Liquid) Step(step LiquidStep) error {
 		}
 		run(p.finish, all)
 	}
-	idx, err := r.dev.Submit(c)
-	if err != nil {
+	if err := l.submitStep(c, used); err != nil {
 		return err
 	}
-	r.last = idx
 	r.viewCache.valid = false
 	return nil
 }
@@ -461,7 +482,7 @@ func (l *Liquid) Step(step LiquidStep) error {
 func (l *Liquid) write(u *gpuLiquid, fresh uint32, empty bool) error {
 	r := l.r
 	if l.group == 0 {
-		b, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "liquid.params", Size: gpuLiquidSize, Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform})
+		b, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "liquid.params", Size: gpuLiquidSize, Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform, Async: l.async.dev != nil})
 		if err != nil {
 			return err
 		}
@@ -474,16 +495,16 @@ func (l *Liquid) write(u *gpuLiquid, fresh uint32, empty bool) error {
 		l.params = b
 	}
 	u.Encode(l.data[:])
-	if err := r.dev.WriteBuffer(l.params, 0, l.data[:]); err != nil {
+	if err := l.writeStep(l.params, l.data[:]); err != nil {
 		return err
 	}
 	if fresh > 0 {
-		if err := r.dev.WriteBuffer(l.buffers[6], 0, l.added); err != nil {
+		if err := l.writeStep(l.buffers[6], l.added); err != nil {
 			return err
 		}
 	}
 	if empty {
-		return r.dev.WriteBuffer(l.buffers[5], 0, make([]byte, 4)) // no live particles
+		return l.writeStep(l.buffers[5], make([]byte, 4)) // no live particles
 	}
 	return nil
 }
@@ -607,6 +628,7 @@ func (l *Liquid) Close() error {
 
 func (l *Liquid) drop(r *Renderer) {
 	l.r = nil
+	l.async.drop(r)
 	r.Defer(l.group.Resource())
 	r.Defer(l.lookGroup.Resource())
 	for _, b := range append(l.buffers[:], l.look, l.params) {
@@ -624,12 +646,13 @@ type liquidItem struct {
 // prepareLiquids gathers the packet's liquids.
 func (r *Renderer) prepareLiquids(p *gfx.FramePacket) {
 	s := &r.liquids
-	s.drawn = s.drawn[:0]
+	s.drawn, s.late = s.drawn[:0], false
 	r.stats.Liquids = gfx.LiquidStats{Bytes: s.bytes}
 	for i := range p.Liquids {
 		v := p.Liquids[i]
 		at, ok := s.liquids.Get(liquidHandle(v.Liquid))
-		if !ok || (*at).used == 0 || liquidLookOf(&v) != nil {
+		s.late = s.late || ok && (*at).beside()
+		if !ok || !(*at).visible() || liquidLookOf(&v) != nil {
 			continue
 		}
 		if len(s.drawn) == gfx.MaxLiquids {
@@ -650,7 +673,8 @@ func (r *Renderer) prepareLiquids(p *gfx.FramePacket) {
 			}
 			l.lastLook = append(l.lastLook[:0], data[:]...)
 		}
-		r.stats.Liquids.Particles += int(l.used)
+		_, used := l.shown()
+		r.stats.Liquids.Particles += int(used)
 		s.drawn = append(s.drawn, liquidItem{l, c.Min.Add(c.Max).Mul(.5), c.Max.Sub(c.Min).Len()/2 + c.Spacing*2})
 	}
 }

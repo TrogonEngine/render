@@ -77,6 +77,54 @@ func TestNullDevice(t *testing.T) {
 	}
 }
 
+// A real device refuses these, so tests on this one have to fail too.
+func TestTextureArrays(t *testing.T) {
+	array := func(count uint32) *gfx.BindGroupLayoutDesc {
+		return &gfx.BindGroupLayoutDesc{Entries: []gfx.BindingLayout{{Binding: 3, Type: gfx.BindingTexture, Count: count}}}
+	}
+	plain := New(Config{})
+	if _, err := plain.CreateBindGroupLayout(array(4)); !errors.Is(err, gfx.ErrUnsupported) || plain.Caps().MaxBindlessTextures != 0 {
+		t.Errorf("without the feature: error %v, limit %d", err, plain.Caps().MaxBindlessTextures)
+	}
+	d := New(Config{Features: gfx.FeatureBindlessTextures})
+	if _, err := d.CreateBindGroupLayout(array(d.Caps().MaxBindlessTextures + 1)); err == nil {
+		t.Error("accepted an array past the limit")
+	}
+	layout, err := d.CreateBindGroupLayout(array(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	texture := func(usage gfx.TextureUsage) gfx.TextureID {
+		id, err := d.CreateTexture(&gfx.TextureDesc{Width: 1, Height: 1, Format: gfx.FormatRGBA8Unorm, Usage: usage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	good, target, gone := texture(gfx.TextureSampled), texture(gfx.TextureRenderTarget), texture(gfx.TextureSampled)
+	if err := d.Release(gone.Resource()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		arrays []gfx.TextureArray
+		ok     bool
+	}{
+		{"one texture", []gfx.TextureArray{{Binding: 3, Textures: []gfx.TextureID{good}}}, true},
+		{"a full array", []gfx.TextureArray{{Binding: 3, Textures: []gfx.TextureID{good, good}}}, true},
+		{"no array", nil, false},
+		{"an empty array", []gfx.TextureArray{{Binding: 3}}, false},
+		{"another binding", []gfx.TextureArray{{Binding: 2, Textures: []gfx.TextureID{good}}}, false},
+		{"too many", []gfx.TextureArray{{Binding: 3, Textures: []gfx.TextureID{good, good, good}}}, false},
+		{"a render target", []gfx.TextureArray{{Binding: 3, Textures: []gfx.TextureID{good, target}}}, false},
+		{"a released texture", []gfx.TextureArray{{Binding: 3, Textures: []gfx.TextureID{good, gone}}}, false},
+	} {
+		if _, err := d.CreateBindGroup(&gfx.BindGroupDesc{Layout: layout, Arrays: c.arrays}); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+}
+
 func TestResolveTargets(t *testing.T) {
 	d := New(Config{})
 	texture := func(w, samples uint32, format gfx.TextureFormat) gfx.TextureID {

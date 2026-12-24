@@ -12,6 +12,7 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/core/contracts/platform"
 	gpuapi "github.com/trogonengine/platform/gpu/types"
+	"github.com/trogonengine/render/internal/gpupolicy"
 )
 
 // What the plugin reports before gogpu's loop runs: no device, no
@@ -167,9 +168,17 @@ func TestWindowRequestsRendererFeatures(t *testing.T) {
 		gputypes.Features(gputypes.FeatureTextureCompressionASTC) |
 		gputypes.Features(gputypes.FeatureFloat32Filterable) |
 		gputypes.Features(gputypes.FeatureIndirectFirstInstance) |
-		gputypes.Features(gputypes.FeatureMultiDrawIndirect) | optionalRayQueries
+		gputypes.Features(gputypes.FeatureMultiDrawIndirect) | gpupolicy.NativeFeatures | optionalRayQueries
 	if got := New(Config{}).gc.OptionalFeatures; got != want {
 		t.Fatalf("window request = %#x, want %#x", got, want)
+	}
+}
+
+func TestNoFocus(t *testing.T) {
+	for _, no := range []bool{false, true} {
+		if got := New(Config{NoFocus: no}).gc.NoFocus; got != no {
+			t.Errorf("NoFocus %v reached the window as %v", no, got)
+		}
 	}
 }
 

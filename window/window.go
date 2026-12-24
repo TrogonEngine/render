@@ -67,6 +67,10 @@ type Config struct {
 	Width, Height int
 	// Fixed makes the window not resizable. The default is resizable.
 	Fixed bool
+	// NoFocus leaves the keyboard focus with the program that has it, until
+	// the player clicks the window. Wayland decides about the focus itself,
+	// so it has no effect there.
+	NoFocus bool
 	// NeedsDraw selects on-demand presentation when non-nil. The host
 	// still pumps updates for safe-point jobs and watchdogs. This callback
 	// runs after FrameUpdate, before gogpu decides whether to draw.
@@ -251,6 +255,7 @@ func New(cfg Config) *Plugin {
 	gc := gogpu.DefaultConfig().
 		WithTitle(cfg.Title).
 		WithAppID(cfg.AppID).
+		WithNoFocus(cfg.NoFocus).
 		WithSize(cfg.Width, cfg.Height).
 		WithResizable(!cfg.Fixed).
 		WithVSync(!cfg.NoVSync).

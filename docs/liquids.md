@@ -45,6 +45,12 @@ Drawing takes the nearest depth of the particles as spheres, smooths it with a f
 
 `go run ./cmd/water -scene 02-liquid` draws a fountain and a breaking wave. With room for 80,000 particles, on an RTX 3070 Ti at 1920x1080, a step takes about 2.3 ms and drawing 1.5 to 1.7 ms.
 
+## On a second queue
+
+With `Config.AsyncCompute` the steps run on the second compute queue of the card, beside the drawing of the frame. The liquid is then drawn one frame late, and each particle takes 144 bytes. It needs `gfx.FeatureAsyncCompute`, which today is Vulkan on cards with such a queue. Elsewhere the option changes nothing.
+
+Expect little. On an RTX 3070 Ti at 1920x1080, a scene with 227,000 particles took 8.8 ms from frame to frame instead of 9.1 ms, and 18.9 instead of 19.4 ms at 3840x2160. The step and the drawing compete for the same memory and arithmetic units, so each gets slower while they overlap. The option is off by default for that reason. `go run ./cmd/devicefeatures -scene async-compute -time` measures your card.
+
 ## Limits
 
 - It needs compute on Vulkan, DirectX 12 or Metal. Browsers and the software backend report `gfx.ErrUnsupported`.

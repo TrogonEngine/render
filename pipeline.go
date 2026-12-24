@@ -652,6 +652,7 @@ func pipelineDesc(src *gfx.ShaderProgram, shape *shapeLayouts, key gfx.PipelineK
 		ColorFormat:      key.ColorFormat,
 		Blend:            key.Blend,
 		SampleCount:      uint32(max(key.SampleCount, 1)),
+		ShadingRate:      key.ShadingRate,
 	}
 }
 

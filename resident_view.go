@@ -155,6 +155,9 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 		r.cache.pendingCount() != 0 || r.pendingProbes() != 0 {
 		return false
 	}
+	if r.liquids.late {
+		return false // the last step of a liquid is still to show
+	}
 	if remaining, active := r.GIProgress(); active && remaining != 0 {
 		return false
 	}
@@ -189,6 +192,13 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 }
 
 func (r *Renderer) stableFrames(p *gfx.FramePacket) int {
+	if r.ratesWanted() {
+		return max(r.settleFrames(p), rateRefresh+2)
+	}
+	return r.settleFrames(p)
+}
+
+func (r *Renderer) settleFrames(p *gfx.FramePacket) int {
 	for i := range p.Views {
 		if r.LightTracingActive(i) != gfx.TracedLightOff {
 			return max(r.views[i].path.stable, r.causticFrames(i))

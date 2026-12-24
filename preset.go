@@ -245,6 +245,7 @@ func (r *Renderer) sceneKey(k gfx.PipelineKey, write bool) gfx.PipelineKey {
 	if !write && r.lightExtras.media && r.cache.hasLightExtras(k.Shader) {
 		k.Lighting = 1
 	}
+	k.ShadingRate = write && r.rates.drawing
 	if r.msaa() {
 		return multisampled(k, write)
 	}
