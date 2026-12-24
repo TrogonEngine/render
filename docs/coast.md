@@ -125,6 +125,55 @@ weather and before Append to blend absorption and caustics at the waterline.
 Immersion is shared by views of that packet. Render cameras in different
 media in separate packets. The procedural caustics use opaque scene depth.
 
+## A wind sea
+
+Eight swells repeat and have one mood. Set `OceanConfig.Sea` for a whole
+spectrum of waves that follows the wind:
+
+```go
+ocean, err := r.NewOcean(render.OceanConfig{
+    Grid: 256, Radius: 6000, WindAngle: 2.4, Workers: 4,
+    Sea: &render.SeaConfig{Wind: 12, Fetch: 200e3, Seed: 7}, // m/s, metres
+})
+if errors.Is(err, gfx.ErrUnsupported) {
+    // no desktop compute: leave Sea out
+}
+```
+
+The waves are the TMA spectrum, JONSWAP corrected for depth, spread around
+the wind. A longer fetch makes longer, higher waves; `Swell` lines them up;
+`Chop` sharpens crests. Five square tiles of 256 samples, each on a lattice
+turned by its own angle, carry waves from a few centimetres to a kilometre.
+No two tiles share a period, so the sum does not visibly repeat. Waves that
+fall below a vertex or a pixel become roughness, which widens the sun's path
+and dims the reflection towards the horizon.
+
+Foam appears where the waves squeeze the water and dissolves over
+`FoamSeconds`. It covers the share of the sea that whitecaps do in that
+wind; `Foam` scales it.
+
+Everything else in OceanFrame works as before. The bed calms the long waves
+first, then flattens troughs. Channels, wakes, hulls, ripples, reflections
+and `Calm` add to the sea.
+
+The surface depends only on the configuration, the wind angle and
+`OceanFrame.Seconds`, and repeats after 1024 seconds. `render.NewSea` gives
+the same waves without a renderer, for a server. `Ocean.HeightAt` computes
+them on the CPU, about 3 ms for each new time, and leaves out waves shorter
+than about a metre. In the tests it stays within 0.01 m + 0.4 % of the
+significant wave height (RMS) of the drawn vertices up to 30 m from the
+centre, and within 0.05 m + 2 % at worst. Further out the mesh is coarser
+and drops short waves, so trust `HeightAt` over the picture there.
+
+Call `ocean.Immerse(packet, frame, eye)` after Append, in place of
+`frame.Immerse`, so that a crest that passes over the camera puts it under
+water. With ray tracing or automatic GI, the CPU also moves its copy of the
+mesh.
+
+A sea takes 32 MB of GPU memory. On an RTX 3070 Ti it costs 0.23 ms for the
+waves and 0.2 to 0.5 ms more for the water's pixels at 1920x1080.
+`go run ./cmd/water -out captures -scene sea-storm` draws one.
+
 ## Coastal terrain
 
 Use `landform.SkyView(heights, cols, spacing, radius)` to estimate diffuse

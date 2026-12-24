@@ -45,7 +45,8 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	// Cables read the snapshot but never need a refresh between draws.
 	multiple := len(r.blended) > 1 || len(ctx.Packet.Billboards) > 0 || len(r.blended) == 1 && r.blended[0].count > 1
 	layered := multiple && r.cur.transparentGroup != r.cur.litGroup && r.hasRefractivePanes(1)
-	if !layered && !traced && !r.cur.taa.layers.split {
+	volumes := len(r.cur.plumes.draws) > 0
+	if !layered && !traced && !volumes && !r.cur.taa.layers.split {
 		if ok, err := r.cur.mixed.replay(r, ctx); ok || err != nil {
 			return err
 		}
@@ -70,7 +71,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			draws = append(draws, transparentDraw{0, z, int(packet), group, b.first + j})
 		}
 	}
-	if len(draws) == 0 {
+	if len(draws) == 0 && !volumes {
 		r.transparent = draws
 		return nil
 	}
@@ -90,8 +91,17 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 			}
 		}
 	}
+	if volumes {
+		var err error
+		if draws, err = r.addPlumes(ctx, draws); err != nil {
+			return err
+		}
+	}
 	r.transparent = draws
-	if !layered && !traced && !r.cur.taa.layers.split {
+	if len(draws) == 0 {
+		return nil
+	}
+	if !layered && !traced && !volumes && !r.cur.taa.layers.split {
 		if ok, err := r.resident.mixed.encode(r, ctx, draws); err != nil || ok {
 			return err
 		}
@@ -149,6 +159,18 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		for (!refract || snapshots >= maxTransmissionLayers-1) && i != cuts[capture] && i < len(draws) && draws[i].group == d.group && draws[i].first == d.first+count {
 			count++
 			i++
+		}
+		if d.group <= plumeGroup {
+			c.EndPass()
+			ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
+			if err := r.drawPlume(ctx, plumeGroup-d.group); err != nil {
+				return err
+			}
+			c.BeginPass(r.viewPass(ctx))
+			c.SetBindGroup(0, ctx.FrameGroup)
+			c.SetBindGroup(1, r.cur.transparentGroup)
+			bound = 0
+			continue
 		}
 		if d.group < 0 {
 			run := &r.quadRuns[-1-d.group]
@@ -214,6 +236,9 @@ func (r *Renderer) cameraSortSupported() bool {
 // Layer zero interleaves with meshes. Other billboard layers can be
 // ordered around the entire GPU draw without reading its depths back.
 func (s *residentInstances) singleBlend(r *Renderer, p *gfx.FramePacket) bool {
+	if len(p.Volumes) > 0 {
+		return false // a volume may lie between the instances
+	}
 	found := false
 	for _, b := range r.batches {
 		if mat, ok := r.material(b.material); ok && mat.blend && !b.shadowOnly {

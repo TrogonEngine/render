@@ -27,7 +27,7 @@ Limits:
 
 - An opening casts and receives no shadow. Put a wall behind it if light must not pass.
 - Traced reflections and bounce light do not see into an opening. Inside, the scene uses shadow maps and screen-space occlusion also when the outer view traces rays.
-- Puddle reflections, smoke volumes, bloom and depth of field apply to the opening as a flat surface, not to the image in it.
+- Puddle reflections, the smoke of `StepSmoke`, bloom and depth of field apply to the opening as a flat surface, not to the image in it.
 - Temporal filters follow the surface of the opening. The image in a mirror gets a little softer while the camera moves.
 - Several views in a frame turn off the reuse of shadow maps between frames.
 

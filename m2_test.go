@@ -488,7 +488,7 @@ func TestBuiltinPassOrder(t *testing.T) {
 	targets := map[string]gfx.TextureID{}
 	_ = r.RegisterPass(gfx.PassOpaque, ctxPass{"mine-opaque", &ran, targets})
 	_ = r.RegisterPass(gfx.PassOverlay, ctxPass{"mine-overlay", &ran, targets})
-	want := "shadows cluster-cull depth-prepass ssao raytrace capsule-shadows path caustics opaque mine-opaque path-resolve caustics-add decals fog-volumes sky-tables sky sky-air clouds aurora halo cloud-draw rainbow lightning fog fog-draw particle-depth path-glass particle simulation transparent billboards particle draws lens bloom tonemap mine-overlay"
+	want := "shadows cluster-cull volume-light depth-prepass ssao raytrace capsule-shadows path caustics volume-shadows opaque mine-opaque path-resolve caustics-add decals fog-volumes sky-tables sky sky-air clouds aurora halo cloud-draw rainbow lightning fog fog-draw liquid particle-depth path-glass particle simulation transparent billboards particle draws lens bloom tonemap mine-overlay"
 	if got := strings.Join(r.PassNames(), " "); got != want {
 		t.Fatalf("passes %q, want %q", got, want)
 	}

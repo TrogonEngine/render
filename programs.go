@@ -174,6 +174,7 @@ type layouts struct {
 	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass, outlinePass                  gfx.BindGroupLayoutID
 	particleLook, particleScene, reducePass, portalPass                                       gfx.BindGroupLayoutID
 	skyAir, skyAirDepth, fogVolume, cloudPass, cloudDepth, opticsPass, auroraPass, layersPass gfx.BindGroupLayoutID
+	seaSurface, plumePass, liquidPass, liquidLook                                             gfx.BindGroupLayoutID
 }
 
 func (l *layouts) create(dev gfx.Device) error {
@@ -190,6 +191,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.particleLook, layoutParticleLook()}, {&l.particleScene, layoutParticleScene()},
 		{&l.reducePass, layoutReducePass()}, {&l.portalPass, layoutPortalPass()},
 		{&l.skyAir, layoutSkyAirPass()}, {&l.skyAirDepth, layoutSkyAirDepth()}, {&l.fogVolume, layoutFogVolumePass()}, {&l.cloudPass, layoutCloudPass()}, {&l.cloudDepth, layoutCloudDepth()}, {&l.opticsPass, layoutOpticsPass()}, {&l.auroraPass, layoutAuroraPass()}, {&l.layersPass, layoutLayersPass()},
+		{&l.plumePass, layoutPlumePass()}, {&l.liquidPass, layoutLiquidPass()}, {&l.liquidLook, layoutLiquidLook()},
 	} {
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
@@ -200,7 +202,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene, &l.reducePass, &l.portalPass, &l.skyAir, &l.skyAirDepth, &l.fogVolume, &l.cloudPass, &l.cloudDepth, &l.opticsPass, &l.auroraPass, &l.layersPass} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene, &l.reducePass, &l.portalPass, &l.skyAir, &l.skyAirDepth, &l.fogVolume, &l.cloudPass, &l.cloudDepth, &l.opticsPass, &l.auroraPass, &l.layersPass, &l.seaSurface, &l.plumePass, &l.liquidPass, &l.liquidLook} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -363,6 +365,19 @@ func builtinPrograms() []builtinProgram {
 		}, false, nil},
 		{capsuleShader, "capsule_shadow.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.aoPass}
+		}, false, nil},
+		{plumeShader, "plume_march.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.litPass, l.plumePass}
+		}, false, nil},
+		{liquidNearShader, "liquid_spheres.wgsl", "vs_near", "fs_near", liquidGroups, false, nil},
+		{liquidThickShader, "liquid_spheres.wgsl", "vs_thick", "fs_thick", liquidGroups, false, nil},
+		{liquidAcrossShader, "liquid_smooth.wgsl", "vs_main", "fs_across", liquidGroups, false, nil},
+		{liquidDownShader, "liquid_smooth.wgsl", "vs_main", "fs_down", liquidGroups, false, nil},
+		{liquidTidyShader, "liquid_smooth.wgsl", "vs_main", "fs_tidy", liquidGroups, false, nil},
+		{liquidShader, "liquid_shade.wgsl", "vs_main", "fs_main", liquidShadeGroups, false, nil},
+		{liquidDepthShader, "liquid_shade.wgsl", "vs_main", "fs_depth", liquidShadeGroups, false, nil},
+		{plumeShadowShader, "plume_shadow.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame, l.aoPass, l.plumePass}
 		}, false, nil},
 		{decalShader, "decal.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.litPass, l.material, l.decalPass}

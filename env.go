@@ -555,6 +555,9 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			}
 			c.SetPipeline(pipe)
 			c.SetBindGroup(2, m.colorGroup(failed))
+			if m.extra != 0 && !failed {
+				c.SetBindGroup(3, m.extra)
+			}
 			r.drawBatch(b, msh, drawDirect)
 		}
 		c.EndPass()

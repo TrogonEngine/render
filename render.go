@@ -71,6 +71,10 @@ type Config struct {
 	// SmokeGrid enables a cubic desktop GPU fluid volume (8..64 voxels
 	// per axis). Zero skips allocation and compute pipeline creation.
 	SmokeGrid int
+	// VolumeMemory bounds the GPU memory of gfx.Volume grids and of the
+	// simulations of NewSmoke and NewLiquid, in bytes. Zero is 256 MB, of
+	// which none is used before the first of them.
+	VolumeMemory uint64
 	// GroundGrid reserves one square catchment (2..512 samples per side).
 	// Zero leaves the ground simulation off. Storms work independently.
 	GroundGrid int
@@ -252,6 +256,7 @@ type Config struct {
 type mesh struct {
 	deformation *DeformationStream
 	ripples     *rippleField
+	sea         *oceanSea
 	storage     bool
 	dynamic     bool // vertex buffer can change after upload
 	extra       bool // the vertices have a second UV set and colors (extraLayout)
@@ -412,6 +417,8 @@ type Renderer struct {
 	strikes    strikeState
 	optics     opticsState
 	aurora     auroraState
+	plumes     plumeState
+	liquids    liquidState
 	rayLights  rayLightExtras
 	live       liveTextures
 	portals    portalState
@@ -580,6 +587,10 @@ func (r *Renderer) init() error {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{boltLayout()}
 		} else if b.name == capsuleShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{capsuleVertexLayout()}
+		} else if b.name == plumeShader {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{plumeVertexLayout()}
+		} else if b.name == liquidNearShader || b.name == liquidThickShader {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{liquidVertexLayout()}
 		}
 		if b.name == motionShader {
 			if err := r.cache.registerBuiltin(streamMotionProgram(*p)); err != nil {
@@ -611,6 +622,8 @@ func (r *Renderer) init() error {
 			{passAO, ssaoPass{r}},
 			{passRT, rtPass{r}},
 			{passCapsules, capsulePass{r}},
+			{passPlumeLight, plumeLightPass{r}},
+			{passPlumeShadow, plumeShadowPass{r}},
 			{passPath, pathPass{r}},
 			{passCaustics, causticPass{r}},
 			{passCausticsAdd, causticAddPass{r}},
@@ -631,6 +644,7 @@ func (r *Renderer) init() error {
 			{passBolts, boltPass{r}},
 			{passFog, fogPass{r}},
 			{passFogDraw, fogDrawPass{r}},
+			{passLiquid, liquidPass{r}},
 			{passParticleDepth, particleDepthPass{r}},
 			{gfx.PassTransparent, effectPass{r}},
 			{gfx.PassTransparent, transparentPass{r}},
@@ -984,6 +998,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	vb, ib, shapes := m.vbuf, m.ibuf, m.morphs
 	m.deformation.free(r)
 	m.ripples.free(r)
+	m.sea.free(r)
 	r.invalidateResident()
 	r.meshes.Remove(meshHandle(id))
 	delete(r.autoGI.src.Meshes, id)
@@ -1368,6 +1383,10 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		}
 		if err := r.prepareStrikes(p); err != nil {
 			return err
+		}
+		r.prepareLiquids(p)
+		if err := r.preparePlumes(p); err != nil {
+			return fmt.Errorf("render: volumes: %w", err)
 		}
 	}
 	if err := r.prepareFrameRays(p, reuse); err != nil {
@@ -2288,6 +2307,7 @@ func (r *Renderer) Close() error {
 	for h, m := range r.meshes.All() {
 		m.deformation.free(r)
 		m.ripples.free(r)
+		m.sea.free(r)
 		r.Defer(m.vbuf.Resource())
 		r.Defer(m.ibuf.Resource())
 		m.morphs.free(r)
@@ -2339,6 +2359,8 @@ func (r *Renderer) Close() error {
 	r.strikes.free(r)
 	r.optics.free(r)
 	r.aurora.free(r)
+	r.plumes.close(r)
+	r.liquids.close(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {
 		r.Defer(r.casters.buf.Resource())

@@ -11,7 +11,7 @@ func opticalKey() gfx.PipelineKey {
 // Explicit layers and arbitrary material shaders require their authored
 // ordering. Decide before uploading the frame so every fragment agrees.
 func (r *Renderer) canAccumulate(p *gfx.FramePacket) bool {
-	if r.hasRefractivePanes(2) {
+	if r.hasRefractivePanes(2) || len(p.Volumes) > 0 {
 		return false
 	}
 	for _, b := range r.blended {

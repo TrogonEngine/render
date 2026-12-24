@@ -229,6 +229,134 @@ func (s *gpuEmitterData) Encode(b []byte) {
 	}
 }
 
+// gpuLiquidShape is WGSL struct LiquidShape (liquid_data.wgsl:2).
+type gpuLiquidShape struct {
+	A     mgl32.Vec4
+	B     mgl32.Vec4
+	X     mgl32.Vec4
+	Y     mgl32.Vec4
+	Z     mgl32.Vec4
+	Drive mgl32.Vec4
+	Spin  mgl32.Vec4
+}
+
+// gpuLiquidShapeSize is the size of LiquidShape in bytes.
+const gpuLiquidShapeSize = 112
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuLiquidShapeSize bytes; padding is left as it is.
+func (s *gpuLiquidShape) Encode(b []byte) {
+	_ = b[gpuLiquidShapeSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.A[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.B[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.X[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Y[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Z[i]))
+	}
+	for i := range 4 {
+		putF32(b[80+i*4:], (s.Drive[i]))
+	}
+	for i := range 4 {
+		putF32(b[96+i*4:], (s.Spin[i]))
+	}
+}
+
+// gpuLiquid is WGSL struct Liquid (liquid_data.wgsl:12).
+type gpuLiquid struct {
+	Lo        mgl32.Vec4
+	Hi        mgl32.Vec4
+	Grid      [4]uint32
+	Count     [4]uint32
+	Kernel    mgl32.Vec4
+	Step      mgl32.Vec4
+	Gravity   mgl32.Vec4
+	Field     mgl32.Vec4
+	FieldSize [4]uint32
+	Froth     mgl32.Vec4
+	Shapes    [16]gpuLiquidShape
+}
+
+// gpuLiquidSize is the size of Liquid in bytes.
+const gpuLiquidSize = 1952
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuLiquidSize bytes; padding is left as it is.
+func (s *gpuLiquid) Encode(b []byte) {
+	_ = b[gpuLiquidSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Lo[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Hi[i]))
+	}
+	for i := range 4 {
+		putU32(b[32+i*4:], (s.Grid[i]))
+	}
+	for i := range 4 {
+		putU32(b[48+i*4:], (s.Count[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Kernel[i]))
+	}
+	for i := range 4 {
+		putF32(b[80+i*4:], (s.Step[i]))
+	}
+	for i := range 4 {
+		putF32(b[96+i*4:], (s.Gravity[i]))
+	}
+	for i := range 4 {
+		putF32(b[112+i*4:], (s.Field[i]))
+	}
+	for i := range 4 {
+		putU32(b[128+i*4:], (s.FieldSize[i]))
+	}
+	for i := range 4 {
+		putF32(b[144+i*4:], (s.Froth[i]))
+	}
+	for i1 := range 16 {
+		s.Shapes[i1].Encode(b[160+i1*112:])
+	}
+}
+
+// gpuLiquidLook is WGSL struct LiquidLook (liquid_look.wgsl:2).
+type gpuLiquidLook struct {
+	Lo     mgl32.Vec4
+	Hi     mgl32.Vec4
+	Look   mgl32.Vec4
+	Absorb mgl32.Vec4
+	Body   mgl32.Vec4
+}
+
+// gpuLiquidLookSize is the size of LiquidLook in bytes.
+const gpuLiquidLookSize = 80
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuLiquidLookSize bytes; padding is left as it is.
+func (s *gpuLiquidLook) Encode(b []byte) {
+	_ = b[gpuLiquidLookSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Lo[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Hi[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Look[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Absorb[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Body[i]))
+	}
+}
+
 // gpuMorphActive is WGSL struct MorphActive (morph.wgsl:4).
 type gpuMorphActive struct {
 	Scale   mgl32.Vec3
@@ -284,6 +412,146 @@ func (s *gpuOutlineStyle) Encode(b []byte) {
 	}
 	for i := range 4 {
 		putF32(b[16+i*4:], (s.Shape[i]))
+	}
+}
+
+// gpuPlume is WGSL struct Plume (plume_data.wgsl:4).
+type gpuPlume struct {
+	FromPacket [3]mgl32.Vec4
+	ToPacket   [3]mgl32.Vec4
+	Bricks     [4]uint32
+	Place      [4]uint32
+	Lattice    mgl32.Vec4
+	Albedo     mgl32.Vec4
+	Emission   mgl32.Vec4
+	Range      mgl32.Vec4
+}
+
+// gpuPlumeSize is the size of Plume in bytes.
+const gpuPlumeSize = 192
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuPlumeSize bytes; padding is left as it is.
+func (s *gpuPlume) Encode(b []byte) {
+	_ = b[gpuPlumeSize-1]
+	for i1 := range 3 {
+		for i := range 4 {
+			putF32(b[0+i1*16+i*4:], (s.FromPacket[i1][i]))
+		}
+	}
+	for i1 := range 3 {
+		for i := range 4 {
+			putF32(b[48+i1*16+i*4:], (s.ToPacket[i1][i]))
+		}
+	}
+	for i := range 4 {
+		putU32(b[96+i*4:], (s.Bricks[i]))
+	}
+	for i := range 4 {
+		putU32(b[112+i*4:], (s.Place[i]))
+	}
+	for i := range 4 {
+		putF32(b[128+i*4:], (s.Lattice[i]))
+	}
+	for i := range 4 {
+		putF32(b[144+i*4:], (s.Albedo[i]))
+	}
+	for i := range 4 {
+		putF32(b[160+i*4:], (s.Emission[i]))
+	}
+	for i := range 4 {
+		putF32(b[176+i*4:], (s.Range[i]))
+	}
+}
+
+// gpuPlumeLamp is WGSL struct PlumeLamp (plume_data.wgsl:15).
+type gpuPlumeLamp struct {
+	Position  mgl32.Vec4
+	Direction mgl32.Vec4
+	Color     mgl32.Vec4
+}
+
+// gpuPlumeLampSize is the size of PlumeLamp in bytes.
+const gpuPlumeLampSize = 48
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuPlumeLampSize bytes; padding is left as it is.
+func (s *gpuPlumeLamp) Encode(b []byte) {
+	_ = b[gpuPlumeLampSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Position[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Direction[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Color[i]))
+	}
+}
+
+// gpuPlumes is WGSL struct Plumes (plume_data.wgsl:21).
+type gpuPlumes struct {
+	Count [4]uint32
+	Sun   mgl32.Vec4
+	Lamps [8]gpuPlumeLamp
+	Items [16]gpuPlume
+}
+
+// gpuPlumesSize is the size of Plumes in bytes.
+const gpuPlumesSize = 3488
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuPlumesSize bytes; padding is left as it is.
+func (s *gpuPlumes) Encode(b []byte) {
+	_ = b[gpuPlumesSize-1]
+	for i := range 4 {
+		putU32(b[0+i*4:], (s.Count[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Sun[i]))
+	}
+	for i1 := range 8 {
+		s.Lamps[i1].Encode(b[32+i1*48:])
+	}
+	for i1 := range 16 {
+		s.Items[i1].Encode(b[416+i1*192:])
+	}
+}
+
+// gpuPlumeSmoke is WGSL struct PlumeSmoke (plume_smoke_compute.wgsl:4).
+type gpuPlumeSmoke struct {
+	Grid   [4]uint32
+	Step   mgl32.Vec4
+	Wind   mgl32.Vec4
+	Cool   mgl32.Vec4
+	Source [8]mgl32.Vec4
+	Rates  [8]mgl32.Vec4
+}
+
+// gpuPlumeSmokeSize is the size of PlumeSmoke in bytes.
+const gpuPlumeSmokeSize = 320
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuPlumeSmokeSize bytes; padding is left as it is.
+func (s *gpuPlumeSmoke) Encode(b []byte) {
+	_ = b[gpuPlumeSmokeSize-1]
+	for i := range 4 {
+		putU32(b[0+i*4:], (s.Grid[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Step[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Wind[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Cool[i]))
+	}
+	for i1 := range 8 {
+		for i := range 4 {
+			putF32(b[64+i1*16+i*4:], (s.Source[i1][i]))
+		}
+	}
+	for i1 := range 8 {
+		for i := range 4 {
+			putF32(b[192+i1*16+i*4:], (s.Rates[i1][i]))
+		}
 	}
 }
 
@@ -382,6 +650,44 @@ func (s *gpuRippleParams) Encode(b []byte) {
 		for i := range 4 {
 			putF32(b[32+i1*16+i*4:], (s.Impacts[i1][i]))
 		}
+	}
+}
+
+// gpuSea is WGSL struct Sea (sea_data.wgsl:11).
+type gpuSea struct {
+	Clock   mgl32.Vec4
+	Cascade [5]mgl32.Vec4
+	Foam    [5]mgl32.Vec4
+	Lost    [10]mgl32.Vec4
+	Shape   mgl32.Vec4
+}
+
+// gpuSeaSize is the size of Sea in bytes.
+const gpuSeaSize = 352
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuSeaSize bytes; padding is left as it is.
+func (s *gpuSea) Encode(b []byte) {
+	_ = b[gpuSeaSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Clock[i]))
+	}
+	for i1 := range 5 {
+		for i := range 4 {
+			putF32(b[16+i1*16+i*4:], (s.Cascade[i1][i]))
+		}
+	}
+	for i1 := range 5 {
+		for i := range 4 {
+			putF32(b[96+i1*16+i*4:], (s.Foam[i1][i]))
+		}
+	}
+	for i1 := range 10 {
+		for i := range 4 {
+			putF32(b[176+i1*16+i*4:], (s.Lost[i1][i]))
+		}
+	}
+	for i := range 4 {
+		putF32(b[336+i*4:], (s.Shape[i]))
 	}
 }
 
@@ -1731,6 +2037,35 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "budget", Offset: 160, Size: 16},
 			{Name: "field", Offset: 176, Size: 128},
 		}},
+		{Name: "LiquidShape", Size: 112, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "a", Offset: 0, Size: 16},
+			{Name: "b", Offset: 16, Size: 16},
+			{Name: "x", Offset: 32, Size: 16},
+			{Name: "y", Offset: 48, Size: 16},
+			{Name: "z", Offset: 64, Size: 16},
+			{Name: "drive", Offset: 80, Size: 16},
+			{Name: "spin", Offset: 96, Size: 16},
+		}},
+		{Name: "Liquid", Size: 1952, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "lo", Offset: 0, Size: 16},
+			{Name: "hi", Offset: 16, Size: 16},
+			{Name: "grid", Offset: 32, Size: 16},
+			{Name: "count", Offset: 48, Size: 16},
+			{Name: "kernel", Offset: 64, Size: 16},
+			{Name: "step", Offset: 80, Size: 16},
+			{Name: "gravity", Offset: 96, Size: 16},
+			{Name: "field", Offset: 112, Size: 16},
+			{Name: "field_size", Offset: 128, Size: 16},
+			{Name: "froth", Offset: 144, Size: 16},
+			{Name: "shapes", Offset: 160, Size: 1792},
+		}},
+		{Name: "LiquidLook", Size: 80, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "lo", Offset: 0, Size: 16},
+			{Name: "hi", Offset: 16, Size: 16},
+			{Name: "look", Offset: 32, Size: 16},
+			{Name: "absorb", Offset: 48, Size: 16},
+			{Name: "body", Offset: 64, Size: 16},
+		}},
 		{Name: "MorphActive", Size: 16, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "scale", Offset: 0, Size: 12},
 			{Name: "address", Offset: 12, Size: 4},
@@ -1742,6 +2077,35 @@ func gpuStructLayouts() []wgsl.StructLayout {
 		{Name: "OutlineStyle", Size: 32, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "color", Offset: 0, Size: 16},
 			{Name: "shape", Offset: 16, Size: 16},
+		}},
+		{Name: "Plume", Size: 192, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "from_packet", Offset: 0, Size: 48},
+			{Name: "to_packet", Offset: 48, Size: 48},
+			{Name: "bricks", Offset: 96, Size: 16},
+			{Name: "place", Offset: 112, Size: 16},
+			{Name: "lattice", Offset: 128, Size: 16},
+			{Name: "albedo", Offset: 144, Size: 16},
+			{Name: "emission", Offset: 160, Size: 16},
+			{Name: "range", Offset: 176, Size: 16},
+		}},
+		{Name: "PlumeLamp", Size: 48, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "position", Offset: 0, Size: 16},
+			{Name: "direction", Offset: 16, Size: 16},
+			{Name: "color", Offset: 32, Size: 16},
+		}},
+		{Name: "Plumes", Size: 3488, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "count", Offset: 0, Size: 16},
+			{Name: "sun", Offset: 16, Size: 16},
+			{Name: "lamps", Offset: 32, Size: 384},
+			{Name: "items", Offset: 416, Size: 3072},
+		}},
+		{Name: "PlumeSmoke", Size: 320, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "grid", Offset: 0, Size: 16},
+			{Name: "step", Offset: 16, Size: 16},
+			{Name: "wind", Offset: 32, Size: 16},
+			{Name: "cool", Offset: 48, Size: 16},
+			{Name: "source", Offset: 64, Size: 128},
+			{Name: "rates", Offset: 192, Size: 128},
 		}},
 		{Name: "RayPose", Size: 320, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "params", Offset: 0, Size: 16},
@@ -1761,6 +2125,13 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "dimensions", Offset: 0, Size: 16},
 			{Name: "origin", Offset: 16, Size: 16},
 			{Name: "impacts", Offset: 32, Size: 1024},
+		}},
+		{Name: "Sea", Size: 352, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "clock", Offset: 0, Size: 16},
+			{Name: "cascade", Offset: 16, Size: 80},
+			{Name: "foam", Offset: 96, Size: 80},
+			{Name: "lost", Offset: 176, Size: 160},
+			{Name: "shape", Offset: 336, Size: 16},
 		}},
 		{Name: "SmokeParams", Size: 304, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "grid", Offset: 0, Size: 16},
@@ -2797,6 +3168,102 @@ func (r *lightRankComputeBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupLiquidCompute is the bind group liquid_compute.wgsl declares its bindings in.
+const groupLiquidCompute = 0
+
+// layoutLiquidCompute is the layout of the bindings declared in liquid_compute.wgsl.
+func layoutLiquidCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "liquid_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 1952},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 4, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 5, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 6, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 7, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 8, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+	}}
+}
+
+// liquidComputeBindings are the resources of the bindings declared in liquid_compute.wgsl.
+type liquidComputeBindings struct {
+	Liquid   gfx.BufferID // @binding(0) liquid: Liquid
+	Place    gfx.BufferID // @binding(1) place: array<vec4<f32>, 0>
+	Speed    gfx.BufferID // @binding(2) speed: array<vec4<f32>, 0>
+	OldPlace gfx.BufferID // @binding(3) old_place: array<vec4<f32>, 0>
+	OldSpeed gfx.BufferID // @binding(4) old_speed: array<vec4<f32>, 0>
+	Guess    gfx.BufferID // @binding(5) guess: array<vec4<f32>, 0>
+	Cells    gfx.BufferID // @binding(6) cells: array<atomic<u32>, 0>
+	Added    gfx.BufferID // @binding(7) added: array<vec4<f32>, 0>
+	Field    gfx.BufferID // @binding(8) field: array<f32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *liquidComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Liquid, Size: 1952},
+		{Binding: 1, Buffer: r.Place, Size: 0},
+		{Binding: 2, Buffer: r.Speed, Size: 0},
+		{Binding: 3, Buffer: r.OldPlace, Size: 0},
+		{Binding: 4, Buffer: r.OldSpeed, Size: 0},
+		{Binding: 5, Buffer: r.Guess, Size: 0},
+		{Binding: 6, Buffer: r.Cells, Size: 0},
+		{Binding: 7, Buffer: r.Added, Size: 0},
+		{Binding: 8, Buffer: r.Field, Size: 0},
+	}
+}
+
+// groupLiquidLook is the bind group liquid_look.wgsl declares its bindings in.
+const groupLiquidLook = 3
+
+// layoutLiquidLook is the layout of the bindings declared in liquid_look.wgsl.
+func layoutLiquidLook() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "liquid_look", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 80},
+	}}
+}
+
+// liquidLookBindings are the resources of the bindings declared in liquid_look.wgsl.
+type liquidLookBindings struct {
+	Liquid gfx.BufferID // @binding(0) liquid: LiquidLook
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *liquidLookBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Liquid, Size: 80},
+	}
+}
+
+// groupLiquidPass is the bind group liquid_pass.wgsl declares its bindings in.
+const groupLiquidPass = 2
+
+// layoutLiquidPass is the layout of the bindings declared in liquid_pass.wgsl.
+func layoutLiquidPass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "liquid_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+	}}
+}
+
+// liquidPassBindings are the resources of the bindings declared in liquid_pass.wgsl.
+type liquidPassBindings struct {
+	LiquidDepth gfx.TextureID // @binding(0) liquid_depth: texture_depth_2d
+	LiquidThick gfx.TextureID // @binding(1) liquid_thick: texture_2d<f32>
+	LiquidScene gfx.TextureID // @binding(2) liquid_scene: texture_2d<f32>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *liquidPassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Texture: r.LiquidDepth},
+		{Binding: 1, Texture: r.LiquidThick},
+		{Binding: 2, Texture: r.LiquidScene},
+	}
+}
+
 // groupLitPass is the bind group lit_pass.wgsl declares its bindings in.
 const groupLitPass = 1
 
@@ -3281,6 +3748,127 @@ func (r *pixelGiComputeBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupPlumeCompute is the bind group plume_compute.wgsl declares its bindings in.
+const groupPlumeCompute = 0
+
+// layoutPlumeCompute is the layout of the bindings declared in plume_compute.wgsl.
+func layoutPlumeCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "plume_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 3488},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// plumeComputeBindings are the resources of the bindings declared in plume_compute.wgsl.
+type plumeComputeBindings struct {
+	Plumes     gfx.BufferID // @binding(0) plumes: Plumes
+	PlumePool  gfx.BufferID // @binding(1) plume_pool: array<u32, 0>
+	PlumeLight gfx.BufferID // @binding(2) plume_light: array<u32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *plumeComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Plumes, Size: 3488},
+		{Binding: 1, Buffer: r.PlumePool, Size: 0},
+		{Binding: 2, Buffer: r.PlumeLight, Size: 0},
+	}
+}
+
+// groupPlumePass is the bind group plume_pass.wgsl declares its bindings in.
+const groupPlumePass = 2
+
+// layoutPlumePass is the layout of the bindings declared in plume_pass.wgsl.
+func layoutPlumePass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "plume_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 3488},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+	}}
+}
+
+// plumePassBindings are the resources of the bindings declared in plume_pass.wgsl.
+type plumePassBindings struct {
+	Plumes     gfx.BufferID  // @binding(0) plumes: Plumes
+	PlumePool  gfx.BufferID  // @binding(1) plume_pool: array<u32, 0>
+	PlumeLight gfx.BufferID  // @binding(2) plume_light: array<u32, 0>
+	PlumeScene gfx.TextureID // @binding(3) plume_scene: texture_depth_2d
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *plumePassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Plumes, Size: 3488},
+		{Binding: 1, Buffer: r.PlumePool, Size: 0},
+		{Binding: 2, Buffer: r.PlumeLight, Size: 0},
+		{Binding: 3, Texture: r.PlumeScene},
+	}
+}
+
+// groupPlumePoolCompute is the bind group plume_pool_compute.wgsl declares its bindings in.
+const groupPlumePoolCompute = 0
+
+// layoutPlumePoolCompute is the layout of the bindings declared in plume_pool_compute.wgsl.
+func layoutPlumePoolCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "plume_pool_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// plumePoolComputeBindings are the resources of the bindings declared in plume_pool_compute.wgsl.
+type plumePoolComputeBindings struct {
+	PlumeOld gfx.BufferID // @binding(0) plume_old: array<vec4<u32>, 0>
+	PlumeOut gfx.BufferID // @binding(1) plume_out: array<vec4<u32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *plumePoolComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.PlumeOld, Size: 0},
+		{Binding: 1, Buffer: r.PlumeOut, Size: 0},
+	}
+}
+
+// groupPlumeSmokeCompute is the bind group plume_smoke_compute.wgsl declares its bindings in.
+const groupPlumeSmokeCompute = 0
+
+// layoutPlumeSmokeCompute is the layout of the bindings declared in plume_smoke_compute.wgsl.
+func layoutPlumeSmokeCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "plume_smoke_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 320},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 4, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 5, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// plumeSmokeComputeBindings are the resources of the bindings declared in plume_smoke_compute.wgsl.
+type plumeSmokeComputeBindings struct {
+	Smoke      gfx.BufferID // @binding(0) smoke: PlumeSmoke
+	SmokeOld   gfx.BufferID // @binding(1) smoke_old: array<vec4<u32>, 0>
+	SmokeMoved gfx.BufferID // @binding(2) smoke_moved: array<vec4<u32>, 0>
+	SmokeNew   gfx.BufferID // @binding(3) smoke_new: array<vec4<u32>, 0>
+	SmokePush  gfx.BufferID // @binding(4) smoke_push: array<vec2<f32>, 0>
+	SmokePool  gfx.BufferID // @binding(5) smoke_pool: array<u32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *plumeSmokeComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Smoke, Size: 320},
+		{Binding: 1, Buffer: r.SmokeOld, Size: 0},
+		{Binding: 2, Buffer: r.SmokeMoved, Size: 0},
+		{Binding: 3, Buffer: r.SmokeNew, Size: 0},
+		{Binding: 4, Buffer: r.SmokePush, Size: 0},
+		{Binding: 5, Buffer: r.SmokePool, Size: 0},
+	}
+}
+
 // groupPortalPass is the bind group portal_pass.wgsl declares its bindings in.
 const groupPortalPass = 1
 
@@ -3605,6 +4193,121 @@ func (r *rtResolvePassBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Buffer: r.RtResult, Size: 0},
 		{Binding: 1, Texture: r.RtResolveDepth},
+	}
+}
+
+// groupSeaAtlasPass is the bind group sea_atlas_pass.wgsl declares its bindings in.
+const groupSeaAtlasPass = 0
+
+// layoutSeaAtlasPass is the layout of the bindings declared in sea_atlas_pass.wgsl.
+func layoutSeaAtlasPass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "sea_atlas_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+	}}
+}
+
+// seaAtlasPassBindings are the resources of the bindings declared in sea_atlas_pass.wgsl.
+type seaAtlasPassBindings struct {
+	SeaSource gfx.BufferID // @binding(0) sea_source: array<vec2<u32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *seaAtlasPassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.SeaSource, Size: 0},
+	}
+}
+
+// groupSeaCompute is the bind group sea_compute.wgsl declares its bindings in.
+const groupSeaCompute = 0
+
+// layoutSeaCompute is the layout of the bindings declared in sea_compute.wgsl.
+func layoutSeaCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "sea_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 352},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 4, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// seaComputeBindings are the resources of the bindings declared in sea_compute.wgsl.
+type seaComputeBindings struct {
+	SeaParams gfx.BufferID // @binding(0) sea_params: Sea
+	SeaModes  gfx.BufferID // @binding(1) sea_modes: array<vec4<f32>, 0>
+	SeaWork   gfx.BufferID // @binding(2) sea_work: array<vec4<f32>, 0>
+	SeaFoam   gfx.BufferID // @binding(3) sea_foam: array<f32, 0>
+	SeaChain  gfx.BufferID // @binding(4) sea_chain: array<vec2<u32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *seaComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.SeaParams, Size: 352},
+		{Binding: 1, Buffer: r.SeaModes, Size: 0},
+		{Binding: 2, Buffer: r.SeaWork, Size: 0},
+		{Binding: 3, Buffer: r.SeaFoam, Size: 0},
+		{Binding: 4, Buffer: r.SeaChain, Size: 0},
+	}
+}
+
+// groupSeaMeshCompute is the bind group sea_mesh_compute.wgsl declares its bindings in.
+const groupSeaMeshCompute = 0
+
+// layoutSeaMeshCompute is the layout of the bindings declared in sea_mesh_compute.wgsl.
+func layoutSeaMeshCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "sea_mesh_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 352},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingSampler},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// seaMeshComputeBindings are the resources of the bindings declared in sea_mesh_compute.wgsl.
+type seaMeshComputeBindings struct {
+	Sea        gfx.BufferID  // @binding(0) sea: Sea
+	SeaMaps    gfx.TextureID // @binding(1) sea_maps: texture_2d<f32>
+	SeaSampler gfx.SamplerID // @binding(2) sea_sampler: sampler
+	SeaMesh    gfx.BufferID  // @binding(3) sea_mesh: array<f32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *seaMeshComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Sea, Size: 352},
+		{Binding: 1, Texture: r.SeaMaps},
+		{Binding: 2, Sampler: r.SeaSampler},
+		{Binding: 3, Buffer: r.SeaMesh, Size: 0},
+	}
+}
+
+// groupSeaSurface is the bind group sea_surface.wgsl declares its bindings in.
+const groupSeaSurface = 3
+
+// layoutSeaSurface is the layout of the bindings declared in sea_surface.wgsl.
+func layoutSeaSurface() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "sea_surface", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 352},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingSampler},
+	}}
+}
+
+// seaSurfaceBindings are the resources of the bindings declared in sea_surface.wgsl.
+type seaSurfaceBindings struct {
+	Sea        gfx.BufferID  // @binding(0) sea: Sea
+	SeaMaps    gfx.TextureID // @binding(1) sea_maps: texture_2d<f32>
+	SeaSampler gfx.SamplerID // @binding(2) sea_sampler: sampler
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *seaSurfaceBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Sea, Size: 352},
+		{Binding: 1, Texture: r.SeaMaps},
+		{Binding: 2, Sampler: r.SeaSampler},
 	}
 }
 

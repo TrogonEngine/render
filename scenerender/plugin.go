@@ -18,8 +18,8 @@
 // once their material has loaded. A gfx.morph_weights blends the mesh of its
 // entity towards its morph targets. A gfx.portal is a mirror, or a way to
 // look at another place. A gfx.screen shows a camera on its mesh, and a
-// gfx.video a film that Config.Video opens. Where the view draws is
-// configuration: into
+// gfx.video a film that Config.Video opens. A gfx.volume draws the smoke or
+// fire of a baked OpenVDB file. Where the view draws is configuration: into
 // the window's swapchain image, or offscreen at a fixed size. A world
 // without a camera adds no view: the composition root, or an agent API
 // capture, says where to look.
@@ -184,8 +184,10 @@ type Plugin struct {
 	// What the gfx.screen of each entity shows.
 	screenPictures map[uuid.UUID]*screenEntry
 	films          map[uuid.UUID]*filmEntry // by the entity that shows it
-	bake           *impostorBake            // the picture being made, or nil
-	tasks          *core.TaskGroup          // nil in tests: bake at once
+	clips          map[uuid.UUID]*clipEntry // by the asset that gfx.volume names
+	clipPlayers    map[uuid.UUID]*clipPlayer
+	bake           *impostorBake   // the picture being made, or nil
+	tasks          *core.TaskGroup // nil in tests: bake at once
 
 	// Per-frame state, kept here so a frame allocates nothing. The
 	// world's store and views are borrowed: draw sets them and clears
@@ -206,6 +208,7 @@ type Plugin struct {
 	portals     world.View[gfx.ScenePortal, *gfx.ScenePortal]             //god3:borrowed
 	screens     world.View[gfx.SceneScreen, *gfx.SceneScreen]             //god3:borrowed
 	videos      world.View[gfx.SceneVideo, *gfx.SceneVideo]               //god3:borrowed
+	volumes     world.View[gfx.SceneVolume, *gfx.SceneVolume]             //god3:borrowed
 	global      world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
 	eye         mgl32.Vec3                                                // the camera's position, with hasEye
 	hasEye      bool
@@ -217,6 +220,7 @@ type Plugin struct {
 	withDecal   []core.ComponentID
 	withPortal  []core.ComponentID
 	withVideo   []core.ComponentID
+	withVolume  []core.ComponentID
 	visitMesh   func(world.Entity) bool
 	visitLight  func(world.Entity) bool
 	visitCamera func(world.Entity) bool
@@ -225,6 +229,7 @@ type Plugin struct {
 	visitDecal  func(world.Entity) bool
 	visitPortal func(world.Entity) bool
 	visitVideo  func(world.Entity) bool
+	visitVolume func(world.Entity) bool
 	viewRect    image.Rectangle // the camera's physical rectangle this frame
 	alpha       float32         // the blend from previous to current; 1 draws current
 	play        bool            // a play world: draw only what a tick has placed
@@ -271,6 +276,7 @@ func New(cfg Config) *Plugin {
 		withDecal:  []core.ComponentID{gfx.SceneDecalComponentID, world.GlobalTransformComponentID},
 		withPortal: []core.ComponentID{gfx.ScenePortalComponentID, world.GlobalTransformComponentID},
 		withVideo:  []core.ComponentID{gfx.SceneVideoComponentID},
+		withVolume: []core.ComponentID{gfx.SceneVolumeComponentID, world.GlobalTransformComponentID},
 	}
 	p.visitMesh = p.drawMesh
 	p.visitLight = p.drawLight
@@ -280,6 +286,7 @@ func New(cfg Config) *Plugin {
 	p.visitDecal = p.drawDecal
 	p.visitPortal = p.drawPortal
 	p.visitVideo = p.playFilm
+	p.visitVolume = p.drawVolume
 	p.textureID = p.uploadedTexture
 	return p
 }
@@ -309,6 +316,7 @@ func RegisterComponents(app *core.App) error {
 		world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()),
 		world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()),
 		world.Define[gfx.SceneVideo](gfx.DefaultSceneVideo()),
+		world.Define[gfx.SceneVolume](gfx.DefaultSceneVolume()),
 	)...)
 }
 
@@ -359,6 +367,7 @@ func (p *Plugin) Build(app *core.App) error {
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
 				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](), core.T[gfx.CapsuleShadow](), core.T[gfx.ScenePortal](), core.T[gfx.SceneScreen](), core.T[gfx.SceneVideo](),
 				core.T[gfx.SceneFogVolume](), core.T[gfx.SceneAir](), core.T[gfx.SceneAurora](), core.T[gfx.SceneSkyOptics](), core.T[gfx.SceneClouds](),
+				core.T[gfx.SceneVolume](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -470,6 +479,10 @@ func (p *Plugin) Shutdown(*core.App) error {
 	for id := range p.films {
 		p.closeFilm(id)
 	}
+	for _, e := range p.clips {
+		p.dropFrames(e)
+	}
+	clear(p.clips)
 	for _, e := range p.materials {
 		p.freeMaterial(e)
 	}
@@ -636,6 +649,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.portals = world.Read[gfx.ScenePortal](ctx, s)
 	p.screens = world.Read[gfx.SceneScreen](ctx, s)
 	p.videos = world.Read[gfx.SceneVideo](ctx, s)
+	p.volumes = world.Read[gfx.SceneVolume](ctx, s)
 	p.global = world.Read[world.GlobalTransform](ctx, s)
 	if !p.viewRect.Empty() {
 		if p.cfg.Camera == (uuid.UUID{}) {
@@ -661,6 +675,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	s.Each(p.withLight, p.visitLight)
 	s.Each(p.withDecal, p.visitDecal)
 	s.Each(p.withPortal, p.visitPortal)
+	s.Each(p.withVolume, p.visitVolume)
 	p.flushColors()
 	p.packet, p.store = nil, nil
 	p.pictures = world.View[gfx.SceneImpostor, *gfx.SceneImpostor]{}
@@ -668,6 +683,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.portals = world.View[gfx.ScenePortal, *gfx.ScenePortal]{}
 	p.screens = world.View[gfx.SceneScreen, *gfx.SceneScreen]{}
 	p.videos = world.View[gfx.SceneVideo, *gfx.SceneVideo]{}
+	p.volumes = world.View[gfx.SceneVolume, *gfx.SceneVolume]{}
 	p.morphs = world.View[gfx.MorphWeights, *gfx.MorphWeights]{}
 	p.inst, p.lights, p.cameras = world.View[gfx.MeshInstance, *gfx.MeshInstance]{}, world.View[gfx.SceneLight, *gfx.SceneLight]{}, world.View[gfx.Camera, *gfx.Camera]{}
 	p.suns, p.global = world.View[gfx.Sun, *gfx.Sun]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}

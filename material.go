@@ -41,6 +41,7 @@ type material struct {
 	lit                         gfx.PipelineKey   // opaque pass
 	capture                     gfx.PipelineKey   // room-probe capture
 	relief                      *displacedSurface // nil for a surface that keeps its shape
+	extra                       gfx.BindGroupID   // group 3 of a wind sea, which owns it
 }
 
 func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }

@@ -1,5 +1,7 @@
 # Local weather, water and smoke
 
+For water that splashes and pours, see [liquids](liquids.md).
+
 Set the capacity of each field when creating the renderer. A zero grid size leaves that field disabled. Changes to simulation state belong between frames, on the render thread. Draw multiple views from the same state.
 
 ```go
@@ -102,6 +104,32 @@ Advance once per simulation tick, at most 0.1 seconds per call. Set heat to zero
 
 The compute passes advect velocity, smoke and heat, add buoyancy and wind, then estimate pressure with seven Jacobi iterations and subtract its gradient. Tone mapping integrates extinction, scattering and emission up to the opaque depth. Opaque surfaces hide the volume but do not obstruct its flow. Fire emission does not create a scene light. Add a packet light to illuminate nearby objects.
 
+## Several fires and plumes
+
+`StepSmoke` drives one cube that tone mapping draws over the finished picture. `NewSmoke` makes as many independent ones as `Config.VolumeMemory` holds, and draws them inside the scene. Use it for a new game.
+
+```go
+fire, err := r.NewSmoke(render.SmokeConfig{Grid: 64})
+steam, err := r.NewSmoke(render.SmokeConfig{Grid: 48, Look: gfx.Volume{
+    Albedo: mgl32.Vec3{.96, .96, .97}, Anisotropy: .4, Density: 1.5,
+}})
+
+// Once per tick, with the same SmokeStep as above.
+if err := fire.Step(step); err != nil { return err }
+// Once per frame.
+fire.Append(packet)
+steam.Append(packet)
+```
+
+A smoke is a `gfx.Volume` of the packet, like the [volumes of OpenVDB files](volumes.md), and follows the same rules:
+
+- Volumes that overlap are marched together, so neither pops in front of the other. Glass, water and particles inside a volume are drawn between slices of it.
+- Each volume takes sunlight, skylight and the eight strongest local lights through all the others, and shades the scene below it. Fire lights the smoke around it, but not solid surfaces: add a packet light for those.
+- The simulation keeps small eddies alive, breaks sources up into puffs (`Turbulence`) and lets air through the sides of its cube. Leave room around the source: smoke thins out over the last tenth of the cube.
+- The same steps give the same smoke on the same GPU.
+
+A grid of 64 takes 15 MB. A frame draws up to 16 volumes and counts the rest in `RenderStats.Volumes.Overflow`. Three grids of 64 over most of a 1920x1080 picture took 1.1 ms to simulate, .5 ms to light, .5 ms for their shadows and 3.6 ms to draw on an RTX 3070 Ti; the one grid of 64 of `StepSmoke` took 4 ms. Draw time follows the pixels that smoke covers. `go run ./cmd/water -scene 03-smoke` draws the example.
+
 ## Verify
 
 Run in the render module. The Vulkan tests check field readback, visibility, ray reuse, cloud shadows and retained snow.
@@ -109,5 +137,5 @@ Run in the render module. The Vulkan tests check field readback, visibility, ray
 ```sh
 go test ./surfaces
 go test -run 'Test(CatchmentBarrier|LocalWaterMesh|CatchmentRunoff|RefractedCaustics|StormPrecipitation|SmokeCommands)' .
-GOD3_GFX_BACKEND=vulkan go test -run 'Test(CatchmentOcean|CatchmentPixels|ReservoirReflection|VulkanSmoke|VulkanRippleImpact)' .
+GOD3_GFX_BACKEND=vulkan go test -run 'Test(CatchmentOcean|CatchmentPixels|ReservoirReflection|VulkanSmoke|VulkanVolume|VulkanRippleImpact)' .
 ```

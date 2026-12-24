@@ -1137,7 +1137,7 @@ func (r *Renderer) rayRecord(in *gfx.Instance, m rtGeometry) gpuRtInstance {
 	if mat, ok := r.material(in.Material); ok {
 		emission = mat.emission
 		albedo = mgl32.Vec4{albedo[0] * mat.base[0], albedo[1] * mat.base[1], albedo[2] * mat.base[2], mat.rough}
-		if mat.lit.Shader == oceanShader {
+		if waterShader(mat.lit.Shader) {
 			albedo = mgl32.Vec4{.0015, .023, .062, mat.rough}
 		}
 	}
