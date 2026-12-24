@@ -77,6 +77,10 @@ The raster frames include traced ambient occlusion and reflections, which
 
 ## Limits
 
+- A view of more than about 2.2 million pixels keeps its raster lighting: the
+  working memory must fit into one buffer, and the device allows 256 MB. At
+  2560 x 1440 or above, render at a lower scale and let the upscaler finish.
+
 - One path per pixel is noisy. Light needs about half a second to settle after
   a cut, and glass stays grainy while the camera moves.
 - History follows the camera, not moving objects.

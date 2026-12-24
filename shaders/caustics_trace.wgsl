@@ -85,11 +85,18 @@ fn cs_photons(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_i
     var depth = 0u;
     var travelled = 0.0;
     var bent = false;
+    var shells = 0u;
     for (var step = 0u; step < CAUSTIC_FACES; step++) {
         let medium = media[depth];
         let h = ref_hit(o, d, vec2<u32>(id.x, caustic_word(4u)), 97u * step, medium);
-        if (!h.hit || (step == 0u && h.inst != caster)) { return; }
+        if (!h.hit) { return; }
         travelled += h.t;
+        if (!bent && ref_shadowless(h)) { // such as the bulb around a lamp
+            o += d * past_hit(h.t);
+            shells++;
+            continue;
+        }
+        if (step == shells && h.inst != caster) { return; }
         let pos = o + d * h.t;
         var n = hit_normal(h);
         let front = dot(n, d) < 0.0;

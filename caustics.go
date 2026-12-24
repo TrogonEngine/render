@@ -232,7 +232,7 @@ func (r *Renderer) pickCaustics(p *gfx.FramePacket, eye mgl32.Vec3) bool {
 		i := s.instOrder[k]
 		in := &p.Instances[i]
 		m, ok := r.material(in.Material)
-		if !ok {
+		if !ok || m.shadowless {
 			continue
 		}
 		caster := causticCaster{slot: uint32(slot), sphere: r.spheres[i], worth: 1, glass: m.glass != nil && m.glass.words[2] < 0}
@@ -430,14 +430,14 @@ func (g *causticTargets) upload(r *Renderer, t *viewTargets, v *gfx.View) error 
 		return nil
 	}
 	frame := r.stats.Frames + 1
-	g.next = pixelGICamera{frame: frame, viewProj: r.frame.ViewProj, view: r.frame.View, origin: v.Lens.Origin, w: t.w, h: t.h}
+	g.next = pixelGICamera{frame: frame, viewProj: r.steadyViewProj(), view: r.frame.View, origin: v.Lens.Origin, w: t.w, h: t.h}
 	last, b := &g.last, g.head
 	kept := uint32(0)
 	if last.frame != 0 && last.frame+1 == frame && !v.Lens.Cut {
 		kept = 1
 		o := v.Lens.Origin
 		shift := mgl32.Translate3D(float32(o[0]-last.origin[0]), float32(o[1]-last.origin[1]), float32(o[2]-last.origin[2]))
-		clip, view := last.viewProj.Mul4(shift), last.view.Mul4(shift)
+		clip, view := r.jittered(last.viewProj).Mul4(shift), last.view.Mul4(shift)
 		for i := range 4 {
 			row := clip.Row(i)
 			putFloats(b[(16+4*i)*4:], row[:])

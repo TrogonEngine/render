@@ -5,6 +5,11 @@
 //	go run ./cmd/rays -scene market -light direct -lamps 800 -profile
 //	go run ./cmd/rays -scene optics -dispersion
 //	go run ./cmd/rays -scene table -caustics 262144 -dispersion
+//
+// It also makes and judges the network of LightTracing.Neural:
+//
+//	go run -tags trogon_rayquery ./cmd/rays -train pathdenoise/weights.bin
+//	go run -tags trogon_rayquery ./cmd/rays -judge -rooms 8 -width 960 -height 540
 package main
 
 import (
@@ -16,6 +21,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"time"
@@ -34,11 +40,37 @@ type options struct {
 	dispersion, profile, move  bool
 	abbe                       float64
 	aa                         string
-	hardware                   bool
+	hardware, judge, collect   bool
+	train, pairs, only         string
+	rooms, steps               int
 }
 
-func run() (err error) {
-	var o options
+func run() error {
+	o, err := parse()
+	if err != nil {
+		return err
+	}
+	if o.train != "" || o.collect {
+		if o.rooms < 1 || o.steps < 1 {
+			return errors.New("training needs rooms and steps")
+		}
+		if err := os.MkdirAll(o.pairs, 0o755); err != nil {
+			return err
+		}
+	}
+	_, missing := os.Stat(roomFile(o.pairs, o.rooms-1))
+	if o.train == "" || missing != nil {
+		if err := onDevice(o); err != nil {
+			return err
+		}
+	}
+	if o.train != "" {
+		return train(o.pairs, o.train, o.rooms, o.steps)
+	}
+	return nil
+}
+
+func parse() (o options, err error) {
 	flag.StringVar(&o.scene, "scene", "gallery", "gallery, market, optics or table")
 	flag.StringVar(&o.light, "light", "full", "raster, direct, full or reference")
 	flag.StringVar(&o.out, "out", "rays.png", "output PNG, empty for none")
@@ -58,21 +90,42 @@ func run() (err error) {
 	flag.BoolVar(&o.move, "move", false, "move the camera sideways while accumulating")
 	flag.StringVar(&o.aa, "aa", "taa", "anti-aliasing of the renderer")
 	flag.BoolVar(&o.hardware, "hardware", true, "use hardware ray queries when built with trogon_rayquery")
+	flag.StringVar(&o.train, "train", "", "train the network for -neural and write it to this file")
+	flag.StringVar(&o.pairs, "pairs", filepath.Join(os.TempDir(), "rays-pairs"), "folder that keeps the pictures to train on")
+	flag.BoolVar(&o.collect, "collect", false, "only trace the missing pictures to train on")
+	flag.IntVar(&o.rooms, "rooms", 200, "rooms to train on")
+	flag.IntVar(&o.steps, "steps", 4000, "training steps")
+	flag.BoolVar(&o.judge, "judge", false, "compare the network with the hand-made filter on the four scenes and -rooms rooms that it was not trained on")
+	flag.StringVar(&o.only, "only", "", "judge only these, such as gallery,room-2")
 	flag.Parse()
 	if o.w < 16 || o.h < 16 || o.w > 8192 || o.h > 8192 || o.frames < 1 || o.lamps < 0 || o.caustics < 0 || o.bounces < 0 || o.history < 0 {
-		return errors.New("sizes and counts must be positive")
+		return o, errors.New("sizes and counts must be positive")
 	}
+	return o, nil
+}
+
+func onDevice(o options) (err error) {
 	dev, err := wgpu.Open(wgpu.Config{Backend: gfx.Backend(os.Getenv("GOD3_GFX_BACKEND")), NoFallback: true})
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, dev.Close()) }()
+	if o.train != "" || o.collect || o.judge {
+		// The reference sends its rays through the pixels' centres.
+		o.aa = string(render.AAOff)
+	}
 	r, err := render.New(dev, render.Config{HardwareRayQueries: o.hardware, AntiAliasing: render.AntiAliasing(o.aa)})
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, r.Close()) }()
 	p := &gfx.FramePacket{}
+	if o.judge {
+		return judge(r, p, o.w, o.h, o.rooms, o.only)
+	}
+	if o.train != "" || o.collect {
+		return collect(r, p, o.pairs, o.rooms)
+	}
 	v, err := buildScene(r, p, o.scene, o.lamps, float32(o.abbe))
 	if err != nil {
 		return err

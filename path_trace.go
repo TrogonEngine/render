@@ -29,6 +29,7 @@ const (
 	pathLightWords    = 4
 	pathPixelsAt      = (pathHeaderWords + pathLTCWords + pathMaxLights*pathLightWords) * 4
 	pathPixelBytes    = 30 * 4
+	pathNetBytes      = 9 * 4 // of the network's own buffer
 	pathDefaultFrames = 48
 	pathMaxFrames     = 4096
 
@@ -47,12 +48,16 @@ const (
 
 // pathPipelines are shared by every view.
 type pathPipelines struct {
-	trace  [2][2]gfx.PipelineID // portable, native: direct light, then paths
-	filter [6]gfx.PipelineID    // cs_accumulate, then the smoothing passes
-	failed bool
-	warned bool
-	dummy  gfx.BufferID // stands in for the network's weights
-	lights pathLights
+	trace        [2][2]gfx.PipelineID // portable, native: direct light, then paths
+	filter       [6]gfx.PipelineID    // cs_accumulate, then the smoothing passes
+	neural       [6]gfx.PipelineID    // cs_network, then its smoothing passes
+	weights      gfx.BufferID         // of the network
+	capture      bool                 // stop after accumulating
+	passes       []gfx.PipelineID
+	failed       bool
+	warned       bool
+	dummy, spare gfx.BufferID // stand in for the network's buffers
+	lights       pathLights
 	// The transparent batches with and without the glass that paths draw.
 	shown, kept []batch
 }
@@ -63,7 +68,8 @@ type pathTargets struct {
 	surface         gfx.TextureID
 	trace           [2]rayTraceGroup
 	filter, resolve gfx.BindGroupID
-	weights         gfx.BufferID
+	net             gfx.BufferID // what the network chose
+	neural          bool
 	mode            gfx.TracedLight // of this frame, off if it cannot trace
 	alone           bool            // no raster material needs the ray pass
 	stable          int             // frames until a still view has converged
@@ -127,7 +133,7 @@ func (r *Renderer) checkPath(t *viewTargets, v *gfx.View) error {
 	return nil
 }
 
-func (r *Renderer) buildPath() error {
+func (r *Renderer) buildPath(neural bool) error {
 	p := &r.path
 	idx, native := 0, r.rt.native.active
 	groups := []gfx.BindGroupLayoutID{r.lay.frame, r.lay.rtCompute}
@@ -154,19 +160,26 @@ func (r *Renderer) buildPath() error {
 			}
 		}
 	}
-	if p.filter[len(p.filter)-1] != 0 {
+	if err := r.buildPathFilter(&p.filter, "path_filter.wgsl", "cs_accumulate", "cs_smooth1", "cs_smooth2", "cs_smooth4", "cs_smooth8", "cs_smooth16"); err != nil || !neural {
+		return err
+	}
+	return r.buildPathFilter(&p.neural, "path_neural.wgsl", "cs_network", "cs_blend1", "cs_blend2", "cs_blend4", "cs_blend8", "cs_blend16")
+}
+
+func (r *Renderer) buildPathFilter(dst *[6]gfx.PipelineID, file string, entries ...string) error {
+	if dst[len(dst)-1] != 0 {
 		return nil
 	}
-	sh, err := r.pixelGIProgram("path_filter.wgsl", false)
+	sh, err := r.pixelGIProgram(file, false)
 	if err != nil {
 		return err
 	}
 	defer r.Defer(sh.Resource())
-	for i, entry := range [...]string{"cs_accumulate", "cs_smooth1", "cs_smooth2", "cs_smooth4", "cs_smooth8", "cs_smooth16"} {
-		if p.filter[i] != 0 {
+	for i, entry := range entries {
+		if dst[i] != 0 {
 			continue
 		}
-		if p.filter[i], err = r.dev.CreateComputePipeline(&gfx.ComputePipelineDesc{Label: "path." + entry, Shader: sh,
+		if dst[i], err = r.dev.CreateComputePipeline(&gfx.ComputePipelineDesc{Label: "path." + entry, Shader: sh,
 			Entry: entry, BindGroupLayouts: []gfx.BindGroupLayoutID{r.lay.frame, r.lay.path}}); err != nil {
 			return err
 		}
@@ -175,10 +188,12 @@ func (r *Renderer) buildPath() error {
 }
 
 func (p *pathPipelines) free(r *Renderer) {
-	for _, id := range append(slices.Concat(p.trace[0][:], p.trace[1][:]), p.filter[:]...) {
+	for _, id := range slices.Concat(p.trace[0][:], p.trace[1][:], p.filter[:], p.neural[:]) {
 		r.Defer(id.Resource())
 	}
 	r.Defer(p.dummy.Resource())
+	r.Defer(p.spare.Resource())
+	r.Defer(p.weights.Resource())
 	r.Defer(p.lights.buf.Resource())
 	*p = pathPipelines{}
 }
@@ -273,7 +288,7 @@ func (r *Renderer) preparePath(p *gfx.FramePacket, v *gfx.View, t *viewTargets, 
 	if !ready {
 		return nil
 	}
-	if err := r.buildPath(); err != nil {
+	if err := r.buildPath(want.Neural); err != nil {
 		r.path.failed = true
 		r.log.Error("render: traced lighting is off", "err", err)
 		return nil
@@ -281,7 +296,11 @@ func (r *Renderer) preparePath(p *gfx.FramePacket, v *gfx.View, t *viewTargets, 
 	if err := r.path.lights.prepare(r, p); err != nil {
 		return err
 	}
+	if g.buf != 0 && g.neural != want.Neural {
+		g.free(r)
+	}
 	if g.buf == 0 {
+		g.neural = want.Neural
 		if err := r.pathTargets(t, fmt.Sprintf("view%d", i)); err != nil {
 			g.free(r)
 			return err
@@ -303,7 +322,7 @@ func (r *Renderer) pathTargets(t *viewTargets, label string) error {
 	g := &t.path
 	var err error
 	if g.surface, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".path_surface", Width: t.bw, Height: t.bh,
-		Format: hdrFormat, Usage: gfx.TextureRenderTarget | gfx.TextureSampled, Tag: gfx.MemRenderTarget}); err != nil {
+		Format: hdrFormat, Usage: gfx.TextureRenderTarget | gfx.TextureSampled | gfx.TextureCopySrc, Tag: gfx.MemRenderTarget}); err != nil {
 		return err
 	}
 	if g.buf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".path", Size: pathBytes(t.bw, t.bh),
@@ -313,14 +332,26 @@ func (r *Renderer) pathTargets(t *viewTargets, label string) error {
 	if err = r.dev.WriteBuffer(g.buf, pathHeaderWords*4, packedLTC()); err != nil {
 		return err
 	}
-	if r.path.dummy == 0 {
-		if r.path.dummy, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "path.weights", Size: 16,
-			Usage: gfx.BufferStorage, Tag: gfx.MemOther}); err != nil {
+	for _, b := range []*gfx.BufferID{&r.path.dummy, &r.path.spare} {
+		if *b != 0 {
+			continue
+		}
+		if *b, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "path.unused", Size: 16, Usage: gfx.BufferStorage, Tag: gfx.MemOther}); err != nil {
 			return err
 		}
 	}
-	g.weights = r.path.dummy
-	fb := pathComputeBindings{PathData: g.buf, PathWeights: g.weights}
+	weights, net := r.path.dummy, r.path.spare
+	if g.neural {
+		if weights, err = r.pathWeights(); err != nil {
+			return err
+		}
+		if g.net, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".path_net", Size: uint64(t.bw) * uint64(t.bh) * pathNetBytes,
+			Usage: gfx.BufferStorage, Tag: gfx.MemRenderTarget}); err != nil {
+			return err
+		}
+		net = g.net
+	}
+	fb := pathComputeBindings{PathData: g.buf, PathWeights: weights, PathNet: net}
 	if g.filter, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".path_filter", Layout: r.lay.path,
 		Entries: fb.entries()}); err != nil {
 		return err
@@ -342,6 +373,7 @@ func (g *pathTargets) free(r *Renderer) {
 		r.Defer(id.Resource())
 	}
 	r.Defer(g.buf.Resource())
+	r.Defer(g.net.Resource())
 	r.Defer(g.surface.Resource())
 	*g = pathTargets{}
 }
@@ -535,6 +567,21 @@ func pathBasis(f *gpuFrame) (b [9]float32) {
 	return b
 }
 
+// steadyViewProj is the frame's camera without the jitter of temporal
+// anti-aliasing, and jittered adds this frame's to an older one. History
+// found this way stays on its pixel while the camera is still. Following the
+// jitter would resample it in every frame, which blurs what mirrors and glass
+// show.
+func (r *Renderer) steadyViewProj() mgl32.Mat4 {
+	j := r.frame.TemporalJitter
+	return mgl32.Translate3D(-j[0], -j[1], 0).Mul4(r.frame.ViewProj)
+}
+
+func (r *Renderer) jittered(viewProj mgl32.Mat4) mgl32.Mat4 {
+	j := r.frame.TemporalJitter
+	return mgl32.Translate3D(j[0], j[1], 0).Mul4(viewProj)
+}
+
 // upload writes the header for this frame, whose uniform is filled.
 func (g *pathTargets) upload(r *Renderer, t *viewTargets, p *gfx.FramePacket, v *gfx.View) error {
 	if g.mode == gfx.TracedLightOff {
@@ -543,7 +590,7 @@ func (g *pathTargets) upload(r *Renderer, t *viewTargets, p *gfx.FramePacket, v 
 	env := &p.Environment
 	frame := r.stats.Frames + 1
 	c := env.LightTracing
-	g.next = pathCamera{pixelGICamera: pixelGICamera{frame: frame, viewProj: r.frame.ViewProj, view: r.frame.View, origin: v.Lens.Origin, w: t.w, h: t.h},
+	g.next = pathCamera{pixelGICamera: pixelGICamera{frame: frame, viewProj: r.steadyViewProj(), view: r.frame.View, origin: v.Lens.Origin, w: t.w, h: t.h},
 		basis: pathBasis(&r.frame), mode: c}
 	g.flip = 1 - g.flip
 	last := &g.last
@@ -573,7 +620,7 @@ func (g *pathTargets) upload(r *Renderer, t *viewTargets, p *gfx.FramePacket, v 
 		o := v.Lens.Origin
 		offset := mgl32.Vec3{float32(o[0] - last.origin[0]), float32(o[1] - last.origin[1]), float32(o[2] - last.origin[2])}
 		shift := mgl32.Translate3D(offset[0], offset[1], offset[2])
-		clip, view := last.viewProj.Mul4(shift), last.view.Mul4(shift)
+		clip, view := r.jittered(last.viewProj).Mul4(shift), last.view.Mul4(shift)
 		for i := range 4 {
 			row := clip.Row(i)
 			put(16+4*i, row[:]...)
@@ -614,6 +661,7 @@ func (g *pathTargets) upload(r *Renderer, t *viewTargets, p *gfx.FramePacket, v 
 	if kept {
 		putU32(b[5*4:], 1)
 	}
+	put(15, max(orOne(env.Exposure), 1e-4))
 	// Two frames' worth of history survive a complete change.
 	put(14, 2/max(r.path.lights.changed, 1e-6))
 	if err := r.dev.WriteBuffer(g.buf, 0, b[:]); err != nil {
@@ -678,8 +726,11 @@ func (p pathPass) Encode(ctx *gfx.PassContext) error {
 		c.EndPass()
 	}
 	passes := r.path.filter[:]
-	if g.next.mode.NoFilter {
+	if g.next.mode.NoFilter || r.path.capture {
 		passes = passes[:1]
+	} else if g.neural {
+		passes = append(append(r.path.passes[:0], r.path.filter[0]), r.path.neural[:]...)
+		r.path.passes = passes
 	}
 	for _, pipe := range passes {
 		c.BeginCompute()

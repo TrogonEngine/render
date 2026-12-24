@@ -382,3 +382,83 @@ func checkPathDispersion(t *testing.T, s *stage) {
 func TestPathDispersion(t *testing.T) {
 	checkPathDispersion(t, newIndirectStage(t, 120, 90, Config{NoBackgroundPrewarm: true, AntiAliasing: AAOff}))
 }
+
+// Temporal anti-aliasing moves the picture by a part of a pixel in every
+// frame. A mirror must stay as sharp as without it.
+func TestPathJitter(t *testing.T) {
+	contrast := func(aa AntiAliasing) float64 {
+		s := newIndirectStage(t, 160, 120, Config{NoBackgroundPrewarm: true, AntiAliasing: aa})
+		s.p.Environment = gfx.Environment{RayTracing: true, Exposure: 1, LightTracing: gfx.LightTracing{Mode: gfx.TracedFull, NoFilter: true}}
+		s.p.Lights, s.p.Instances, s.p.Sun = nil, nil, gfx.DirectionalLight{}
+		s.p.Views[0].View = mgl32.LookAtV(mgl32.Vec3{0, 0, 4}, mgl32.Vec3{}, mgl32.Vec3{0, 1, 0})
+		s.p.Views[0].Proj = gfx.PerspectiveReverseZ(.8, 4./3, .05)
+		// Bright bars behind the camera, seen in a mirror.
+		s.put(testscene.CubeMesh(), gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, Metallic: 1, Roughness: .01}, mgl32.Vec3{}, mgl32.Vec3{2.4, 1.8, .02})
+		for i := range 15 {
+			s.put(testscene.CubeMesh(), gfx.MaterialParams{BaseColor: mgl32.Vec4{0, 0, 0, 1}, Roughness: 1, Emissive: mgl32.Vec3{1, 1, 1}},
+				mgl32.Vec3{float32(i-7) * .5, 0, 6}, mgl32.Vec3{.12, 3, .02})
+		}
+		s.traced(gfx.TracedFull, 40)
+		if err := s.r.Render(s.p); err != nil {
+			t.Fatal(err)
+		}
+		im, err := s.r.CaptureTracedLight(s.p, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, square := 0., 0.
+		for x := 20; x < 140; x++ {
+			v := float64(im.Light[60*160+x].Specular[1])
+			sum += v / 120
+			square += v * v / 120
+		}
+		return math.Sqrt(square-sum*sum) / sum
+	}
+	still, moving := contrast(AAOff), contrast(AATemporal)
+	t.Logf("contrast %.3f without jitter, %.3f with", still, moving)
+	if still < .5 || moving < .85*still {
+		t.Error("the history blurs the mirror")
+	}
+}
+
+// A bulb around a lamp must not swallow its light, if the material says that
+// it casts no shadows.
+func TestPathShadowless(t *testing.T) {
+	s := causticStage(t, 64, 64, Config{})
+	s.looksDown(6)
+	s.put(testscene.CubeMesh(), matte(.5), mgl32.Vec3{0, -.1, 0}, mgl32.Vec3{6, .1, 6})
+	s.p.Lights = []gfx.Light{{Position: mgl32.Vec3{1, 1, 0}, Color: mgl32.Vec3{1, 1, 1}, Intensity: 3, Range: 20, Radius: .01, Shadows: true}}
+	s.p.Environment.LightTracing.NoFilter = true
+	at := s.floorPixel(-.6, 0)
+	for _, mode := range []gfx.TracedLight{gfx.TracedDirect, gfx.TracedFull} {
+		s.p.Environment.LightTracing.Mode = mode
+		s.p.Instances = s.p.Instances[:1]
+		open := around(s.traced(mode, 48), at, s.w, 2)[1]
+		bulb := gfx.MaterialDesc{Params: matte(.5)}
+		light := func(shadowless bool) float32 {
+			s.p.Instances = s.p.Instances[:1]
+			bulb.NoCastShadows = shadowless
+			m, err := s.r.CreateMaterial(&bulb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.put(testscene.SphereMesh(16, 24), matte(.5), mgl32.Vec3{1, 1, 0}, mgl32.Vec3{.1, .1, .1})
+			s.p.Instances[1].Material = m
+			return around(s.traced(mode, 48), at, s.w, 2)[1]
+		}
+		through, blocked := light(true), light(false)
+		t.Logf("mode %d: open %.4f, in a bulb %.4f, in a ball %.4f", mode, open, through, blocked)
+		if open < .01 || math.Abs(float64(through/open-1)) > .03 || blocked > .1*open {
+			t.Errorf("mode %d: open %.4f, in a bulb %.4f, in a ball %.4f", mode, open, through, blocked)
+		}
+	}
+	// The mark must go with the mode: raster shadows take the short way then.
+	s.p.Environment.LightTracing.Mode = gfx.TracedLightOff
+	s.p.Instances[1].Material = s.p.Instances[0].Material
+	s.settle(2)
+	for k := range s.r.rt.coverage.headers {
+		if k.shadowless {
+			t.Error("the ray scene still marks materials")
+		}
+	}
+}

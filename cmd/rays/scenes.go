@@ -323,18 +323,20 @@ func optics(b *builder, abbe float32) view {
 func buildScene(r *render.Renderer, p *gfx.FramePacket, name string, lamps int, abbe float32) (view, error) {
 	b := &builder{r: r, p: p, meshes: map[string]gfx.MeshID{}, materials: map[string]gfx.MaterialID{}}
 	p.Environment.RayTracing, p.Environment.NoBloom = true, true
-	var v view
+	v, err := fill(b, name, lamps, abbe)
+	return v, errors.Join(err, b.err)
+}
+
+func fill(b *builder, name string, lamps int, abbe float32) (view, error) {
 	switch name {
 	case "gallery":
-		v = gallery(b)
+		return gallery(b), nil
 	case "market":
-		v = market(b, lamps)
+		return market(b, lamps), nil
 	case "optics":
-		v = optics(b, abbe)
+		return optics(b, abbe), nil
 	case "table":
-		v = table(b, abbe)
-	default:
-		return v, errors.New("scene must be gallery, market, optics or table")
+		return table(b, abbe), nil
 	}
-	return v, b.err
+	return view{}, errors.New("scene must be gallery, market, optics or table")
 }

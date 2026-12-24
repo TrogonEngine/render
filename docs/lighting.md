@@ -26,3 +26,9 @@ Enable `Config.RayReservoirs` when creating the renderer and set `packet.Environ
 Temporal AA adds the previous frame's reprojected reservoir and two neighbouring reservoirs. The shader checks receiver depth, reflected instance index, normal and light count. A camera cut or a viewport change clears reuse. Renderers with changing light lists should signal cuts on large lighting changes. Sampling can miss small bright lights, especially on the first frame.
 
 The resolve uses a 5 × 5 neighbourhood on the half-resolution grid. Depth, surface normals and reflection coverage reject unrelated samples. Local luminance variance controls smoothing and clipping of isolated bright samples. Each pair of history banks adds 32 bytes per trace cell, about 15.8 MiB at 1920 × 1080 before bucket rounding. Leave the option off to use the original allocation and direct light loop.
+
+## Light traced per pixel
+
+[Traced lighting](path-tracing.md) replaces shadow maps and light lists with
+rays, for direct light or for the whole picture. [Caustics](caustics.md) adds
+the light that glass and polished metal focus.

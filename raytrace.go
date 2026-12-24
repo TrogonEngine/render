@@ -376,6 +376,8 @@ func (rm *rtMesh) buildPart(part *rtPart, m *gfx.MeshData, indices []uint32, sto
 type rtScene struct {
 	streams    map[gfx.MeshID]*rayStream
 	delta      rayDelta
+	shadowless bool // the coverage says which materials cast no shadows
+	honest     bool // a reference of the scene's own look is being traced
 	coverage   rayCoverage
 	alpha      map[gfx.TextureID]rayAlpha
 	native     hardwareRays
@@ -699,6 +701,10 @@ func (r *Renderer) prepareFrameRays(p *gfx.FramePacket, reuse bool) error {
 	}
 	scene := r.scenes.source
 	defer func() { clear(s.gpu.tasks) }()
+	env := &p.Environment
+	if want := s.honest || env.LightTracing.Mode != gfx.TracedLightOff || env.Caustics.Photons > 0; s.shadowless != want {
+		s.shadowless, reuse = want, false
+	}
 	if previous && reuse && scene != nil && scene.tail == 0 && !scene.full && !pending && !s.dirty && s.delta.native == (native != nil) && len(s.delta.index) == len(p.Instances) {
 		if ok, err := r.patchRayScene(p, scene, native); ok || err != nil {
 			s.sparse = err == nil

@@ -6,6 +6,13 @@ fn ref_glass(h: Hit) -> u32 {
     return select(0u, header + 12u, (rt_coverage[header + 6u] & 0x40000000u) != 0u);
 }
 
+// Whether the material casts no shadows (MaterialDesc.NoCastShadows). Only
+// set while traced lighting, caustics or a scene reference need it.
+fn ref_shadowless(h: Hit) -> bool {
+    let header = rt_instances[h.inst].offsets.w;
+    return header != 0u && (rt_coverage[header + 6u] & 0x10000000u) != 0u;
+}
+
 fn ref_value(i: u32) -> f32 {
     return bitcast<f32>(rt_coverage[i]);
 }
@@ -79,6 +86,10 @@ fn ref_visibility(o: vec3<f32>, d: vec3<f32>, reach: f32, nm: f32, basis: vec3<f
     for (var layer = 0u; layer < 24u && distance < reach; layer++) {
         let h = raw_trace(o+d*distance,d,reach-distance,false);
         if !h.hit { break; }
+        if ref_shadowless(h) {
+            distance = past_hit(distance+h.t);
+            continue;
+        }
         let mask = hit_coverage(h);
         let g = ref_glass(h);
         var filter_rgb = vec3<f32>(0.0);

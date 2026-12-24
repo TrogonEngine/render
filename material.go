@@ -32,6 +32,7 @@ type material struct {
 	margin                      float32
 	rigid                       bool       // declared safe to cull against the original mesh bounds
 	noCast                      bool       // left out of shadow maps
+	shadowless                  bool       // its descriptor says so
 	base                        mgl32.Vec4 // base colour, for ray-traced reflections
 	rayMaps                     gfx.MaterialTextures
 	virtualBase, clampBase      bool
@@ -358,7 +359,7 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 	}
 	var data [gpuMaterialSize]byte
 	u.Encode(data[:])
-	m := material{coatingFactors: u.Params, coatingGlow: p.Emissive.Vec4(u.Alpha[1]), cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || d.Surface != nil || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
+	m := material{coatingFactors: u.Params, coatingGlow: p.Emissive.Vec4(u.Alpha[1]), cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || d.Surface != nil || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, shadowless: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
 	if d.Alpha == gfx.AlphaBlend {
 		m.blend, m.lit.Blend = true, gfx.BlendAlpha

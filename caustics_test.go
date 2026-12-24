@@ -211,3 +211,34 @@ func TestCausticToggle(t *testing.T) {
 		t.Error("active without a caster")
 	}
 }
+
+func TestCausticWorth(t *testing.T) {
+	ball := mgl32.Vec4{0, 0, 0, 1}
+	lamp := gfx.Light{Position: mgl32.Vec3{0, 4, 0}, Color: mgl32.Vec3{1, 1, 1}, Intensity: 8, Range: 10}
+	if w := causticWorth(&lamp, ball); math.Abs(float64(w)-.5) > 1e-5 {
+		t.Error("lamp", w)
+	}
+	spot := lamp
+	spot.Type, spot.Direction, spot.Outer = gfx.LightSpot, mgl32.Vec3{0, -1, 0}, .3
+	if w := causticWorth(&spot, ball); w <= 0 {
+		t.Error("the spot misses what it points at")
+	}
+	// Its cone passes beside the ball, or only touches it.
+	spot.Direction = mgl32.Vec3{1, -1, 0}
+	if w := causticWorth(&spot, ball); w != 0 {
+		t.Error("beside", w)
+	}
+	spot.Outer = .6
+	if w := causticWorth(&spot, ball); w <= 0 {
+		t.Error("the cone's edge is ignored")
+	}
+	lamp.Range = 2.9
+	if w := causticWorth(&lamp, ball); w != 0 {
+		t.Error("out of range", w)
+	}
+	// A lamp inside an object is no reason to divide by zero.
+	lamp.Position = mgl32.Vec3{}
+	if w := causticWorth(&lamp, ball); w != 8 {
+		t.Error("inside", w)
+	}
+}

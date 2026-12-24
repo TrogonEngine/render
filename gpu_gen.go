@@ -2412,13 +2412,15 @@ func layoutPathCompute() gfx.BindGroupLayoutDesc {
 	return gfx.BindGroupLayoutDesc{Label: "path_compute", Entries: []gfx.BindingLayout{
 		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
 		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
 	}}
 }
 
 // pathComputeBindings are the resources of the bindings declared in path_compute.wgsl.
 type pathComputeBindings struct {
 	PathData    gfx.BufferID // @binding(0) path_data: array<u32, 0>
-	PathWeights gfx.BufferID // @binding(1) path_weights: array<u32, 0>
+	PathWeights gfx.BufferID // @binding(1) path_weights: array<vec4<f32>, 0>
+	PathNet     gfx.BufferID // @binding(2) path_net: array<u32, 0>
 }
 
 // entries returns the bind-group entries, in binding order.
@@ -2426,6 +2428,7 @@ func (r *pathComputeBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Buffer: r.PathData, Size: 0},
 		{Binding: 1, Buffer: r.PathWeights, Size: 0},
+		{Binding: 2, Buffer: r.PathNet, Size: 0},
 	}
 }
 

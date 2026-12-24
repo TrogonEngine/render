@@ -118,21 +118,14 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	if (uint64(v.Width)+7)/8 > groups || r.cullLimit() < 32+rowBytes {
 		return nil, gfx.ErrUnsupported
 	}
-	// Limit each strip to eight rows of 8x8 groups and the available storage.
-	work := uint64(width) * uint64(c.Samples*c.Bounces)
-	rows := int(min(uint64(height), 8*min(groups, 8), (r.cullLimit()-32)/rowBytes, max(1, 262144/work)))
-	size := 32 + width*rows*stride
-	// The area light table follows the pixels of a full strip.
-	table := 0
-	if c.Scene {
-		table = pathLTCWords * 4
-	}
 	packet := *p
 	if c.ResetHistory {
 		packet.Views = []gfx.View{v}
 		packet.Views[0].Lens.Cut = true
 	}
 	packet.Environment.RayTracing = true
+	r.rt.honest = c.Scene
+	defer func() { r.rt.honest = false }()
 	// An incomplete scene must not resubmit forever in a headless batch.
 	warmup := ctx
 	if _, ok := ctx.Deadline(); !ok {
@@ -156,6 +149,20 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	s := &r.rt
 	if !t.rtOn || len(s.tlas.order) == 0 {
 		return nil, fmt.Errorf("render: scene has no active ray geometry: %w", gfx.ErrUnsupported)
+	}
+	// Limit each strip to eight rows of 8x8 groups and the available storage.
+	work := uint64(width) * uint64(c.Samples*c.Bounces)
+	most := uint64(262144)
+	if s.native.active {
+		// Hardware rays are fast enough for strips that fill the GPU.
+		most = 8 << 20
+	}
+	rows := int(min(uint64(height), 8*min(groups, 8), (r.cullLimit()-32)/rowBytes, max(1, most/work)))
+	size := 32 + width*rows*stride
+	// The area light table follows the pixels of a full strip.
+	table := 0
+	if c.Scene {
+		table = pathLTCWords * 4
 	}
 	pipe, err := r.referencePipeline(s.native.active)
 	if err != nil {
