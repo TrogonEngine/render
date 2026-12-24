@@ -70,6 +70,11 @@ func (r *Renderer) bucketFor(t *viewTargets, w, h uint32) (bw, bh uint32, reallo
 	}
 	step := uint64(r.cfg.TargetBucket)
 	bw, bh = r.bucketSize(w), r.bucketSize(h)
+	if t.role == roleScene {
+		// An opening grows and shrinks all the time as the camera moves.
+		bw, bh = r.bucketSize(roomySize(w)), r.bucketSize(roomySize(h))
+		step = max(step, uint64(max(bw, bh)/4))
+	}
 	switch {
 	case t.nativeBW == 0 || w > t.nativeBW || h > t.nativeBH:
 		return bw, bh, true // nothing yet, or growing: now
@@ -205,6 +210,13 @@ type viewTargets struct {
 	picked, favored []uint64
 	frames          uint64
 	capsules        bool
+
+	role     viewRole
+	idle     int // frames a portal's targets went unused
+	blur     gpuMips
+	shown    gfx.BindGroupID // hdr or blur, for the portal passes
+	shownKey [2]gfx.TextureID
+	airGroup gfx.BindGroupID
 }
 
 // Check the destination even if tracing or culling was just enabled
@@ -239,11 +251,16 @@ func (r *Renderer) viewTargets(i int, w, h uint32) (*viewTargets, error) {
 		r.freeTargets(t, true)
 		label := fmt.Sprintf("view%d", i)
 		usage := gfx.TextureRenderTarget | gfx.TextureCopySrc | gfx.TextureSampled // passes after tone mapping may read it
-		if t.out, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".color", Width: bw, Height: bh,
-			Format: r.cfg.ColorFormat, Usage: usage, Tag: gfx.MemRenderTarget}); err != nil {
-			return nil, err
-		}
 		t.outFormat = r.cfg.ColorFormat
+		if t.role == roleTexture {
+			t.outFormat = gfx.FormatRGBA8UnormSRGB
+		}
+		if t.role != roleScene {
+			if t.out, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".color", Width: bw, Height: bh,
+				Format: t.outFormat, Usage: usage, Tag: gfx.MemRenderTarget}); err != nil {
+				return nil, err
+			}
+		}
 		if err := r.ensureTargets(t, label, bw, bh); err != nil {
 			r.freeTargets(t, false)
 			return nil, err
@@ -613,6 +630,10 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	r.Defer(t.airSamples.Resource())
 	t.airSamples = 0
 	t.surface = false
+	t.blur.free(r)
+	r.Defer(t.shown.Resource())
+	r.Defer(t.airGroup.Resource())
+	t.shown, t.airGroup, t.shownKey = 0, 0, [2]gfx.TextureID{}
 	for _, id := range []*gfx.TextureID{&t.msColor, &t.msDepth, &t.hdr, &t.depth, &t.ao, &t.rtRefl, &t.refraction, &t.optical, &t.softDist} {
 		r.Defer(id.Resource())
 		*id = 0

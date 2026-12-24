@@ -36,10 +36,11 @@ type material struct {
 	base                        mgl32.Vec4 // base colour, for ray-traced reflections
 	rayMaps                     gfx.MaterialTextures
 	virtualBase, clampBase      bool
-	emission                    mgl32.Vec4      // RGB emission and metallic weight for ray hits
-	rough                       float32         // roughness, for ray-traced reflections
-	lit                         gfx.PipelineKey // opaque pass
-	capture                     gfx.PipelineKey // room-probe capture
+	emission                    mgl32.Vec4        // RGB emission and metallic weight for ray hits
+	rough                       float32           // roughness, for ray-traced reflections
+	lit                         gfx.PipelineKey   // opaque pass
+	capture                     gfx.PipelineKey   // room-probe capture
+	relief                      *displacedSurface // nil for a surface that keeps its shape
 }
 
 func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }
@@ -361,6 +362,7 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 	u.Encode(data[:])
 	m := material{coatingFactors: u.Params, coatingGlow: p.Emissive.Vec4(u.Alpha[1]), cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || d.Surface != nil || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, shadowless: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
+	m.relief = r.displaced.surface(d)
 	if d.Alpha == gfx.AlphaBlend {
 		m.blend, m.lit.Blend = true, gfx.BlendAlpha
 		// Solid cables blend the pixel footprint of a physical wire.
@@ -566,6 +568,7 @@ func (r *Renderer) UploadTextureLevels(t *gfx.TextureData, levels int) (gfx.Text
 			}
 		}
 		r.textures[id] = t.Format
+		r.displaced.remember(id, w, h)
 		r.rememberAlpha(id, f, w, h, mips[first])
 		r.autoGI.texture(id, f, w, h, mips[first:])
 		return id, len(mips) - first, nil
@@ -606,6 +609,8 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 	}
 	r.invalidateResident()
 	delete(r.textures, id)
+	delete(r.displaced.sizes, id)
+	r.live.forget(r, id)
 	r.looks.forget(r, id)
 	delete(r.autoGI.src.Textures, id)
 	delete(r.rt.alpha, id)

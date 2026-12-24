@@ -100,4 +100,66 @@ A film a few hundred nanometres thick colours the light it reflects, as on soap 
 
 It works on opaque, masked and glass materials. For a soap bubble, use the `THIN_GLASS` feature with a glass IOR of 1, so that the film is the whole pane. glTF files bring the film in through `KHR_materials_iridescence`.
 
-The thickness is the same across the whole material, and glTF's film textures are ignored. Ray-traced reflections and reference captures show the surface without its film.
+To vary the film over the surface, give a surface graph the outputs `film_thickness`, in nanometres, and `film`, the strength. They may come from a texture channel, such as the node `mask_b` for the blue of the occlusion texture, or from noise. glTF's film textures arrive this way. Ray-traced reflections and reference captures show the surface without its film.
+
+## Glints
+
+`SurfaceGraph.Glints` breaks a highlight into the sparkles of single flakes, for metallic paint, snow, glitter or granite.
+
+```go
+paint.Surface = &gfx.SurfaceGraph{Triplanar: true, Glints: &gfx.Glints{Density: 6e6, Spread: .06}}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `Density` | Flakes per square unit of the surface's coordinates: square metres with `Triplanar`, otherwise UV times `UVScale` |
+| `Size` | Width of one flake seen from close by. Zero is half the distance between two flakes |
+| `Spread` | Angle in radians over which a flake reflects a light. Small values make few, strong sparkles. Zero is 0.05 |
+| `Colour` | Gives each flake its own hue, from 0 to 1 |
+
+The flakes follow the roughness of the material, and their light adds up to the highlight that the smooth surface has. So the surface keeps its brightness at every distance, and far away it looks smooth. Flakes stay in place on the surface. A graph output `glints` says where they show.
+
+The sun, the moon, point lights and spot lights make sparkles. Area lights, the sky and ray-traced reflections stay smooth. With `Anisotropy`, only the round part of the highlight sparkles. It costs about 0.8 ms at 1920 by 1080 with half of the screen covered and one light; every other light on those pixels adds to it.
+
+## Displacement
+
+`SurfaceGraph.Displacement` moves the surface along its normal by a height map. Unlike `Parallax`, the outline, the shadows and the depth follow.
+
+```go
+cobbles.Textures.MetallicRoughness = heightAndRoughness // height in red
+cobbles.Surface = &gfx.SurfaceGraph{Displacement: .06, Midlevel: .1}
+```
+
+`Displacement` is the distance between black and white in the mesh's own units, before the instance's scale. The height `Midlevel` stays in place. Give the material a normal map as well: it holds the details that are smaller than a triangle. Without one, the light follows the slope of the height map.
+
+WebGPU has no tessellation stage, so a compute pass cuts the mesh into triangles of about six pixels on the screen, at most two texels wide at the finest. Every camera of the frame counts. Edges outside the picture get a quarter of the detail, for shadows. When the relief is under half a pixel, the mesh is drawn as it is. The cuts leave no gaps at hard edges or texture seams.
+
+`Config.DisplacementTriangles` limits the triangles of all displaced surfaces in a frame, one million by default. Each takes about 40 bytes. `Stats().Displacement` counts them. A floor of 9 by 9 metres that fills the picture uses 0.9 million triangles. While the camera moves, it costs about 1.4 ms on the CPU and 0.6 ms on the GPU. A still camera reuses the cut, and then the scene of `go run ./cmd/materials -out captures -scene displacement` takes 0.9 ms more than flat at 1920 by 1080.
+
+The limits:
+
+- It needs Vulkan, DirectX 12 or Metal. Elsewhere, and on skinned, morphed or animated meshes, the surface stays flat.
+- The first frame with a mesh reads it back from the GPU, which waits for the GPU once. Draw it once while the level loads.
+- It needs plain UVs: no triplanar or stochastic mapping.
+- Ray tracing sees the flat mesh at the lowest place of the relief. A stone gets no ray-traced shadow from its neighbour, but a shadow map does give one.
+- A scene with a displaced surface packs all its instances again in every frame it draws.
+- Physics does not see the relief.
+
+## Rooms behind windows
+
+`SurfaceGraph.Interior` shows rooms behind the windows of a flat facade. The facade is one quad. Each room has walls, furniture, a lamp and perhaps curtains, and moves correctly behind the glass as the eye moves.
+
+```go
+house.Surface = &gfx.SurfaceGraph{Interior: &gfx.Interior{
+    Size: mgl32.Vec3{3.4, 3, 4.5}, Panes: [2]uint8{2, 2}, Lit: .6, LitByDay: .05, Glow: .5, Curtains: .6}}
+```
+
+One unit of UV times `UVScale` is one room, with V downwards. `Size` is the room in metres. Its width and height must match what one unit covers on the mesh, or the depth looks wrong. The mesh needs tangents. The material's own textures and colour cover the wall.
+
+As the sky darkens, lamps go on one by one, from the share `LitByDay` to the share `Lit`. By day, skylight and patches of sun light the rooms. The glass mirrors the sky or the ray-traced street.
+
+`Seed` picks other rooms. For houses that share a material, give their instances colours that differ by 1/64.
+
+The rooms are not in the geometry: lamps inside do not light the street, and a decal lies on the glass. Curved walls need flat facets. The cost is about 0.2 ms at 1920 by 1080.
+
+`go run ./cmd/materials -out captures -scene interior-dusk` draws an example. So do the scenes `glints` and `film`.

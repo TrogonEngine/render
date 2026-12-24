@@ -31,6 +31,11 @@ fn view_pos(px: vec2<i32>) -> vec3<f32> {
 fn reconstruct(q: vec2<i32>, depth: f32) -> vec3<f32> {
     let d = max(depth, 1e-7);
     let uv = (vec2<f32>(q) + 0.5) * frame.viewport.zw;
+#ifdef OBLIQUE
+    // A clip plane tilts the near plane, so depth mixes in x and y too.
+    let p = frame.inv_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    return p.xyz / max(p.w, 1e-6); // depth 0 lies past infinity
+#endif
     let at = frame.inv_proj[2] * d + frame.inv_proj[3];
     let xy = vec2<f32>(frame.inv_proj[0].x * (uv.x * 2.0 - 1.0), frame.inv_proj[1].y * (1.0 - uv.y * 2.0));
     return vec3<f32>(xy + at.xy, at.z) / at.w;
@@ -38,6 +43,9 @@ fn reconstruct(q: vec2<i32>, depth: f32) -> vec3<f32> {
 
 // The view-space z of what the image shows at px: view_pos(px).z.
 fn view_z(px: vec2<i32>) -> f32 {
+#ifdef OBLIQUE
+    return view_pos(px).z;
+#endif
     let at = frame.inv_proj[2].zw * depth_at(px) + frame.inv_proj[3].zw;
     return at.x / at.y;
 }

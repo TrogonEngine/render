@@ -18,6 +18,7 @@ type residentViewKey struct {
 	gi                                          GIConfig
 	passes                                      int
 	hardware, geometry, virtual                 bool
+	portals                                     uint64
 }
 
 type residentViewCache struct {
@@ -104,7 +105,7 @@ func (r *Renderer) renderIfChanged(p *gfx.FramePacket, revision uint64) (bool, e
 		}
 		c.surface = false
 		for i := range p.Views {
-			c.surface = c.surface || p.Views[i].Target != gfx.TargetOffscreen
+			c.surface = c.surface || p.Views[i].Target != gfx.TargetOffscreen && p.Views[i].Target != gfx.TargetTexture
 		}
 		c.key = key
 		c.views = append(c.views[:0], p.Views...)
@@ -130,6 +131,7 @@ func (r *Renderer) viewKey(p *gfx.FramePacket, revision uint64) residentViewKey 
 	if v := p.Environment.Irradiance; v != nil {
 		k.irradiance = v.Version
 	}
+	k.portals = r.portals.observe(p)
 	if r.shared.images.playing(p) {
 		k.grain = p.Frame
 	}
@@ -161,6 +163,13 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 		v, t := &p.Views[i], &r.views[i]
 		if v.Lens.AutoExposure && p.Elapsed > 0 {
 			return false
+		}
+		if v.Target == gfx.TargetTexture {
+			// One that waits for its Interval may show an older scene.
+			if r.portals.waits(i) || t.out == 0 {
+				return false
+			}
+			continue
 		}
 		if v.Target != gfx.TargetOffscreen {
 			if !t.surface || t.nativeW == 0 || t.nativeH == 0 {
@@ -194,11 +203,14 @@ func (r *Renderer) stableFrames(p *gfx.FramePacket) int {
 	}
 	n := 1
 	for i := range p.Views {
+		if p.Views[i].Target == gfx.TargetTexture {
+			n = max(n, 8) // a camera that sees its own screen
+		}
 		if h := r.views[i].volume.filter; h != nil && h.pipe != 0 {
 			return 1 + len(temporalOffsets())
 		}
 		if p.Views[i].Lens.MotionBlur > 0 {
-			n = 2
+			n = max(n, 2)
 		}
 	}
 	return n

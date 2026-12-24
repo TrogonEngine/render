@@ -199,7 +199,7 @@ func (r *Renderer) quadCamera(j int, v *gfx.View) instanceCamera {
 	if !r.builtins || r.cfg.NoInstanceCulling {
 		return instanceCamera{}
 	}
-	proj := v.Proj
+	proj := clippedProj(v)
 	if r.temporal() && j < len(r.views) {
 		t := &r.views[j]
 		if t.nativeW > 0 && t.nativeH > 0 {

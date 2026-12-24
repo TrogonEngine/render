@@ -298,6 +298,15 @@ func (r *Renderer) UpdateLightImage(image, frame int, rgb []float32) error {
 	return r.dev.WriteBuffer(r.shared.ltc, uint64(s.offset)*16+uint64(len(s.table)+at), s.data[at:at+n])
 }
 
+// LightImageSize is the side of a light image in texels, or 0 if there is
+// none.
+func (r *Renderer) LightImageSize(image int) int {
+	if image < 1 || image > len(r.shared.images.sets) {
+		return 0
+	}
+	return r.shared.images.sets[image-1].size
+}
+
 // ShowLightImage moves a light image to a frame; between two of them, a
 // Smooth one fades. Playback goes on from there.
 func (r *Renderer) ShowLightImage(image int, frame float32) error {

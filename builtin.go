@@ -460,7 +460,13 @@ func (p ssaoPass) Encode(ctx *gfx.PassContext) error {
 	if !t.aoOn || t.rtOn {
 		return nil
 	}
-	pipe, ok, failed := r.ready(fullscreenKey(ssaoShader, 0, aoFormat))
+	var pipe gfx.PipelineID
+	var ok, failed bool
+	if ctx.View.Clip == (mgl32.Vec4{}) {
+		pipe, ok, failed = r.ready(fullscreenKey(ssaoShader, 0, aoFormat))
+	} else {
+		pipe, ok, failed = r.optional(fullscreenKey(ssaoShader, ssaoOblique, aoFormat))
+	}
 	if failed {
 		return errBuiltinFailed
 	}

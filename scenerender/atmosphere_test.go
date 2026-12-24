@@ -60,7 +60,7 @@ func TestExtractAtmosphere(t *testing.T) {
 	for _, c := range []world.ComponentType{world.Define[gfx.MeshInstance](gfx.MeshInstance{}), world.Define[gfx.SceneLight](gfx.DefaultSceneLight()),
 		world.Define[gfx.Camera](gfx.DefaultCamera()), world.Define[gfx.Sun](gfx.DefaultSun()), world.Define[gfx.SceneFog](gfx.DefaultSceneFog()),
 		world.Define[gfx.SceneDecal](gfx.DefaultSceneDecal()), world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
-		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()), world.Define[gfx.SceneImpostor](gfx.DefaultSceneImpostor()), world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()),
+		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()), world.Define[gfx.SceneImpostor](gfx.DefaultSceneImpostor()), world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()), world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()), world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()), world.Define[gfx.SceneVideo](gfx.DefaultSceneVideo()),
 		world.Define[world.GlobalTransform](world.GlobalTransform{})} {
 		if err := s.types.Add(c); err != nil {
 			t.Fatal(err)
@@ -114,7 +114,7 @@ func TestWhichCamera(t *testing.T) {
 	for _, c := range []world.ComponentType{world.Define[gfx.MeshInstance](gfx.MeshInstance{}), world.Define[gfx.SceneLight](gfx.DefaultSceneLight()),
 		world.Define[gfx.Camera](gfx.DefaultCamera()), world.Define[gfx.Sun](gfx.DefaultSun()), world.Define[gfx.SceneFog](gfx.DefaultSceneFog()),
 		world.Define[gfx.SceneDecal](gfx.DefaultSceneDecal()), world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
-		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()), world.Define[gfx.SceneImpostor](gfx.DefaultSceneImpostor()), world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()), world.Define[world.GlobalTransform](world.GlobalTransform{})} {
+		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()), world.Define[gfx.SceneImpostor](gfx.DefaultSceneImpostor()), world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()), world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()), world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()), world.Define[gfx.SceneVideo](gfx.DefaultSceneVideo()), world.Define[world.GlobalTransform](world.GlobalTransform{})} {
 		if err := s.types.Add(c); err != nil {
 			t.Fatal(err)
 		}

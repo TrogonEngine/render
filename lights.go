@@ -127,12 +127,13 @@ func (r *Renderer) selectLights(lights []gfx.Light, eye mgl32.Vec3, picked []uin
 
 // fillViewFrame fills the frame uniform of a view (r.frameData) and the
 // view's shadow casters.
-func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
+func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets, view int) {
 	f := &r.frame
 	*f = gpuFrame{}
-	vp := v.Proj.Mul4(v.View)
+	proj := clippedProj(v)
+	vp := proj.Mul4(v.View)
 	t.frustum = cameraFrustum(vp, false)
-	fogSources := r.fillCamera(p, v.View, v.Proj, t.w, t.h, t.bw, t.bh)
+	fogSources := r.fillCamera(p, v.View, proj, t.w, t.h, t.bw, t.bh)
 	if r.cfg.OrderIndependentTransparency && r.canAccumulate(p) {
 		f.OpticalBlend = 1
 	}
@@ -158,7 +159,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	}
 	// Ray tracing replaces SSAO, contact shadows and sun shadow maps: its
 	// resolve writes the AO map.
-	t.rtOn = r.rt.on
+	t.rtOn = r.rt.on && t.role != roleScene
 	if t.rtOn {
 		f.Soft[1], f.Soft[3], f.Env[3] = 0, 1, 1
 		if t.indirect.on {
@@ -316,7 +317,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		}
 	}
 	r.fillProbes(p)
-	if r.temporal() {
+	if t.role == roleScene {
+		r.portalJitter(f, view)
+	} else if r.temporal() {
 		if r.fidelity != nil {
 			f.TemporalUpscale = 2
 			if r.fidelity.linear {
@@ -649,6 +652,7 @@ func (r *Renderer) fitSlices(v *gfx.View, far float32, t *viewTargets) {
 	}
 	far = max(far, near*2)
 	tanX, tanY := 1/pr[0], 1/pr[5]
+	offX, offY := pr[8]*tanX, pr[9]*tanY // of a projection off its axis
 	invView := v.View.Inv()
 	size := float32(r.cfg.ShadowSize)
 	prev, start := near, near
@@ -666,7 +670,7 @@ func (r *Renderer) fitSlices(v *gfx.View, far float32, t *viewTargets) {
 				d = split
 			}
 			sx, sy := float32(k&1*2-1), float32(k>>1&1*2-1)
-			w := invView.Mul4x1(mgl32.Vec4{sx * tanX * d, sy * tanY * d, -d, 1})
+			w := invView.Mul4x1(mgl32.Vec4{sx*tanX*d + offX*d, sy*tanY*d + offY*d, -d, 1})
 			corners[k] = w.Vec3()
 			center = center.Add(corners[k])
 		}
