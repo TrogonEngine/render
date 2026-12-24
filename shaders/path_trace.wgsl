@@ -34,9 +34,33 @@ fn path_sky(d: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(rt_irradiance, rt_sampler, d, 0, 0.0).rgb * frame.env.x;
 }
 
+// Whether a light's way from p crosses glass that focuses it. Its caustics
+// then bring what a tinted straight shadow would.
+fn path_focused(p: vec3<f32>, d: vec3<f32>, reach: f32) -> bool {
+    var distance = 0.0;
+    for (var layer = 0u; layer < 24u && distance < reach; layer++) {
+        let h = raw_trace(p + d * distance, d, reach - distance, false);
+        if (!h.hit) { return false; }
+        for (var i = 0u; i < path_word(36u); i++) {
+            if (path_word(72u + i) == h.inst) { return true; }
+        }
+        distance = past_hit(distance + h.t);
+    }
+    return false;
+}
+
+fn path_focuses(k: u32) -> bool {
+    if (!path_flag(PATH_CAUSTICS)) { return false; }
+    for (var i = 0u; i < path_word(38u); i++) {
+        if (path_word(40u + i) == k) { return true; }
+    }
+    return false;
+}
+
 // Sunlight's shadow at p, tinted by glass in its way.
 fn path_sun_visibility(p: vec3<f32>, u: vec2<f32>, nm: f32, basis: vec3<f32>) -> vec3<f32> {
     let l = cone_dir(path_sunward(), frame.soft.x * 0.5, u);
+    if (path_flag(PATH_CAUSTICS) && path_word(37u) != 0u && path_focused(p, l, RT_FAR)) { return vec3<f32>(0.0); }
     return ref_visibility(p, l, RT_FAR, nm, basis) * cloud_visibility(p);
 }
 
@@ -45,6 +69,7 @@ fn path_light_visibility(k: u32, p: vec3<f32>, u: vec2<f32>, nm: f32, basis: vec
     let beam = path_light_point(k, p, u) - p;
     let extent = length(beam);
     if (extent <= 0.002) { return vec3<f32>(1.0); }
+    if (path_focuses(k) && path_focused(p, beam / extent, extent - 0.001)) { return vec3<f32>(0.0); }
     return ref_visibility(p, beam / extent, extent - 0.001, nm, basis);
 }
 

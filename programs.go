@@ -167,6 +167,7 @@ type layouts struct {
 	skin                                                                       gfx.BindGroupLayoutID
 	morph, skinMorph                                                           gfx.BindGroupLayoutID // created with the first mesh that has targets
 	frame, litPass, material, shadowPass, aoPass, postPass, envPass, bloomPass gfx.BindGroupLayoutID
+	caustics, causticsDraw                                                     gfx.BindGroupLayoutID
 	path, pathResolve, pixelGI, rtCompute, rtResolvePass, cullCompute          gfx.BindGroupLayoutID
 	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass, outlinePass   gfx.BindGroupLayoutID
 	particleLook, particleScene                                                gfx.BindGroupLayoutID
@@ -180,7 +181,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.skin, layoutSkin()}, {&l.frame, layoutFrame()}, {&l.litPass, layoutLitPass()}, {&l.material, layoutMaterial()},
 		{&l.shadowPass, layoutShadowPass()}, {&l.aoPass, layoutAoPass()}, {&l.postPass, layoutPostPass()},
 		{&l.envPass, layoutEnvPass()}, {&l.bloomPass, layoutBloomPass()},
-		{&l.path, layoutPathCompute()}, {&l.pathResolve, layoutPathResolvePass()}, {&l.pixelGI, layoutPixelGiCompute()}, {&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
+		{&l.caustics, layoutCausticsCompute()}, {&l.causticsDraw, layoutCausticsPass()}, {&l.path, layoutPathCompute()}, {&l.pathResolve, layoutPathResolvePass()}, {&l.pixelGI, layoutPixelGiCompute()}, {&l.rtCompute, layoutRtCompute()}, {&l.rtResolvePass, layoutRtResolvePass()}, {&l.cullCompute, layoutCullCompute()},
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
 		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()}, {&l.outlinePass, layoutOutlinePass()},
 		{&l.particleLook, layoutParticleLook()}, {&l.particleScene, layoutParticleScene()},
@@ -194,7 +195,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -223,6 +224,7 @@ func builtinPrograms() []builtinProgram {
 	bloomGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.bloomPass} }
 	lensGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.lensPass} }
 	rtGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.rtResolvePass} }
+	causticGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.causticsDraw} }
 	return []builtinProgram{
 		{LitShader, "lit.wgsl", "vs_main", "fs_main", meshGroups, true, litFeatures()},
 		{motionShader, "motion.wgsl", "vs_main", "fs_main", meshGroups, true, []string{"WEIGHTED_MOTION"}},
@@ -291,6 +293,8 @@ func builtinPrograms() []builtinProgram {
 		{pathResolveShader, "path_resolve.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.pathResolve}
 		}, false, []string{"GLASS"}},
+		{causticShader, "caustics.wgsl", "vs_main", "fs_main", causticGroups, false, nil},
+		{causticSplat, "caustics.wgsl", "vs_splat", "fs_splat", causticGroups, false, nil},
 		{envSkyShader, "env.wgsl", "vs_face", "fs_sky", envGroups, false, nil},
 		{envSpecShader, "env.wgsl", "vs_face", "fs_prefilter", envGroups, false, nil},
 		{envIrrShader, "env.wgsl", "vs_face", "fs_irradiance", envGroups, false, nil},

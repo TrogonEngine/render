@@ -15,7 +15,7 @@ const PATH_B: u32 = 4u;
 const PATH_FULL: u32 = 1u;
 const PATH_REUSE: u32 = 2u;
 const PATH_DISPERSION: u32 = 4u;
-const PATH_CAUSTICS: u32 = 8u;
+const PATH_CAUSTICS: u32 = 8u; // words 36 to 43 and 72 to 95 list the lights and casters
 const PATH_MOVED: u32 = 16u;
 
 const PATH_OPAQUE: u32 = 1u;

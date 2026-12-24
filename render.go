@@ -329,6 +329,7 @@ type Renderer struct {
 	rt                        rtScene      // ray tracing
 	pixelGI                   pixelGIPipelines
 	path                      pathPipelines
+	caustics                  causticPipelines
 	dispersion                bool    // the packet's GlassDispersion
 	gi                        giState // the irradiance volume
 	decals                    decalState
@@ -580,6 +581,8 @@ func (r *Renderer) init() error {
 			{passAO, ssaoPass{r}},
 			{passRT, rtPass{r}},
 			{passPath, pathPass{r}},
+			{passCaustics, causticPass{r}},
+			{passCausticsAdd, causticAddPass{r}},
 			{passPathResolve, pathResolvePass{r, 0}},
 			{passPathGlass, pathResolvePass{r, pathResolveGlass}},
 			{passCull, cullPass{r}},
@@ -1150,6 +1153,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		for i := range r.views {
 			r.views[i].indirect.finish(r.stats.Frames, err == nil && !r.incomplete)
 			r.views[i].path.finish(r.stats.Frames, err == nil && !r.incomplete)
+			r.views[i].caustics.finish(r.stats.Frames, err == nil && !r.incomplete)
 		}
 
 		// A failed or skipped frame submits nothing. Objects it deferred
@@ -1914,6 +1918,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 	if err := r.preparePath(p, v, t, i); err != nil {
 		return err
 	}
+	if err := r.prepareCaustics(p, v, t, i); err != nil {
+		return err
+	}
 	if err := r.preparePixelGI(t, i); err != nil {
 		return err
 	}
@@ -1932,6 +1939,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	if err := t.path.upload(r, t, p, v); err != nil {
+		return err
+	}
+	if err := t.caustics.upload(r, t, v); err != nil {
 		return err
 	}
 	if err := r.resident.dispatch(r, t); err != nil {
@@ -2148,6 +2158,7 @@ func (r *Renderer) Close() error {
 	r.rt.free(r)
 	r.pixelGI.free(r)
 	r.path.free(r)
+	r.caustics.free(r)
 	r.gi.free(r)
 	r.feedback.free(r)
 	r.effects.free(r)

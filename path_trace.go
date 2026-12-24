@@ -35,6 +35,7 @@ const (
 	pathFlagFull       = 1
 	pathFlagReuse      = 2
 	pathFlagDispersion = 4
+	pathFlagCaustics   = 8
 	pathFlagMoved      = 16
 
 	passPath        gfx.PassOrder = 192
@@ -197,8 +198,26 @@ func pathVariant(mode gfx.TracedLight) uint32 {
 
 // pathReady requests the material variants the view needs and reports
 // whether all of them are built. Until then the raster lighting stays.
-func (r *Renderer) pathReady(t *viewTargets, mode gfx.TracedLight) (ready, alone bool) {
-	ready, alone = true, true
+func (r *Renderer) pathReady(mode gfx.TracedLight) (ready, alone bool) {
+	ready, alone = r.shapesReady(litSurfaceBuffer, pathVariant(mode))
+	for _, glass := range [...]uint32{0, pathResolveGlass} {
+		if _, ok, _ := r.optional(pathResolveKey(glass)); !ok {
+			ready = false
+		}
+	}
+	return ready, alone
+}
+
+// surfaceReady requests the variant that writes the surface buffer.
+func (r *Renderer) surfaceReady() bool {
+	ready, _ := r.shapesReady(litSurfaceBuffer)
+	return ready
+}
+
+// shapesReady requests variants of every material in the frame. all tells
+// whether each opaque one has them.
+func (r *Renderer) shapesReady(variants ...uint32) (ready, all bool) {
+	ready, all = true, true
 	var last gfx.PipelineKey
 	for _, b := range r.batches {
 		m, msh, ok := r.batchObjects(b)
@@ -206,7 +225,7 @@ func (r *Renderer) pathReady(t *viewTargets, mode gfx.TracedLight) (ready, alone
 			continue
 		}
 		if !r.pathMaterial(m) {
-			alone = false
+			all = false
 			continue
 		}
 		key := r.materialShape(msh, m.lit, b)
@@ -217,7 +236,7 @@ func (r *Renderer) pathReady(t *viewTargets, mode gfx.TracedLight) (ready, alone
 			continue
 		}
 		last = key
-		for _, bit := range [...]uint32{litSurfaceBuffer, pathVariant(mode)} {
+		for _, bit := range variants {
 			k := key
 			k.Features |= bit
 			if _, ok, _ := r.optional(k); !ok {
@@ -225,12 +244,7 @@ func (r *Renderer) pathReady(t *viewTargets, mode gfx.TracedLight) (ready, alone
 			}
 		}
 	}
-	for _, glass := range [...]uint32{0, pathResolveGlass} {
-		if _, ok, _ := r.optional(pathResolveKey(glass)); !ok {
-			ready = false
-		}
-	}
-	return ready, alone
+	return ready, all
 }
 
 // preparePath makes or drops the view's working memory before its frame
@@ -255,7 +269,7 @@ func (r *Renderer) preparePath(p *gfx.FramePacket, v *gfx.View, t *viewTargets, 
 		}
 		return nil
 	}
-	ready, alone := r.pathReady(t, want.Mode)
+	ready, alone := r.pathReady(want.Mode)
 	if !ready {
 		return nil
 	}
@@ -574,6 +588,21 @@ func (g *pathTargets) upload(r *Renderer, t *viewTargets, p *gfx.FramePacket, v 
 			flags |= pathFlagMoved
 		}
 	}
+	// Straight light through a caster arrives as caustics instead.
+	if cs := &t.caustics; cs.on && len(cs.casters) > 0 {
+		flags |= pathFlagCaustics
+		putU32(b[36*4:], uint32(len(cs.casters)))
+		if cs.sun {
+			putU32(b[37*4:], 1)
+		}
+		putU32(b[38*4:], uint32(len(cs.lamps)))
+		for i, k := range cs.lamps {
+			putU32(b[(40+i)*4:], k)
+		}
+		for i, k := range cs.casters {
+			putU32(b[(72+i)*4:], k)
+		}
+	}
 	result := uint32(0) // PATH_A
 	if c.NoFilter {
 		result = 4 // PATH_B
@@ -624,7 +653,7 @@ func (p pathPass) Encode(ctx *gfx.PassContext) error {
 	if err := r.drawSurfaceBuffer(ctx, t, g.surface); err != nil {
 		return err
 	}
-	group, err := r.pathGroup(t)
+	group, err := r.traceGroup(t, &g.trace, g.surface, g.buf)
 	if err != nil {
 		return fmt.Errorf("render: traced lighting: %w", err)
 	}
@@ -663,29 +692,28 @@ func (p pathPass) Encode(ctx *gfx.PassContext) error {
 	return nil
 }
 
-// pathGroup is a group of the ray-tracing layout. It binds the surface
+// traceGroup is a group of the ray-tracing layout. It binds the surface
 // buffer where the reflections bind the last frame's picture, and the
 // packet's own light list.
-func (r *Renderer) pathGroup(t *viewTargets) (gfx.BindGroupID, error) {
-	s, g := &r.rt, &t.path
-	slot := &g.trace[0]
+func (r *Renderer) traceGroup(t *viewTargets, slots *[2]rayTraceGroup, surface gfx.TextureID, out gfx.BufferID) (gfx.BindGroupID, error) {
+	s, slot := &r.rt, &slots[0]
 	lights := r.path.lights.buf
-	if slot.id != 0 && slot.sceneGen == s.gen && slot.giGen == r.gi.gen && slot.lights == lights {
+	if slot.id != 0 && slot.sceneGen == s.gen && slot.giGen == r.gi.gen && slot.lights == lights && slot.depth == surface {
 		return slot.id, nil
 	}
 	probes, err := r.giBuffer()
 	if err != nil {
 		return 0, err
 	}
-	b := rtComputeBindings{RtPreviousHdr: g.surface, RtPreviousDepth: r.shared.whiteLinear, RtPreviousRefl: r.shared.whiteLinear,
+	b := rtComputeBindings{RtPreviousHdr: surface, RtPreviousDepth: r.shared.whiteLinear, RtPreviousRefl: r.shared.whiteLinear,
 		RtLights: lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris,
-		TlasNodes: s.tlasNodes, RtInstances: s.instances, RtOut: g.buf, RtIrradiance: r.shared.envSpec, RtSampler: r.shared.clampSampler}
-	id, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "path.trace", Layout: r.lay.rtCompute, Entries: b.entries()})
+		TlasNodes: s.tlasNodes, RtInstances: s.instances, RtOut: out, RtIrradiance: r.shared.envSpec, RtSampler: r.shared.clampSampler}
+	id, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "light.trace", Layout: r.lay.rtCompute, Entries: b.entries()})
 	if err != nil {
 		return 0, err
 	}
 	r.Defer(slot.id.Resource())
-	*slot = rayTraceGroup{id: id, sceneGen: s.gen, giGen: r.gi.gen, lights: lights}
+	*slot = rayTraceGroup{id: id, sceneGen: s.gen, giGen: r.gi.gen, lights: lights, depth: surface}
 	return id, nil
 }
 

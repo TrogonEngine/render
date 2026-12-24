@@ -285,18 +285,18 @@ func market(b *builder, lamps int) view {
 // table is a sunlit table with glass and polished rings: caustics.
 func table(b *builder, abbe float32) view {
 	p := b.p
-	p.Environment.Sky = gfx.Sky{Zenith: vec{.2, .28, .42}, Horizon: vec{.36, .38, .42}, Ground: vec{.12, .1, .09}}
-	p.Sun = gfx.DirectionalLight{Direction: vec{-.62, -.74, .3}.Normalize(), Color: vec{3.4, 3.2, 2.9}, Shadows: true}
-	p.Environment.Exposure = .85
+	p.Environment.Sky = gfx.Sky{Zenith: vec{.1, .13, .19}, Horizon: vec{.16, .17, .19}, Ground: vec{.06, .05, .045}}
+	p.Sun = gfx.DirectionalLight{Direction: vec{-.62, -.74, .3}.Normalize(), Color: vec{1.25, 1.15, 1}, Shadows: true}
+	p.Environment.Exposure = .7
 	cube, ball := b.cube(), b.ball()
-	b.add(cube, matte(.72, .66, .58, .8), vec{0, -.1, 0}, vec{6, .1, 5}, still)
+	b.add(cube, matte(.55, .5, .43, .8), vec{0, -.1, 0}, vec{6, .1, 5}, still)
 	b.add(cube, matte(.46, .5, .52, .9), vec{0, 1.5, -5}, vec{8, 3, .1}, still)
 	b.add(ball, glass(1.5, abbe, vec{.02, .01, .02}), vec{-1.15, .702, -.2}, vec{.7, .7, .7}, still)
-	b.add(b.mesh("prism", testscene.PrismMesh), glass(1.62, abbe, vec{}), vec{1.75, .45, -1.1}, vec{.4, .6, .45}, mgl32.HomogRotate3DZ(math.Pi/2).Mul4(mgl32.HomogRotate3DY(.4)))
-	b.add(b.mesh("band", band), metal(1, .78, .42, .05), vec{.65, .362, .75}, vec{.62, 1, .62}, still)
+	b.add(b.mesh("prism", testscene.PrismMesh), glass(1.62, abbe, vec{}), vec{1.75, 1.25, -1.5}, vec{.35, .8, .35}, mgl32.HomogRotate3DZ(math.Pi/2).Mul4(mgl32.HomogRotate3DY(.75)))
+	b.add(b.mesh("band", band), metal(1, .78, .42, .05), vec{.7, .2, .75}, vec{.72, .55, .72}, still)
 	b.add(cube, matte(.75, .2, .14, .5), vec{-2.6, .3, -1.5}, vec{.3, .3, .3}, mgl32.HomogRotate3DY(.5))
-	p.Lights = []gfx.Light{{Type: gfx.LightSpot, Position: vec{3.4, 3.2, 2.6}, Direction: vec{-2.6, -3, -1.9}.Normalize(), Color: vec{.6, .8, 1}, Intensity: 9, Range: 12, Inner: .25, Outer: .4, Radius: .02, Shadows: true}}
-	return view{vec{.2, 2.7, 4.7}, vec{.05, .25, -.1}, .72}
+	p.Lights = []gfx.Light{{Type: gfx.LightSpot, Position: vec{3.4, 3.2, 2.6}, Direction: vec{-2.6, -3, -1.9}.Normalize(), Color: vec{.6, .8, 1}, Intensity: 5, Range: 12, Inner: .25, Outer: .4, Radius: .02, Shadows: true}}
+	return view{vec{.1, 3.5, 4.3}, vec{0, .1, -.1}, .72}
 }
 
 // optics puts a slab, a prism and a ball of dense glass before bright bars.
