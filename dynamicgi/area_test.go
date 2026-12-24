@@ -51,6 +51,18 @@ func TestAreaLightProbes(t *testing.T) {
 	if l, r := draw(tilt), draw(rect); l < r*.3 || l > r*.7 {
 		t.Errorf("tilted %v, facing %v", l, r)
 	}
+	// A tube lights the wall from the side whatever its front, and end on
+	// with little more than its round end.
+	tube := rect
+	tube.Type, tube.Width, tube.Height, tube.Direction, tube.Up = gfx.LightTube, .4, .04, vec{1, 0, 0}, vec{0, 1, 0}
+	side := draw(tube)
+	if side <= p*.5 || side > p*1.01 {
+		t.Errorf("tube along the wall %v, point %v", side, p)
+	}
+	tube.Direction, tube.Up = vec{0, 0, 1}, vec{0, 1, 0}
+	if end := draw(tube); end <= 0 || end > side*.8 {
+		t.Errorf("tube end on %v, along the wall %v", end, side)
+	}
 	bad := rect
 	bad.Width = -1
 	if _, err := g.Update(wall, []gfx.Light{bad}, 1); err == nil {
@@ -102,6 +114,10 @@ func TestVulkanProjectedLightGI(t *testing.T) {
 		return ref.Volume().SH[1][0][0]
 	}
 	base := check("spot")
+	spot := p.Lights[0]
+	p.Lights[0].Type, p.Lights[0].Width, p.Lights[0].Height = gfx.LightTube, .5, .05
+	check("tube")
+	p.Lights[0] = spot
 	p.Lights[0].Profile = mgl32.Vec4{.2, .4, .4, .6}
 	reduced := check("angular curve")
 	p.Lights[0].Pattern = 0x3333

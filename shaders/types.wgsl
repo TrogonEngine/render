@@ -6,11 +6,13 @@
 struct Light {
     position_range: vec4<f32>, // xyz position (an area light's centre), w range in metres
     // xyz spot direction or an area light's front, w the type: 0 point,
-    // 1 spot, 2 rectangle, 4 disc, plus 1 for a two-sided area light
+    // 1 spot, 2 rectangle, 4 disc, plus 1 for a two-sided area light, 3.25
+    // a tube, plus in 1/1024ths the light channels it is not in
     direction_type: vec4<f32>,
     color_shadow: vec4<f32>,   // rgb colour (an area light's radiance), w shadow slot (-1: none)
     // spot: x cos(outer), y 1/(cos(inner)-cos(outer)); area: xyz the right
-    // half side (the disc's radius along it), w the up half side's length
+    // half side (the disc's radius along it), w the up half side's length;
+    // tube: xyz from its centre to its tip, w its radius
     cone: vec4<f32>,
 };
 

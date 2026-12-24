@@ -1,5 +1,6 @@
 #include "photometry.wgsl"
 #include "area_geometry.wgsl"
+#include "tube_geometry.wgsl"
 
 // The light channels the surface being lit is not in (light_extras.wgsl).
 var<private> hit_unshared: u32 = 0u;
@@ -26,7 +27,15 @@ fn local_target(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32>
     let dir = delta * inverseSqrt(d2);
     var f = d2 / (at.w * at.w);
     var factor = dot(n, dir) / d2;
-    if (kind >= 2u) {
+    if (is_tube(shape.w)) {
+        let tube = tube_facing(-delta, rt_lights[k].cone.xyz, rt_lights[k].cone.w);
+        f = tube.past / (at.w * at.w);
+        if (f >= 1.0) { return vec3<f32>(0.0); }
+        let plain = mat3x3<f32>(vec3<f32>(1,0,0),vec3<f32>(0,1,0),vec3<f32>(0,0,1));
+        factor = area_form_factor(plain, area_shape(-delta, tube.right, tube.up, 2u, n, eye), true);
+        if (tube.end_radius > 0.0) { factor += area_form_factor(plain, tube_end(tube, n, eye), true); }
+        factor = min(factor, 1.0);
+    } else if (kind >= 2u) {
         let front = dot(delta, shape.xyz) < 0.0;
         if (!front && (kind & 1u) == 0u) { return vec3<f32>(0.0); }
         let side = rt_lights[k].cone;

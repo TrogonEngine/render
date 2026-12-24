@@ -42,8 +42,10 @@ func effectiveRange(l *gfx.Light) float32 {
 	return float32(math.Sqrt(float64(max(l.Intensity*m, 0) * 100)))
 }
 
-// isArea reports whether a light is a rectangle or a disc.
-func isArea(l *gfx.Light) bool { return l.Type == gfx.LightRect || l.Type == gfx.LightDisc }
+// isArea reports whether a light is a rectangle, a disc or a tube.
+func isArea(l *gfx.Light) bool {
+	return l.Type == gfx.LightRect || l.Type == gfx.LightDisc || l.Type == gfx.LightTube
+}
 
 // minAreaSide is the smallest side of an area light, in metres: smaller
 // ones shine as that.
@@ -51,7 +53,8 @@ const minAreaSide = 1e-3
 
 // areaFrame returns an area light's front normal and its half sides: the
 // rectangle's right and up axes times half its width and height, or the
-// disc's two axes times its radius.
+// disc's two axes times its radius. A tube's right runs to its tip and its
+// up is its radius: it is at least as long as it is thick.
 func areaFrame(l *gfx.Light) (front, right, up mgl32.Vec3) {
 	front = mgl32.Vec3{0, -1, 0}
 	if l.Direction.Len() > 0 {
@@ -70,6 +73,8 @@ func areaFrame(l *gfx.Light) (front, right, up mgl32.Vec3) {
 	w, h := max(l.Width, minAreaSide)/2, max(l.Height, minAreaSide)/2
 	if l.Type == gfx.LightDisc {
 		h = w
+	} else if l.Type == gfx.LightTube {
+		w = max(w, h)
 	}
 	return front, right.Mul(w), up.Mul(h)
 }
@@ -418,7 +423,9 @@ func (r *Renderer) fillProbes(p *gfx.FramePacket) {
 // colour the radiance that makes it as bright, straight in front, as a
 // point light of its intensity: pi * intensity / area, in the units where
 // a light's colour is what a white surface facing it reflects. Its shadow
-// slot is its front's, the back's the next (areaFaces).
+// slot is its front's, the back's the next (areaFaces). A tube light is a
+// two-sided rectangle with a mark (tube_geometry.wgsl) and its area is that
+// of its outline from the side.
 func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 	g.PositionRange = l.Position.Vec4(effectiveRange(l))
 	if isArea(l) {
@@ -428,7 +435,10 @@ func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 		if l.Type == gfx.LightDisc {
 			typ, area = 4, math.Pi*right.Len()*right.Len()
 		}
-		if l.TwoSided {
+		if l.Type == gfx.LightTube {
+			r := up.Len()
+			typ, area = 3.25, 4*(right.Len()-r)*r+math.Pi*r*r
+		} else if l.TwoSided {
 			typ++
 		}
 		g.DirectionType = front.Vec4(typ)
@@ -496,7 +506,7 @@ func slotsOf(l *gfx.Light) int {
 			return 5
 		}
 		return 1
-	case isArea(l):
+	case isArea(l) && l.Type != gfx.LightTube:
 		return areaFaces(l)
 	}
 	return 6
@@ -554,7 +564,9 @@ func eachLightFace(l *gfx.Light, emit func(mgl32.Mat4, mgl32.Vec4)) {
 	add := func(vp mgl32.Mat4, a, b, fl float32) {
 		emit(vp, mgl32.Vec4{a, b, fl / 2, max(radius, 0)})
 	}
-	if isArea(l) {
+	if l.Type == gfx.LightTube {
+		radius = areaRadius(l)
+	} else if isArea(l) {
 		// A perspective from the centre, softened by the light's size.
 		front, _, _ := areaFrame(l)
 		radius = areaRadius(l)

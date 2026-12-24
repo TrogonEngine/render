@@ -88,6 +88,13 @@ func reflectedLightPixels(t *testing.T, s *stage, native bool) {
 			t.Errorf("light %v facing %v away %v", kind, on, off)
 		}
 	}
+	// A tube shines all around: only out of range is it gone.
+	l.Type, l.Height = gfx.LightTube, .1
+	on := draw()
+	l.Range = .1
+	if off := draw(); int(on.R)-int(off.R) < 70 {
+		t.Errorf("tube in range %v, out of range %v", on, off)
+	}
 	p.Lights = nil
 	p.Environment.Irradiance = &gfx.IrradianceVolume{
 		Min: mgl32.Vec3{-3, -3, 4}, Max: mgl32.Vec3{3, 3, 10}, Res: [3]int{2, 2, 2}, SH: make([][4][3]float32, 8),

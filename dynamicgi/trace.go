@@ -22,12 +22,17 @@ type face struct {
 type emitter struct {
 	gfx.Light
 	range2, outerCos, invSpan float32
-	spread, sides             float32
+	spread, sides             float32 // sides is 3 for a tube, plus the share of its light that leaves its ends
 	dir                       mgl32.Vec3
 }
 
 // lobe is how much of an emitter's light leaves towards -toLight.
 func (l *emitter) lobe(toLight mgl32.Vec3) float32 {
+	if l.sides >= 3 {
+		// A tube along dir shows its side foreshortened, its ends always.
+		c := toLight.Dot(l.dir)
+		return l.sides - 3 + (4-l.sides)*float32(math.Sqrt(float64(max(0, 1-c*c))))
+	}
 	switch l.sides {
 	case 1:
 		return max(0, -toLight.Dot(l.dir))
@@ -39,7 +44,27 @@ func (l *emitter) lobe(toLight mgl32.Vec3) float32 {
 
 func abs(v float32) float32 { return max(v, -v) }
 
-func isArea(t gfx.LightType) bool { return t == gfx.LightRect || t == gfx.LightDisc }
+func isArea(t gfx.LightType) bool {
+	return t == gfx.LightRect || t == gfx.LightDisc || t == gfx.LightTube
+}
+
+// tubeAxis is the direction a tube lies in: a rectangle's right (render's
+// areaFrame).
+func tubeAxis(l *gfx.Light) mgl32.Vec3 {
+	front, up := mgl32.Vec3{0, -1, 0}, l.Up
+	if l.Direction.Len() > 0 {
+		front = l.Direction.Normalize()
+	}
+	side := up.Cross(front)
+	if side.Len() < 1e-6 {
+		up = mgl32.Vec3{0, 1, 0}
+		if abs(front[1]) > .99 {
+			up = mgl32.Vec3{0, 0, 1}
+		}
+		side = up.Cross(front)
+	}
+	return side.Normalize()
+}
 
 func nonnegative(v mgl32.Vec3) bool {
 	return valid(v) && min(v[0], v[1], v[2]) >= 0
@@ -99,6 +124,11 @@ func prepare(surfaces []Surface, lights []gfx.Light) ([]face, []emitter, error) 
 			m.sides = 1
 			if l.TwoSided {
 				m.sides = 2
+			}
+			if l.Type == gfx.LightTube {
+				ends := math.Pi * h * h
+				area := 4*max(w-h, 0)*h + ends
+				m.spread, m.sides, m.dir = area/math.Pi, 3+min(ends/area, .999), tubeAxis(&l)
 			}
 		}
 		if l.Type == gfx.LightPoint && photometry.Pack(&l) != 0 {

@@ -16,13 +16,19 @@ Enable `VirtualSunShadows` to retain four quadrants per sun cascade. Changes inv
 
 Set `temperature` on a scene light or sun to tint its colour by a lamp's colour temperature in kelvin: 1900 for a candle, 2700 for a warm bulb, 4000 for an office tube, 6500 for daylight. Zero leaves the colour alone. The tint has a luminance of 1, so a light keeps its brightness as you warm it. In a packet, multiply the light's `Color` by `gfx.KelvinRGB`.
 
+## Tube lights
+
+A tube light (`gfx.LightTube`, `type: tube` on a scene light) is a glowing capsule: a neon sign, a strip lamp, a sabre. `Width` is its length, along the light's local X, and `Height` is its thickness. `Intensity` is what it sends straight out from its side, so the same tube made longer is not brighter far away. It lights all around, stretches its highlight along its length, and casts shadows from its centre with six faces, as soft as its outline is large. Something close to a long tube therefore has a shadow a little too hard along it.
+
+Reflections and both kinds of probe light take tubes. Water and decals see a two-sided rectangle of the same size, which has no light at its thin edge. Fog leaves tubes out, as it does the other area lights. Draw the glowing tube itself as an emissive mesh.
+
 ## Light channels
 
 Light channels say which lights reach which objects: a hero light that leaves the set alone, or a menu character lit apart from its room. There are eight, one per bit, in `Channels` on `gfx.Instance`, `gfx.Light` and the sun, and in `channels` on their scene components. A light reaches an object when they share a channel. Zero, the default, is every channel.
 
 An object outside a light's channels also casts none of its shadows. Reflections, per-pixel indirect light and the reference tracer light what their rays hit by the same rule. These ignore channels: ray-traced shadows (an object still blocks them), dynamic light probes, contact shadows, fog, water, particles and decals, which every light reaches.
 
-The first frame with a channel builds a second variant of the materials in use, in the background. Until it is ready, every light reaches everything. Scenes that set no channel pay nothing. A shadow map that leaves objects out is culled on the CPU.
+The first frame with a channel or a tube builds a second variant of the materials in use, in the background. Until it is ready, every light reaches everything and a tube shines as a two-sided rectangle. Other scenes pay nothing. A shadow map that leaves objects out is culled on the CPU.
 
 ## Projected light
 

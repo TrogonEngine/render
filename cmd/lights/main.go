@@ -39,6 +39,7 @@ type scene struct {
 }
 
 var scenes = []scene{
+	{name: "03-tubes", frame: tubes},
 	{name: "04-channels", frame: channels},
 	{name: "07-kelvin", frame: kelvin},
 }
@@ -48,6 +49,7 @@ type set struct {
 	r                                 *render.Renderer
 	m                                 testscene.Meshes
 	paint, satin, gloss, metal, stone gfx.MaterialID
+	rod                               gfx.MeshID
 	glow                              map[vec]gfx.MaterialID
 	eye, at                           vec
 	fov                               float32
@@ -60,6 +62,9 @@ func newSet(r *render.Renderer) (*set, error) {
 		return nil, err
 	}
 	if s.m.Sphere, err = r.CreateMesh(testscene.SphereMesh(64, 96)); err != nil {
+		return nil, err
+	}
+	if s.rod, err = r.CreateMesh(rodMesh()); err != nil {
 		return nil, err
 	}
 	for _, m := range []struct {
@@ -149,6 +154,65 @@ func channels(s *set, p *gfx.FramePacket, on bool) {
 			p.Instances[i].Channels = 3
 		}
 	}
+}
+
+// tubes lights a set with three neon tubes, or with the point lights that
+// had to stand in for them.
+func tubes(s *set, p *gfx.FramePacket, on bool) {
+	s.eye, s.at, s.fov = vec{0, 1.9, 6.6}, vec{0, 1.35, -1}, .78
+	s.room(p)
+	s.figure(p, s.metal, vec{.9, .9, .9}, -1.9, -.6)
+	s.figure(p, s.satin, vec{.75, .75, .75}, 0, -.2)
+	s.figure(p, s.gloss, vec{.75, .75, .75}, 1.9, -.6)
+	p.Sun = gfx.DirectionalLight{Color: vec{.015, .015, .02}, Ambient: 1}
+	for _, t := range []struct {
+		at, along, color vec
+		long             float32
+	}{
+		{vec{-3.7, 1.9, -2.2}, vec{0, 1, 0}, vec{1, .12, .35}, 3.2},
+		{vec{0, 3.35, -2.6}, vec{1, 0, 0}, vec{1, .82, .6}, 4.4},
+		{vec{3.7, 1.9, -2.2}, vec{0, 1, 0}, vec{.08, .5, 1}, 3.2},
+	} {
+		const thick = .09
+		half := vec{thick / 2, thick / 2, thick / 2}
+		for i := range half {
+			half[i] += t.along[i] * (t.long - thick) / 2
+		}
+		l := gfx.Light{Position: t.at, Color: t.color, Intensity: 5, Range: 14, Shadows: true, Radius: thick / 2}
+		if on {
+			add(p, s.m.Sphere, s.lamp(t.color.Mul(4)), vec{1, 1, 1}, t.at.Add(t.along.Mul(t.long/2-thick/2)), vec{thick / 2, thick / 2, thick / 2})
+			add(p, s.m.Sphere, s.lamp(t.color.Mul(4)), vec{1, 1, 1}, t.at.Sub(t.along.Mul(t.long/2-thick/2)), vec{thick / 2, thick / 2, thick / 2})
+			add(p, s.rod, s.lamp(t.color.Mul(4)), vec{1, 1, 1}, t.at, vec{1, 1, 1}).Transform = rodAlong(t.at, t.along, t.long-thick, thick/2)
+			l.Type, l.Width, l.Height = gfx.LightTube, t.long, thick
+			// Its right, which the tube lies along, is up x direction.
+			l.Direction = vec{0, 0, 1}
+			l.Up = l.Direction.Cross(t.along)
+		} else {
+			add(p, s.m.Sphere, s.lamp(t.color.Mul(4)), vec{1, 1, 1}, t.at, vec{thick, thick, thick})
+		}
+		p.Lights = append(p.Lights, l)
+	}
+}
+
+// rodAlong places the unit rod, one metre along Y, between two points.
+func rodAlong(at, along vec, long, radius float32) mgl32.Mat4 {
+	return mgl32.Translate3D(at[0], at[1], at[2]).Mul4(mgl32.QuatBetweenVectors(vec{0, 1, 0}, along).Mat4()).Mul4(mgl32.Scale3D(radius, long, radius))
+}
+
+// rodMesh is a cylinder of radius 1 and height 1 without its ends.
+func rodMesh() *gfx.MeshData {
+	m := &gfx.MeshData{Label: "rod"}
+	const n = 24
+	for i := range uint32(n + 1) {
+		sin, cos := math.Sincos(2 * math.Pi * float64(i) / n)
+		x, z := float32(cos), float32(sin)
+		m.Vertices = append(m.Vertices, x, -.5, z, x, 0, z, x, .5, z, x, 0, z)
+		if i < n {
+			a := 2 * i
+			m.Indices = append(m.Indices, a, a+1, a+3, a, a+3, a+2)
+		}
+	}
+	return m
 }
 
 // kelvin hangs six lamps of one strength over a wall, 1900 K to 10000 K.

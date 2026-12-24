@@ -3,7 +3,8 @@
 // A point or spot light, or an area light as a point at its centre (see
 // trace.go's emitter): direction is a spot's or an area light's front;
 // cone x is a spot's 1 / (cos inner - cos outer), y an area light's area
-// over pi, z its sides (0 not an area light, 1 one-sided, 2 two-sided).
+// over pi, z its sides (0 not an area light, 1 one-sided, 2 two-sided,
+// 3 and more a tube along direction).
 struct Lamp {
     position_range2: vec4<f32>,
     color_intensity: vec4<f32>,
@@ -190,6 +191,7 @@ fn direct(accumulated: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, throughput: vec3
         if (l.cone.z > 0.0) {
             let c = -dot(light,l.direction_outer.xyz);
             lobe = select(max(c,0.0), abs(c), l.cone.z > 1.5);
+            if (l.cone.z >= 3.0) { lobe = l.cone.z-3.0 + (4.0-l.cone.z)*sqrt(max(0.0,1.0-c*c)); }
         }
         if (window <= 0.0 || lobe <= 0.0) { continue; }
         let tr = visibility(pos,light,distance,skip);

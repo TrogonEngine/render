@@ -224,6 +224,32 @@ fn area_particle_light(k: u32, world: vec3<f32>, n: vec3<f32>, scatter: f32, spi
     return lights[k].color_shadow.rgb * atten;
 }
 
+#ifdef TROGON_LIGHT_EXTRAS
+// tube_particle_light is the same for the tube light k, whose outline
+// narrows to its round end as it turns towards the particle.
+fn tube_particle_light(k: u32, world: vec3<f32>, n: vec3<f32>, scatter: f32, spin: vec2<f32>) -> vec3<f32> {
+    let at = lights[k].position_range;
+    let to = world - at.xyz;
+    let tube = lights[k].cone;
+    let t = tube_facing(to, tube.xyz, tube.w);
+    let f = t.past / (at.w * at.w);
+    if (f >= 1.0) {
+        return vec3<f32>(0.0);
+    }
+    let away = inverseSqrt(t.past);
+    let side = length(cross(to, tube.xyz)) / (length(tube.xyz) * max(length(to), 1e-4));
+    let straight = max(length(tube.xyz) - tube.w, 0.0);
+    let area = 4.0 * straight * tube.w * side + 3.14159265 * tube.w * tube.w;
+    let window = 1.0 - f * f;
+    var atten = scattered(n, -t.end * away, scatter) * window * window * area / (3.14159265 * max(t.past, 0.04));
+    let slot = lights[k].color_shadow.w;
+    if (atten > 0.0 && slot >= 0.0) {
+        atten = atten * slot_shadow(u32(slot) + local_shadow_face(to, vec4<f32>(0.0), 0.0), world, n, length(to), spin);
+    }
+    return lights[k].color_shadow.rgb * atten;
+}
+#endif
+
 // particle_light is the light a white particle reflects at world.
 fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos: vec2<f32>) -> vec3<f32> {
     var intensity = frame.env.x;
@@ -254,6 +280,13 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
             left--;
             let k = word * 32u + firstTrailingBit(bits);
             let at = lights[k].position_range;
+#ifdef TROGON_LIGHT_EXTRAS
+            if (!shares_channel(light_unshared(k))) { continue; }
+            if (is_tube(lights[k].direction_type.w)) {
+                sum = sum + tube_particle_light(k, world, n, scatter, spin);
+                continue;
+            }
+#endif
             if (lights[k].direction_type.w > 1.5) {
                 sum = sum + area_particle_light(k, world, n, scatter, spin);
                 continue;

@@ -899,6 +899,8 @@ func (p *Plugin) drawLight(e world.Entity) bool {
 		t = gfx.LightRect
 	case 3:
 		t = gfx.LightDisc
+	case 4:
+		t = gfx.LightTube
 	}
 	// An area light faces the entity's -Z, its height along its +Y; its
 	// size is the component's, not scaled by the transform, like Range.
