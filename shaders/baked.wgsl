@@ -20,8 +20,10 @@ fn baked_vertex(at: u32, low: vec3<f32>, size: vec3<f32>, share: f32) -> BakedVe
     let s = select(-1.0, 1.0, n.z >= 0.0);
     let a = -1.0 / (s + n.z);
     let b = n.x * n.y * a;
-    let turn = f32(w.y >> 16u) * (6.2831853 / 65536.0);
-    let t = vec3<f32>(1.0 + s * n.x * n.x * a, s * b, -s * n.x) * cos(turn) + vec3<f32>(b, s + n.y * n.y * a, -n.y) * sin(turn);
+    let turn = f32(w.y >> 16u) * (1.0 / 16384.0);
+    let side = select(turn - 3.0, 1.0 - turn, turn < 2.0);
+    let axes = normalize(vec2<f32>(side, (1.0 - abs(side)) * select(-1.0, 1.0, turn < 2.0)));
+    let t = vec3<f32>(1.0 + s * n.x * n.x * a, s * b, -s * n.x) * axes.x + vec3<f32>(b, s + n.y * n.y * a, -n.y) * axes.y;
     return BakedVertex(p * share, n * share, t * share);
 }
 

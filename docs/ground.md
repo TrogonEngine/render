@@ -18,7 +18,7 @@ The vertex shader reads the two nearest steps of a clip and mixes them, for one 
 
 A vertex takes 12 bytes a step: 16 bits for each axis of the position within the clip's box, and a packed normal and tangent. A figure of 5,000 vertices with 60 steps is 3.6 MB. The data is in a storage buffer, not in a texture. A texture would limit the size to 8192 texels a side, and the exact steps need no filtering.
 
-A mesh has a baked motion or a skin or morph targets, not two of them. Attach a hat or a weapon to a figure by baking it into the mesh. Two clips that differ a lot shrink the limbs while they are mixed, since the positions are mixed and not the joints, so keep such changes short. Ray tracing deforms each play on the CPU, as for a mesh with morph targets on a device without native rays; keep crowds out of it.
+A mesh has a baked motion or a skin or morph targets, not two of them. Attach a hat or a weapon to a figure by baking it into the mesh. Two clips that differ a lot shrink the limbs while they are mixed, since the positions are mixed and not the joints, so keep such changes short. Ray tracing builds the triangles of each play anew, as for a mesh with morph targets, so keep large crowds out of it.
 
 In a scene, `gfx.clip_play` beside a `gfx.mesh_instance` plays clips by name.
 
