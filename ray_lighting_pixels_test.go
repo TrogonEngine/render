@@ -90,6 +90,8 @@ func reflectedLightPixels(t *testing.T, s *stage, native bool) {
 	}
 	// A tube shines all around: only out of range is it gone.
 	l.Type, l.Height = gfx.LightTube, .1
+	draw()
+	waitRayLights(s.r)
 	on := draw()
 	l.Range = .1
 	if off := draw(); int(on.R)-int(off.R) < 70 {

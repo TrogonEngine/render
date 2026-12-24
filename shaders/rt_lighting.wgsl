@@ -7,27 +7,40 @@ var<private> hit_unshared: u32 = 0u;
 
 // Read a hit's roughness and remember its light channels.
 fn take_surface(albedo_w: f32) -> f32 {
-    hit_unshared = u32(albedo_w * 0.5);
-    return albedo_w - 2.0 * f32(hit_unshared);
+    let channels = floor(albedo_w * 0.5);
+#ifdef TROGON_LIGHT_EXTRAS
+    hit_unshared = u32(channels);
+#endif
+    return albedo_w - 2.0 * channels;
 }
 
 fn hit_shares(unshared: u32) -> bool {
+#ifdef TROGON_LIGHT_EXTRAS
     return ((unshared | hit_unshared) & 255u) != 255u;
+#else
+    return true;
+#endif
 }
 
-// A secondary hit can be behind the eye. Test the view's resident light
-// records in world space, including the tail omitted from raster clusters.
 // hit_moon is the second directional light on a ray's hit.
 fn hit_moon(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+#ifdef TROGON_LIGHT_EXTRAS
     let facing = -dot(n, frame.moon_dir.xyz);
     if (facing <= 0.0 || !any(frame.moon_color.rgb > vec3<f32>(0.0)) || !hit_shares(frame.light_extra.z)) {
         return vec3<f32>(0.0);
     }
     return frame.moon_color.rgb * (facing * visibility(p + n * 0.01, -frame.moon_dir.xyz, RT_FAR, false));
+#else
+    return vec3<f32>(0.0);
+#endif
 }
 
+// A secondary hit can be behind the eye. Test the view's resident light
+// records in world space, including the tail omitted from raster clusters.
 fn local_target(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
+#ifdef TROGON_LIGHT_EXTRAS
     if (!hit_shares(u32(fract(rt_lights[k].direction_type.w * 4.0) * 256.0))) { return vec3<f32>(0.0); }
+#endif
     let at = rt_lights[k].position_range;
     let delta = at.xyz - p;
     let d2 = max(dot(delta, delta), 0.0001);
@@ -36,6 +49,7 @@ fn local_target(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32>
     let dir = delta * inverseSqrt(d2);
     var f = d2 / (at.w * at.w);
     var factor = dot(n, dir) / d2;
+#ifdef TROGON_LIGHT_EXTRAS
     if (is_tube(shape.w)) {
         let tube = tube_facing(-delta, rt_lights[k].cone.xyz, rt_lights[k].cone.w);
         f = tube.past / (at.w * at.w);
@@ -44,7 +58,9 @@ fn local_target(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32>
         factor = area_form_factor(plain, area_shape(-delta, tube.right, tube.up, 2u, n, eye), true);
         if (tube.end_radius > 0.0) { factor += area_form_factor(plain, tube_end(tube, n, eye), true); }
         factor = min(factor, 1.0);
-    } else if (kind >= 2u) {
+    } else
+#endif
+    if (kind >= 2u) {
         let front = dot(delta, shape.xyz) < 0.0;
         if (!front && (kind & 1u) == 0u) { return vec3<f32>(0.0); }
         let side = rt_lights[k].cone;

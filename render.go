@@ -397,6 +397,7 @@ type Renderer struct {
 	incomplete bool   // the frame being drawn left something out
 	lastIncomp bool   // the last submitted frame did
 	capsules   capsuleState
+	rayLights  rayLightExtras
 }
 
 var _ gfx.Renderer = (*Renderer)(nil)
@@ -2154,6 +2155,7 @@ func (r *Renderer) Close() error {
 	r.Defer(r.hud.texture.Resource())
 	r.looks.free(r)
 	r.shared.free(r)
+	r.rayLights.free(r)
 	r.neural.free(r)
 	for _, id := range r.reference {
 		r.Defer(id.Resource())

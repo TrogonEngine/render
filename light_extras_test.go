@@ -115,7 +115,8 @@ func TestLightChannelShadows(t *testing.T) {
 // What a mirror shows keeps to the light channels as well: the wall behind
 // the camera takes the red lamp, not the blue one nor the green sun.
 func TestLightChannelReflection(t *testing.T) {
-	p, at := mirrorStage(t)
+	s, at := mirrorStage(t)
+	p := s.p
 	p.Instances[1].Channels = 1
 	lamp := gfx.Light{Position: mgl32.Vec3{0, 0, 4}, Range: 5, Intensity: 8}
 	red, blue := lamp, lamp
@@ -134,7 +135,7 @@ func TestLightChannelReflection(t *testing.T) {
 
 // mirrorStage is a camera before a mirror with a wall, instance 1, behind
 // it. The function draws and returns what the mirror shows of the wall.
-func mirrorStage(t *testing.T) (*gfx.FramePacket, func() [3]byte) {
+func mirrorStage(t *testing.T) (*stage, func() [3]byte) {
 	t.Helper()
 	s := newStage(t, 35, 33, Config{AntiAliasing: AAOff})
 	p := s.p
@@ -150,9 +151,45 @@ func mirrorStage(t *testing.T) (*gfx.FramePacket, func() [3]byte) {
 		{Mesh: cube, Transform: mgl32.Translate3D(0, 0, 7).Mul4(mgl32.Scale3D(3, 3, .1)), Color: white},
 	}
 	p.Sun = gfx.DirectionalLight{}
-	return p, func() [3]byte {
+	return s, func() [3]byte {
 		p.Frame++
-		c := s.draw().NRGBAAt(17, 16)
+		img := s.draw()
+		if s.r.lastIncomp {
+			waitRayLights(s.r)
+			img = s.draw()
+		}
+		c := img.NRGBAAt(17, 16)
 		return [3]byte{c.R, c.G, c.B}
+	}
+}
+
+// waitRayLights waits for the ray programs with the extra lighting: a
+// driver can take longer for its first build of one than draw waits.
+func waitRayLights(r *Renderer) {
+	for i := range r.rayLights {
+		if done := r.rayLights[i].done; done != nil {
+			<-done
+		}
+	}
+}
+
+// Ordinary lights trace with the ordinary ray program. The other is built
+// when a light first needs it, off the frame, and freed with the renderer.
+func TestRayLightVariant(t *testing.T) {
+	s, at := mirrorStage(t)
+	p := s.p
+	r := s.r
+	p.Lights = []gfx.Light{{Position: mgl32.Vec3{0, 0, 4}, Range: 5, Intensity: 8, Color: mgl32.Vec3{1, 1, 1}}}
+	plain := at()
+	if r.rayLights != (rayLightExtras{}) {
+		t.Fatal("an ordinary light builds the extra ray program")
+	}
+	p.Lights[0].Channels = 1
+	if got := at(); got != plain || r.rayLights[0].id == 0 && r.rayLights[1].id == 0 {
+		t.Errorf("a light in channel 1 on a wall in every channel gives %v, want %v from the variant", got, plain)
+	}
+	p.Lights[0].Channels = 0
+	if got := at(); got != plain || r.lightExtras.on {
+		t.Errorf("back in every channel %v, want %v", got, plain)
 	}
 }

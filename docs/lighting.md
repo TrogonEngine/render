@@ -28,7 +28,7 @@ Light channels say which lights reach which objects: a hero light that leaves th
 
 An object outside a light's channels also casts none of its shadows. Reflections, per-pixel indirect light and the reference tracer light what their rays hit by the same rule. These ignore channels: ray-traced shadows (an object still blocks them), dynamic light probes, contact shadows, fog, water, particles and decals, which every light reaches.
 
-The first frame with a channel, a tube, a colour picture or a moon builds a second variant of the materials in use, in the background. Until it is ready, every light reaches everything and a tube shines as a two-sided rectangle. Other scenes pay nothing. A shadow map that leaves objects out is culled on the CPU.
+The first frame with a channel, a tube, a colour picture or a moon builds a second variant of the materials and ray programs in use, in the background. Until it is ready, every light reaches everything and a tube shines as a two-sided rectangle. Other scenes pay nothing. A shadow map that leaves objects out is culled on the CPU.
 
 ## A second sun or a moon
 

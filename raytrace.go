@@ -1055,7 +1055,7 @@ func (p rtPass) Encode(ctx *gfx.PassContext) error {
 	if r.rt.native.active {
 		pipe = r.rt.native.pipe
 	}
-	c.SetPipeline(pipe)
+	c.SetPipeline(r.rayPipeline(pipe, "rt.wgsl", "cs_trace", r.rt.native.active))
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, g)
 	if r.rt.native.active {

@@ -59,7 +59,8 @@ func TestMoon(t *testing.T) {
 
 // Rays see the moon where they hit: the wall that a mirror shows.
 func TestMoonReflection(t *testing.T) {
-	p, at := mirrorStage(t)
+	s, at := mirrorStage(t)
+	p := s.p
 	p.Moon = gfx.DirectionalLight{Direction: mgl32.Vec3{0, -1, 1}, Color: mgl32.Vec3{0, 0, 3}}
 	wantHue(t, "a moonlit wall in the mirror", at(), false, false, true)
 	p.Moon.Direction = mgl32.Vec3{0, -1, -1}

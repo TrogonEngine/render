@@ -58,7 +58,7 @@ func (r *Renderer) referencePipeline(native bool) (gfx.PipelineID, error) {
 	if err != nil {
 		return 0, err
 	}
-	code, err := preprocess(src.text, func(s string) bool { return native && s == "NATIVE_RAYS" })
+	code, err := preprocess(src.text, func(s string) bool { return native && s == "NATIVE_RAYS" || s == lightSwitch })
 	if err != nil {
 		return 0, err
 	}

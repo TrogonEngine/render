@@ -36,6 +36,12 @@ fn pg_cached(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(pg_color(l), 1.0);
 }
 
+#ifdef TROGON_LIGHT_EXTRAS
+const PG_SOURCES: u32 = 3u; // the sun, one lamp and the moon
+#else
+const PG_SOURCES: u32 = 2u;
+#endif
+
 // Sunlight, and one local light picked in proportion to what it would add.
 fn pg_direct(p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, u: vec2<f32>) -> vec3<f32> {
     var chosen = 0u;
@@ -66,7 +72,7 @@ fn pg_direct(p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, u: vec2<f32>) -> vec3<f
 
     var sum = vec3<f32>(0.0);
     // One call site for every shadow ray: some compilers inline each.
-    for (var k = 0u; k < 3u; k++) {
+    for (var k = 0u; k < PG_SOURCES; k++) {
         var light = local;
         var dir = vec3<f32>(0.0, 1.0, 0.0);
         var reach = 0.0;
@@ -77,13 +83,15 @@ fn pg_direct(p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, u: vec2<f32>) -> vec3<f
             light = frame.sun_color.rgb * (nl * cloud_visibility(p));
             dir = normalize(to_sun);
             reach = RT_FAR;
-        } else if (k == 1u) {
+#ifdef TROGON_LIGHT_EXTRAS
+        } else if (k == 2u) {
             // The second directional light.
             let nl = -dot(n, frame.moon_dir.xyz);
             if (nl <= 0.0 || !hit_shares(frame.light_extra.z)) { continue; }
             light = frame.moon_color.rgb * nl;
             dir = -frame.moon_dir.xyz;
             reach = RT_FAR;
+#endif
         } else if (pick > 0.0 && rt_lights[chosen].color_shadow.w >= 0.0) {
             let beam = rt_lights[chosen].position_range.xyz - p;
             let extent = length(beam);
