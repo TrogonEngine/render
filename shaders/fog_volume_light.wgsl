@@ -49,7 +49,7 @@ fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
 #ifdef TROGON_LIGHT_EXTRAS
         if (any(frame.moon_color.rgb > vec3<f32>(0.0))) {
-            light += frame.moon_color.rgb * (0.25 * fog_moon_visibility(p, z) * cell_phase(dot(dir, -frame.moon_dir.xyz), g));
+            light += frame.moon_color.rgb * (0.25 * fog_moon_visibility(p, z) * moon_cloud_visibility(p) * cell_phase(dot(dir, -frame.moon_dir.xyz), g));
         }
 #endif
         if (frame.fog_lamp_count > 0u) { light += 0.25 * local_fog(p, dir, g); }

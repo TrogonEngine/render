@@ -402,6 +402,7 @@ type Renderer struct {
 	capsules   capsuleState
 	air        airState
 	fogVolumes fogState
+	clouds     cloudState
 	rayLights  rayLightExtras
 }
 
@@ -607,6 +608,8 @@ func (r *Renderer) init() error {
 			{passSkyAir, skyAirPass{r}},
 			{gfx.PassSky, skyPass{r}},
 			{passSkyVeil, skyVeilPass{r}},
+			{passClouds, cloudPass{r}},
+			{passCloudDraw, cloudDrawPass{r}},
 			{passFog, fogPass{r}},
 			{passFogDraw, fogDrawPass{r}},
 			{passParticleDepth, particleDepthPass{r}},
@@ -1137,6 +1140,10 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		return err
 	}
 	defer restore()
+	if restore, err = r.beginClouds(p); err != nil {
+		return err
+	}
+	defer restore()
 	r.autoGI.active = false
 	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend.DesktopCompute() {
 		original := p.Environment.Irradiance
@@ -1188,6 +1195,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			r.views[i].path.finish(r.stats.Frames, err == nil && !r.incomplete)
 			r.views[i].caustics.finish(r.stats.Frames, err == nil && !r.incomplete)
 			r.views[i].fogVolumes.finish(r.stats.Frames, err == nil)
+			r.views[i].clouds.finish(r.stats.Frames, err == nil)
 		}
 
 		// A failed or skipped frame submits nothing. Objects it deferred
@@ -1205,7 +1213,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		return err
 	}
 	r.prepareLightExtras(p)
-	r.incomplete = false
+	r.incomplete = r.clouds.making != nil
 	r.dispersion = p.Environment.GlassDispersion
 	r.stats.Lights, r.stats.Morphs = gfx.LightStats{}, gfx.MorphStats{}
 	if r.temporal() {
@@ -1324,6 +1332,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if r.builtins {
 		// Reflection captures and their shadow maps consume LOD commands too.
 		r.resident.levels.dispatch(r)
+		if err := r.shadeClouds(); err != nil {
+			return err
+		}
 		if err := r.prepareEnvironment(p, &captures); err != nil {
 			return err
 		}
@@ -1971,6 +1982,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 	if err := r.prepareFogVolumes(p, v, t, i); err != nil {
 		return err
 	}
+	if err := r.prepareClouds(p, v, t, i); err != nil {
+		return err
+	}
 	if err := r.preparePixelGI(t, i); err != nil {
 		return err
 	}
@@ -2221,6 +2235,7 @@ func (r *Renderer) Close() error {
 	r.decals.free(r)
 	r.capsules.free(r)
 	r.air.free(r)
+	r.clouds.free(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {
 		r.Defer(r.casters.buf.Resource())

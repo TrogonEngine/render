@@ -131,7 +131,7 @@ func (r *Renderer) buildCaustics() error {
 		if err := r.checkWorkgroup("caustics", x, y); err != nil {
 			return err
 		}
-		sh, err := r.rayProgram(file, native, false)
+		sh, err := r.rayProgram(file, native, true) // painted clouds shade the sun
 		if err != nil {
 			return err
 		}

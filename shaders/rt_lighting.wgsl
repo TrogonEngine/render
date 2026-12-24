@@ -29,7 +29,7 @@ fn hit_moon(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if (facing <= 0.0 || !any(frame.moon_color.rgb > vec3<f32>(0.0)) || !hit_shares(frame.light_extra.z)) {
         return vec3<f32>(0.0);
     }
-    return frame.moon_color.rgb * (facing * visibility(p + n * 0.01, -frame.moon_dir.xyz, RT_FAR, false));
+    return frame.moon_color.rgb * (facing * moon_cloud_visibility(p) * visibility(p + n * 0.01, -frame.moon_dir.xyz, RT_FAR, false));
 #else
     return vec3<f32>(0.0);
 #endif

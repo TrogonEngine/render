@@ -345,6 +345,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 	}
 
 	t.fogVolumes.fillFrame(r, v)
+	r.clouds.fillFrame(f)
 	f.Encode(r.frameData[:])
 }
 

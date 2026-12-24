@@ -13,3 +13,5 @@
 @group(1) @binding(10) var<storage,read> ltc_table: array<vec4<u32>>;
 // The fog volumes' light and transmittance from the camera (fog_grid.wgsl).
 @group(1) @binding(11) var fog_atlas: texture_2d<f32>;
+// The shadow of painted clouds (cloud_shadow.wgsl).
+@group(1) @binding(12) var cloud_shade_map: texture_2d<f32>;

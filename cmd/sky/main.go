@@ -43,6 +43,7 @@ type shot func(s *set, p *gfx.FramePacket, on bool)
 var scenes = []scene{
 	{"01-atmosphere", 2, nil, []shot{airShot(-1), airShot(0), airShot(1), airShot(2), airShot(3), airShot(4)}},
 	{"02-fog-volumes", 2, nil, []shot{fogShot(0), fogShot(1), fogShot(2), fogShot(3)}},
+	{"03-cloud-map", 2, nil, []shot{cloudShot(0), cloudShot(1), cloudShot(2), cloudShot(3), cloudShot(4), cloudShot(5)}},
 }
 
 // airShot is the bay under the physical atmosphere at some hour, or for -1
@@ -150,6 +151,85 @@ func fogShot(which int) shot {
 		}
 		if !on {
 			p.FogVolumes = nil
+		}
+	}
+}
+
+// weather paints a sky: heaps all over, a front of towers with rain to the
+// north, a sheet to the east and ice above the rest.
+func weather(kind int) *gfx.CloudMap {
+	const n = 256
+	m := gfx.NewCloudMap(n, n)
+	put := func(x, z, r float64, t gfx.CloudTexel, strength float32) {
+		m.Paint(float32(x/40000+.5), float32(z/40000+.5), float32(r/40000), t, strength)
+	}
+	heap := gfx.CloudTexel{Coverage: .75, Type: gfx.CloudCumulus, Height: .55}
+	switch kind {
+	case 0: // fair
+		for i := range 260 {
+			put(-20000+40000*hash(i, 51), -20000+40000*hash(i, 52), 900+1900*hash(i, 53), heap, float32(.4+.6*hash(i, 54)))
+		}
+	case 1: // a thunderstorm over the bay
+		for i := range 90 {
+			put(-20000+40000*hash(i, 51), -20000+40000*hash(i, 52), 900+1700*hash(i, 53), heap, float32(.3+.5*hash(i, 54)))
+		}
+		for i := range 10 {
+			put(-2500+5200*hash(i, 55), -13500+3500*hash(i, 56), 2600+2200*hash(i, 57), gfx.CloudTexel{Coverage: 1, Type: gfx.CloudCumulonimbus, Height: 1}, .9)
+		}
+		for i := range 3 {
+			put(-1500+1900*float64(i), -12200-700*float64(i), 2300, gfx.CloudTexel{Coverage: 1, Type: gfx.CloudCumulonimbus, Height: 1, Rain: 1}, 1)
+		}
+	case 2: // ice, and a broken sheet
+		for i := range 200 {
+			put(-20000+40000*hash(i, 61), -20000+40000*hash(i, 62), 3000+4000*hash(i, 63), gfx.CloudTexel{Coverage: .6, Type: gfx.CloudCirrus, Height: .8}, .5)
+		}
+	case 3: // a sheet of stratus
+		for i := range 300 {
+			put(-20000+40000*hash(i, 61), -20000+40000*hash(i, 62), 2500+3000*hash(i, 63), gfx.CloudTexel{Coverage: .72, Type: gfx.CloudStratus, Height: 1}, .6)
+		}
+	}
+	return m
+}
+
+var skies = [4]*gfx.CloudMap{weather(0), weather(1), weather(2), weather(3)}
+
+// cloudShot: fair weather without and with clouds, a storm at sunset, ice at
+// dusk, above a sheet, and heaps by moonlight.
+func cloudShot(which int) shot {
+	return func(s *set, p *gfx.FramePacket, on bool) {
+		s.bay(p)
+		p.Environment.Air = gfx.Air{Density: 1, Haze: 1}
+		p.Environment.Daylight.StarAngle = .6
+		p.Environment.Fog = gfx.VolumetricFog{}
+		c := &p.Environment.CloudCover
+		*c = gfx.CloudCover{Map: skies[0], Size: mgl32.Vec2{40000, 40000}, Repeat: true, Offset: mgl32.Vec2{float32(12 * s.seconds), float32(4 * s.seconds)}, Churn: float32(1.5 * s.seconds)}
+		s.eye, s.at, s.fov = vec{-60, 34, 60}, vec{0, 70, -160}, 1.05
+		sun := func(azimuth, elevation float64) {
+			p.Sun = gfx.DirectionalLight{Direction: light(azimuth, elevation), Color: vec{2.6, 2.5, 2.4}, Shadows: true, ShadowDistance: 260}
+		}
+		switch which {
+		case 0, 1:
+			sun(75, 48)
+			on = on && which == 1
+		case 2:
+			c.Map = skies[1]
+			sun(115, 5)
+			p.Environment.Exposure = 1.6
+		case 3:
+			c.Map = skies[2]
+			sun(35, 1.5)
+			p.Environment.Exposure = 2.6
+		case 4:
+			c.Map = skies[0]
+			sun(60, 22)
+			s.eye, s.at = vec{0, 4200, 4000}, vec{0, 2700, -4000}
+		case 5:
+			sun(200, -40)
+			p.Moon = gfx.DirectionalLight{Direction: light(20, 32), Color: vec{.05, .06, .08}, Shadows: true, ShadowDistance: 260}
+			p.Environment.Exposure = 7
+		}
+		if !on {
+			c.Map = nil
 		}
 	}
 }

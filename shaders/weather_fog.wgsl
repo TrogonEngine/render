@@ -348,7 +348,7 @@ fn atmosphere(uv: vec2<f32>, depth: f32,jitter:f32) -> vec4<f32> {
         let through = exp(-density * stride);
 #ifdef TROGON_LIGHT_EXTRAS
         if (moonlit) {
-            let open = fog_moon_visibility(p, view_depth);
+            let open = fog_moon_visibility(p, view_depth) * moon_cloud_visibility(p);
             var glow = moonlight;
             if (in_beam) { glow += frame.moon_color.rgb * moon_beam * (1.0 - smoothstep(0.63 * range, range, view_depth)); }
             source += open * glow;

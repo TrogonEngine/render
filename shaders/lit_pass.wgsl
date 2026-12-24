@@ -26,3 +26,5 @@
 // Projector maps follow the LTC entries. Ground columns occupy the tail
 // starting at frame.ground_offset, keeping skinned morphs at eight buffers.
 @group(1) @binding(13) var<storage, read> ltc_table: array<vec4<u32>>;
+// The shadow of painted clouds (cloud_shadow.wgsl).
+@group(1) @binding(14) var cloud_shade_map: texture_2d<f32>;

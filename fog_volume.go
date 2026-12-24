@@ -78,6 +78,17 @@ type fogCamera struct {
 	reach  float32
 }
 
+// before returns the camera of the frame before this one, for points around
+// the present origin.
+func (l *fogCamera) before(v *gfx.View, frame uint64) (clip mgl32.Mat4, eye mgl32.Vec3, ok bool) {
+	if l.frame == 0 || l.frame+1 != frame || v.Lens.Cut {
+		return clip, eye, false
+	}
+	o := v.Lens.Origin
+	shift := mgl32.Vec3{float32(o[0] - l.origin[0]), float32(o[1] - l.origin[1]), float32(o[2] - l.origin[2])}
+	return l.clip.Mul4(mgl32.Translate3D(shift[0], shift[1], shift[2])), l.eye.Sub(shift), true
+}
+
 func fogVolumeKey() gfx.PipelineKey {
 	k := fullscreenKey(fogVolumeShader, 0, hdrFormat)
 	k.Blend = gfx.BlendAdditive
@@ -375,11 +386,8 @@ func (g *fogTargets) fillFrame(r *Renderer, v *gfx.View) {
 	f.FogAmbient = s.light.Vec4(min(max(r.fogVolumes.anisotropy, -.9), .9))
 	// The first frame of a sequence is sampled in the middle of its cells.
 	f.FogShift = mgl32.Vec4{.5, .5, .5}
-	if l := &g.last; l.frame != 0 && l.frame+1 == frame && !v.Lens.Cut && l.reach == s.reach {
-		o := v.Lens.Origin
-		shift := mgl32.Vec3{float32(o[0] - l.origin[0]), float32(o[1] - l.origin[1]), float32(o[2] - l.origin[2])}
-		f.FogPrior = l.clip.Mul4(mgl32.Translate3D(shift[0], shift[1], shift[2]))
-		f.FogPriorEye = l.eye.Sub(shift).Vec4(0)
+	if clip, eye, ok := g.last.before(v, frame); ok && g.last.reach == s.reach {
+		f.FogPrior, f.FogPriorEye = clip, eye.Vec4(0)
 		f.FogGrid[3], f.FogShift = .9, fogShift(frame)
 	}
 }

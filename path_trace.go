@@ -145,7 +145,7 @@ func (r *Renderer) buildPath(neural bool) error {
 		if err := r.checkWorkgroup("traced lighting", 8, 8); err != nil {
 			return err
 		}
-		sh, err := r.rayProgram("path_trace.wgsl", native, false)
+		sh, err := r.rayProgram("path_trace.wgsl", native, true)
 		if err != nil {
 			return err
 		}
@@ -756,7 +756,7 @@ func (r *Renderer) traceGroup(t *viewTargets, slots *[2]rayTraceGroup, surface g
 	if err != nil {
 		return 0, err
 	}
-	b := rtComputeBindings{RtPreviousHdr: surface, RtPreviousDepth: r.shared.whiteLinear, RtPreviousRefl: r.shared.whiteLinear,
+	b := rtComputeBindings{CloudShadeMap: r.cloudShade(), RtPreviousHdr: surface, RtPreviousDepth: r.shared.whiteLinear, RtPreviousRefl: r.shared.whiteLinear,
 		RtLights: lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris,
 		TlasNodes: s.tlasNodes, RtInstances: s.instances, RtOut: out, RtIrradiance: r.shared.envSpec, RtSampler: r.shared.clampSampler}
 	id, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "light.trace", Layout: r.lay.rtCompute, Entries: b.entries()})

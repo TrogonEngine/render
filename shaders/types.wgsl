@@ -133,6 +133,8 @@ struct Frame {
     fog_shift: vec4<f32>, // where in its cell the grid is sampled, 0 to 1 per axis
     fog_prior: mat4x4<f32>, // world to the clip space of the grid of the last frame
     fog_prior_eye: vec4<f32>, // its camera
+    cloud_shade: vec4<f32>, // painted clouds' shadow: x and z of its middle, height of its plane, 1 over how high the clouds reach above it
+    cloud_shade_look: vec4<f32>, // half the width that has the finest detail, strength for the sun and the moon, 1 when there are any
 };
 
 // A material's parameters: bind group 2.
@@ -271,6 +273,24 @@ struct ShadowFace {
 };
 struct ShadowTable {
     faces: array<ShadowFace,96>,
+};
+
+// Painted clouds (cloud_cover.go).
+struct CloudSky {
+    place: vec4<f32>,     // x and z of the map's corner, 1 over its size
+    layer: vec4<f32>,     // base, thickness, extinction per metre, 1 over the size of the noise
+    drift: vec4<f32>,     // x and z of the noise, churn, 1 when the map repeats
+    look: vec4<f32>,      // distance, 1 over twice the planet's radius, 1 with rain, 1 with cirrus
+    sun_low: vec4<f32>,   // sunlight at the base, w weight of the last frame
+    sun_high: vec4<f32>,  // and at the top, w most steps along a ray
+    sun_dir: vec4<f32>,   // toward it, w 1 when the table of the air is there
+    moon_light: vec4<f32>, // w scale of the air's light
+    moon_dir: vec4<f32>,  // w noise of this frame
+    sky: vec4<f32>,       // light from above, w half the width of the shadow's finest part
+    ground: vec4<f32>,    // and from below, w the width of a pixel a metre away
+    eye: vec4<f32>,       // w brightness of all of it
+    shade: vec4<f32>,     // x and z of the middle of the shadow, how far the clouds moved since the last frame
+    prior: mat4x4<f32>,   // world to clip space of the last frame
 };
 
 // A patch of fog (fog_volume.go).

@@ -30,3 +30,18 @@ The tables, the sky and the veil took 0.1 ms at 1920x1080 on an RTX 3070 Ti. Mou
 The fog is worked out on a grid of 160 by 90 by 64 cells that grow with distance. A cell is about a tenth as deep as it is far away. An edge or a cloud smaller than a cell is blurred, and the shadow of a thin post far away is lost. The light of the last frames is blended in, so a light that goes out fades from the fog over some ten frames.
 
 28 volumes took 0.3 ms at 1920x1080 on an RTX 3070 Ti, most of it the same for one volume. The grid takes 30 MB per view from the first volume on. Reflections, ray-traced or not, do not show the volumes. A sun with ray-traced shadows lights them without shadows. Water and materials with a shader of their own are drawn over them without fog.
+
+## Painted clouds
+
+`Environment.CloudCover` draws clouds where a `gfx.CloudMap` says. A texel holds coverage, type, height and rain, and the map covers `Size` metres of the world. Paint it from code with `Paint`, fill `Texels` yourself, or read a picture with `gfx.CloudMapFromImage`: red is coverage, green type, blue height, and transparent pixels are wet. Raise `Version` after a change. Paint type and height a little past the edge of the coverage in a picture, as they are blended between texels.
+
+- Types run from `CloudStratus` over `CloudCumulus` and `CloudCumulonimbus` to `CloudCirrus`. The first three fill the layer from `Base` up, each as high as its type and the height of the texel allow. Cirrus is a thin sheet above them.
+- The sun, the moon and the sky light the clouds, with the colours that the physical sky gives them at their height. They stay lit after sunset on the ground.
+- Their shadow falls on everything that the sun or the moon lights: surfaces, water, particles, both kinds of fog and the hits of rays. `Shadow` weakens it.
+- Reflections, ambient light and rays that miss the scene see the clouds in the capture of the sky. It is taken again when they have moved by some 60 metres.
+- Rain hangs under the clouds as grey shafts. `CloudCover.At` tells a game how hard it rains at a place, for drops, puddles and sounds.
+- Pass the wind's velocity times the time as `Offset`, and a slow count of metres as `Churn`.
+
+With a map set, the frame's `Clouds` layer is not drawn. Without one it looks as it always did.
+
+The clouds took 0.4 to 0.5 ms at 1920x1080 on an RTX 3070 Ti, and their noise takes 11 MB. They are marched at half the resolution and gather detail over some ten frames, so a very fast flight through them looks soft. Orthographic views do not show them. The low preset takes half the steps.
