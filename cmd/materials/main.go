@@ -42,6 +42,7 @@ type scene struct {
 
 var scenes = []scene{
 	{name: "01-glints", setup: (*set).flakes, frame: sparkles},
+	{name: "02-displacement", setup: (*set).cobbles, frame: courtyard},
 	{name: "03-interior-day", setup: (*set).rooms, frame: street(1)},
 	{name: "03-interior-dusk", setup: (*set).rooms, frame: street(.12)},
 	{name: "03-interior-night", setup: (*set).rooms, frame: street(0)},

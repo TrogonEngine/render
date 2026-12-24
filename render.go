@@ -242,6 +242,11 @@ type Config struct {
 	// built, what needs them is left out and the frame is not settled.
 	// PrewarmBuiltins builds them at once either way.
 	NoBackgroundPrewarm bool
+	// DisplacementTriangles is the most triangles that all displaced
+	// surfaces of a frame are cut into ([gfx.SurfaceGraph.Displacement]);
+	// over it, they are cut more coarsely. Zero is DefaultDisplacementTriangles
+	// and a negative value draws them flat. A triangle takes about 40 bytes.
+	DisplacementTriangles int
 }
 
 type mesh struct {
@@ -321,6 +326,7 @@ type Renderer struct {
 	morphs                    morphs
 	extras                    vertexExtras
 	lightExtras               lightExtras
+	displaced                 displacements
 	moon                      moonShadows
 	cull                      cullState   // cluster culling
 	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
@@ -825,6 +831,11 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 		usage |= gfx.BufferStorage
 	}
 	vertex := gfx.BufferDesc{Label: m.Label + ".vertices", Size: uint64(len(vb)), Usage: usage, Tag: gfx.MemMesh}
+	source := gfx.BufferUsage(0)
+	if !dynamic && r.dev.Caps().Backend.DesktopCompute() {
+		source = gfx.BufferCopySrc // displacement reads its meshes back once
+		vertex.Usage |= source
+	}
 	stream := dynamic && r.dev.Caps().Backend.DesktopCompute()
 	if stream {
 		vertex.Usage |= gfx.BufferStorage
@@ -843,7 +854,7 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 		return err
 	}
 	if msh.ibuf, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: m.Label + ".indices", Size: uint64(len(ib)),
-		Usage: gfx.BufferIndex | gfx.BufferCopyDst, Tag: gfx.MemMesh}); err != nil {
+		Usage: gfx.BufferIndex | gfx.BufferCopyDst | source, Tag: gfx.MemMesh}); err != nil {
 		_ = r.dev.Release(msh.vbuf.Resource())
 		return err
 	}
@@ -954,6 +965,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	delete(r.autoGI.live, id)
 	r.rt.native.removeMesh(r, id)
 	r.rt.removeMesh(id)
+	r.displaced.removeMesh(r, id)
 	r.motion.removeMesh(r, id)
 	r.cull.removeMesh(id)
 	r.Defer(vb.Resource())
@@ -1201,6 +1213,20 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	r.shadowCache.exhausted = false
 	r.shadowCache.beginPageChanges(r, p)
 	r.shadowCache.beginWind(r)
+	if r.displaced.used {
+		given := p.Instances
+		moved, e := r.displaced.prepare(r, p)
+		if e != nil {
+			return fmt.Errorf("render: displacement: %w", e)
+		}
+		if moved != nil {
+			// Displaced instances draw meshes of their own. The records kept
+			// for the packet do not describe those, so nothing is reused.
+			p.Instances, revision = moved, 0
+			r.useScene(nil)
+			defer func() { p.Instances = given }()
+		}
+	}
 	reuse := r.resident.begin(r, p, revision)
 	if reuse && r.scenes.needsLayout() {
 		r.scenes.layout.begin(r, p)
@@ -2159,6 +2185,7 @@ func (r *Renderer) Close() error {
 		errs = append(errs, r.fidelity.close())
 		r.fidelity = nil
 	}
+	r.displaced.free(r)
 	r.live.free(r)
 	r.portals.free(r)
 	r.outlines.release(r)

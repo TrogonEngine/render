@@ -121,6 +121,30 @@ The flakes follow the roughness of the material, and their light adds up to the 
 
 The sun, the moon, point lights and spot lights make sparkles. Area lights, the sky and ray-traced reflections stay smooth. With `Anisotropy`, only the round part of the highlight sparkles. It costs about 0.8 ms at 1920 by 1080 with half of the screen covered and one light; every other light on those pixels adds to it.
 
+## Displacement
+
+`SurfaceGraph.Displacement` moves the surface along its normal by a height map. Unlike `Parallax`, the outline, the shadows and the depth follow.
+
+```go
+cobbles.Textures.MetallicRoughness = heightAndRoughness // height in red
+cobbles.Surface = &gfx.SurfaceGraph{Displacement: .06, Midlevel: .1}
+```
+
+`Displacement` is the distance between black and white in the mesh's own units, before the instance's scale. The height `Midlevel` stays in place. Give the material a normal map as well: it holds the details that are smaller than a triangle. Without one, the light follows the slope of the height map.
+
+WebGPU has no tessellation stage, so a compute pass cuts the mesh into triangles of about six pixels on the screen, at most two texels wide at the finest. Every camera of the frame counts. Edges outside the picture get a quarter of the detail, for shadows. When the relief is under half a pixel, the mesh is drawn as it is. The cuts leave no gaps at hard edges or texture seams.
+
+`Config.DisplacementTriangles` limits the triangles of all displaced surfaces in a frame, one million by default. Each takes about 40 bytes. `Stats().Displacement` counts them. A floor of 9 by 9 metres that fills the picture uses 0.9 million triangles. While the camera moves, it costs about 1.4 ms on the CPU and 0.6 ms on the GPU. A still camera reuses the cut, and then the scene of `go run ./cmd/materials -out captures -scene displacement` takes 0.9 ms more than flat at 1920 by 1080.
+
+The limits:
+
+- It needs Vulkan, DirectX 12 or Metal. Elsewhere, and on skinned, morphed or animated meshes, the surface stays flat.
+- The first frame with a mesh reads it back from the GPU, which waits for the GPU once. Draw it once while the level loads.
+- It needs plain UVs: no triplanar or stochastic mapping.
+- Ray tracing sees the flat mesh at the lowest place of the relief. A stone gets no ray-traced shadow from its neighbour, but a shadow map does give one.
+- A scene with a displaced surface packs all its instances again in every frame it draws.
+- Physics does not see the relief.
+
 ## Rooms behind windows
 
 `SurfaceGraph.Interior` shows rooms behind the windows of a flat facade. The facade is one quad. Each room has walls, furniture, a lamp and perhaps curtains, and moves correctly behind the glass as the eye moves.

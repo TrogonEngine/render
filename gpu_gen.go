@@ -67,6 +67,106 @@ func (s *gpuClusterLight) Encode(b []byte) {
 	}
 }
 
+// gpuDisplace is WGSL struct Displace (displace.wgsl:12).
+type gpuDisplace struct {
+	Size   [4]uint32
+	Height mgl32.Vec4
+}
+
+// gpuDisplaceSize is the size of Displace in bytes.
+const gpuDisplaceSize = 32
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuDisplaceSize bytes; padding is left as it is.
+func (s *gpuDisplace) Encode(b []byte) {
+	_ = b[gpuDisplaceSize-1]
+	for i := range 4 {
+		putU32(b[0+i*4:], (s.Size[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Height[i]))
+	}
+}
+
+// gpuDisplacedFace is WGSL struct DisplacedFace (displace.wgsl:19).
+type gpuDisplacedFace struct {
+	Corner [3]uint32
+	Flags  uint32
+	Weld   [3]uint32
+	Pad    uint32
+	Seam   [3]mgl32.Vec4
+}
+
+// gpuDisplacedFaceSize is the size of DisplacedFace in bytes.
+const gpuDisplacedFaceSize = 80
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuDisplacedFaceSize bytes; padding is left as it is.
+func (s *gpuDisplacedFace) Encode(b []byte) {
+	_ = b[gpuDisplacedFaceSize-1]
+	for i := range 3 {
+		putU32(b[0+i*4:], (s.Corner[i]))
+	}
+	putU32(b[12:], s.Flags)
+	for i := range 3 {
+		putU32(b[16+i*4:], (s.Weld[i]))
+	}
+	putU32(b[28:], s.Pad)
+	for i1 := range 3 {
+		for i := range 4 {
+			putF32(b[32+i1*16+i*4:], (s.Seam[i1][i]))
+		}
+	}
+}
+
+// gpuDisplacedPoint is WGSL struct DisplacedPoint (displace.wgsl:27).
+type gpuDisplacedPoint struct {
+	Normal mgl32.Vec3
+	Pad    float32
+	Uv     mgl32.Vec2
+	Pad1   mgl32.Vec2
+}
+
+// gpuDisplacedPointSize is the size of DisplacedPoint in bytes.
+const gpuDisplacedPointSize = 32
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuDisplacedPointSize bytes; padding is left as it is.
+func (s *gpuDisplacedPoint) Encode(b []byte) {
+	_ = b[gpuDisplacedPointSize-1]
+	for i := range 3 {
+		putF32(b[0+i*4:], (s.Normal[i]))
+	}
+	putF32(b[12:], s.Pad)
+	for i := range 2 {
+		putF32(b[16+i*4:], (s.Uv[i]))
+	}
+	for i := range 2 {
+		putF32(b[24+i*4:], (s.Pad1[i]))
+	}
+}
+
+// gpuDisplaceJob is WGSL struct DisplaceJob (displace.wgsl:34).
+type gpuDisplaceJob struct {
+	Vertex   uint32
+	Triangle uint32
+	Face     uint32
+	Levels   uint32
+	Ends     uint32
+	Sides    uint32
+}
+
+// gpuDisplaceJobSize is the size of DisplaceJob in bytes.
+const gpuDisplaceJobSize = 24
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuDisplaceJobSize bytes; padding is left as it is.
+func (s *gpuDisplaceJob) Encode(b []byte) {
+	_ = b[gpuDisplaceJobSize-1]
+	putU32(b[0:], s.Vertex)
+	putU32(b[4:], s.Triangle)
+	putU32(b[8:], s.Face)
+	putU32(b[12:], s.Levels)
+	putU32(b[16:], s.Ends)
+	putU32(b[20:], s.Sides)
+}
+
 // gpuEmitterData is WGSL struct EmitterData (effect_compute.wgsl:2).
 type gpuEmitterData struct {
 	Source   mgl32.Vec4
@@ -1270,6 +1370,31 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "span_min", Offset: 48, Size: 16},
 			{Name: "span_max", Offset: 64, Size: 16},
 		}},
+		{Name: "Displace", Size: 32, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "size", Offset: 0, Size: 16},
+			{Name: "height", Offset: 16, Size: 16},
+		}},
+		{Name: "DisplacedFace", Size: 80, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "corner", Offset: 0, Size: 12},
+			{Name: "flags", Offset: 12, Size: 4},
+			{Name: "weld", Offset: 16, Size: 12},
+			{Name: "pad", Offset: 28, Size: 4},
+			{Name: "seam", Offset: 32, Size: 48},
+		}},
+		{Name: "DisplacedPoint", Size: 32, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "normal", Offset: 0, Size: 12},
+			{Name: "pad", Offset: 12, Size: 4},
+			{Name: "uv", Offset: 16, Size: 8},
+			{Name: "pad1", Offset: 24, Size: 8},
+		}},
+		{Name: "DisplaceJob", Size: 24, Align: 4, Fields: []wgsl.FieldLayout{
+			{Name: "vertex", Offset: 0, Size: 4},
+			{Name: "triangle", Offset: 4, Size: 4},
+			{Name: "face", Offset: 8, Size: 4},
+			{Name: "levels", Offset: 12, Size: 4},
+			{Name: "ends", Offset: 16, Size: 4},
+			{Name: "sides", Offset: 20, Size: 4},
+		}},
 		{Name: "EmitterData", Size: 304, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "source", Offset: 0, Size: 16},
 			{Name: "spread", Offset: 16, Size: 16},
@@ -1850,6 +1975,52 @@ func (r *decalPassBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Texture: r.DecalDepth},
 		{Binding: 1, Texture: r.ReceiverDepth},
+	}
+}
+
+// groupDisplace is the bind group displace.wgsl declares its bindings in.
+const groupDisplace = 0
+
+// layoutDisplace is the layout of the bindings declared in displace.wgsl.
+func layoutDisplace() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "displace", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 32},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 4, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 5, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 6, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 7, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 8, Visibility: gfx.StageVertex | gfx.StageFragment | gfx.StageCompute, Type: gfx.BindingSampler},
+	}}
+}
+
+// displaceBindings are the resources of the bindings declared in displace.wgsl.
+type displaceBindings struct {
+	Displace      gfx.BufferID  // @binding(0) displace: Displace
+	Base          gfx.BufferID  // @binding(1) base: array<u32, 0>
+	Faces         gfx.BufferID  // @binding(2) faces: array<DisplacedFace, 0>
+	Welds         gfx.BufferID  // @binding(3) welds: array<DisplacedPoint, 0>
+	Jobs          gfx.BufferID  // @binding(4) jobs: array<DisplaceJob, 0>
+	Vertices      gfx.BufferID  // @binding(5) vertices: array<u32, 0>
+	Indices       gfx.BufferID  // @binding(6) indices: array<u32, 0>
+	HeightTex     gfx.TextureID // @binding(7) height_tex: texture_2d<f32>
+	HeightSampler gfx.SamplerID // @binding(8) height_sampler: sampler
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *displaceBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Displace, Size: 32},
+		{Binding: 1, Buffer: r.Base, Size: 0},
+		{Binding: 2, Buffer: r.Faces, Size: 0},
+		{Binding: 3, Buffer: r.Welds, Size: 0},
+		{Binding: 4, Buffer: r.Jobs, Size: 0},
+		{Binding: 5, Buffer: r.Vertices, Size: 0},
+		{Binding: 6, Buffer: r.Indices, Size: 0},
+		{Binding: 7, Texture: r.HeightTex},
+		{Binding: 8, Sampler: r.HeightSampler},
 	}
 }
 
