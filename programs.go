@@ -163,16 +163,16 @@ func meshVertexLayout() []gfx.VertexBufferLayout {
 // layouts are the renderer's bind-group layouts, made from the generated
 // descriptions.
 type layouts struct {
-	airFilterPass, temporalPass                                                   gfx.BindGroupLayoutID
-	airSamples                                                                    gfx.BindGroupLayoutID
-	skin                                                                          gfx.BindGroupLayoutID
-	morph, skinMorph                                                              gfx.BindGroupLayoutID // created with the first mesh that has targets
-	frame, litPass, material, shadowPass, aoPass, postPass, envPass, bloomPass    gfx.BindGroupLayoutID
-	caustics, causticsDraw                                                        gfx.BindGroupLayoutID
-	path, pathResolve, pixelGI, rtCompute, rtResolvePass, cullCompute             gfx.BindGroupLayoutID
-	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass, outlinePass      gfx.BindGroupLayoutID
-	particleLook, particleScene                                                   gfx.BindGroupLayoutID
-	skyAir, skyAirDepth, fogVolume, cloudPass, cloudDepth, opticsPass, auroraPass gfx.BindGroupLayoutID
+	airFilterPass, temporalPass                                                               gfx.BindGroupLayoutID
+	airSamples                                                                                gfx.BindGroupLayoutID
+	skin                                                                                      gfx.BindGroupLayoutID
+	morph, skinMorph                                                                          gfx.BindGroupLayoutID // created with the first mesh that has targets
+	frame, litPass, material, shadowPass, aoPass, postPass, envPass, bloomPass                gfx.BindGroupLayoutID
+	caustics, causticsDraw                                                                    gfx.BindGroupLayoutID
+	path, pathResolve, pixelGI, rtCompute, rtResolvePass, cullCompute                         gfx.BindGroupLayoutID
+	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass, outlinePass                  gfx.BindGroupLayoutID
+	particleLook, particleScene                                                               gfx.BindGroupLayoutID
+	skyAir, skyAirDepth, fogVolume, cloudPass, cloudDepth, opticsPass, auroraPass, layersPass gfx.BindGroupLayoutID
 }
 
 func (l *layouts) create(dev gfx.Device) error {
@@ -187,7 +187,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
 		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()}, {&l.outlinePass, layoutOutlinePass()},
 		{&l.particleLook, layoutParticleLook()}, {&l.particleScene, layoutParticleScene()},
-		{&l.skyAir, layoutSkyAirPass()}, {&l.skyAirDepth, layoutSkyAirDepth()}, {&l.fogVolume, layoutFogVolumePass()}, {&l.cloudPass, layoutCloudPass()}, {&l.cloudDepth, layoutCloudDepth()}, {&l.opticsPass, layoutOpticsPass()}, {&l.auroraPass, layoutAuroraPass()},
+		{&l.skyAir, layoutSkyAirPass()}, {&l.skyAirDepth, layoutSkyAirDepth()}, {&l.fogVolume, layoutFogVolumePass()}, {&l.cloudPass, layoutCloudPass()}, {&l.cloudDepth, layoutCloudDepth()}, {&l.opticsPass, layoutOpticsPass()}, {&l.auroraPass, layoutAuroraPass()}, {&l.layersPass, layoutLayersPass()},
 	} {
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
@@ -198,7 +198,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene, &l.skyAir, &l.skyAirDepth, &l.fogVolume, &l.cloudPass, &l.cloudDepth, &l.opticsPass, &l.auroraPass} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene, &l.skyAir, &l.skyAirDepth, &l.fogVolume, &l.cloudPass, &l.cloudDepth, &l.opticsPass, &l.auroraPass, &l.layersPass} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -270,7 +270,7 @@ func builtinPrograms() []builtinProgram {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}
 		}, false, nil},
 		{layerShader, "temporal_layers.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
-			return []gfx.BindGroupLayoutID{l.frame, l.postPass, l.postPass}
+			return []gfx.BindGroupLayoutID{l.frame, l.layersPass, l.layersPass}
 		}, false, []string{"COMPOSE", "DUAL", "RESET_LAYER", "MERGE_MOTION", "EXTRA_PAIR"}},
 		{opticalShader, "optical.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame, l.postPass}

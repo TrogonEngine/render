@@ -24,7 +24,7 @@ fn optics_spread(row: i32, angle: f32) -> vec3<f32> {
 fn optics_lit(p: vec3<f32>, toward: vec3<f32>) -> vec2<f32> {
     let at = p.xz + toward.xz / max(toward.y, 0.06) * max(optics.eye.w - p.y, 0.0);
     let q = (at - optics.shade.xy) / optics.shade.z;
-    return textureSampleLevel(optics_shade, optics_clamp, q / (1.0 + abs(q)) * 0.5 + 0.5, 0.0).rg;
+    return textureSampleLevel(optics_shade, optics_clamp, q / (1.0 + abs(q)) * 0.5 + 0.5, 0.0).ba;
 }
 
 fn rainbow(dir: vec3<f32>, limit: f32) -> vec3<f32> {

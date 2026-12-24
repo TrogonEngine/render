@@ -66,17 +66,21 @@ fn aurora_light(dir: vec3<f32>) -> vec3<f32> {
             // their rays would zigzag from step to step.
             var a = last;
             for (var k = 1.0; k <= AURORA_PARTS; k += 1.0) {
-                let b = aurora_at(dir.y, pole, along, mix(last.h, next.h, k / AURORA_PARTS));
-                let light = aurora_stretch(a, b) * aurora.weight;
+                var b = aurora_at(dir.y, pole, along, mix(last.h, next.h, k / AURORA_PARTS));
+                var light = aurora_stretch(a, b) * aurora.weight;
                 for (var i = 0; i < 4; i++) {
                     if (light[i] < 0.003) { continue; }
                     // Where in the step it is crossed.
                     let change = b.g[i] - a.g[i];
                     let at = clamp(-a.g[i] / select(change, 1.0, abs(change) < 1e-3), 0.0, 1.0);
                     let x = along * mix(a.s, b.s, at);
-                    let bright = aurora_row(x, 1.0)[i];
-                    let edge = 100.0 + aurora_row(x, 3.0)[i];
-                    sum += aurora_glow(mix(a.h, b.h, at) - edge, bright, aurora_row(x, 2.0)[i]) * (light[i] * bright);
+                    // Variables, as DXIL and others can only index those.
+                    var glow = aurora_row(x, 1.0);
+                    var rays = aurora_row(x, 2.0);
+                    var lift = aurora_row(x, 3.0);
+                    let bright = glow[i];
+                    let edge = 100.0 + lift[i];
+                    sum += aurora_glow(mix(a.h, b.h, at) - edge, bright, rays[i]) * (light[i] * bright);
                 }
                 a = b;
             }

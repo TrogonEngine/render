@@ -4,10 +4,12 @@ import (
 	"math"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/go-gl/mathgl/mgl32"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/core/contracts/gfx/ibl"
 	"github.com/trogonengine/render/testscene"
 )
 
@@ -232,6 +234,64 @@ func TestDecodeTexture(t *testing.T) {
 		{Width: 8, Height: 4, Format: gfx.FormatBC4RUnorm, Mips: [][]byte{{1}}}} {
 		if _, err := r.DecodeTexture(&d); err == nil {
 			t.Errorf("%+v decodes", d)
+		}
+	}
+}
+
+// The table of the BRDF shares a picture with the shadow of the clouds. It
+// must light a mirror the same, and follow a new environment.
+func TestCloudShadeKeepsBRDF(t *testing.T) {
+	s := cloudStage(t)
+	mat, err := s.r.CreateMaterial(&gfx.MaterialDesc{Label: "metal", Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, Roughness: .5, Metallic: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.p.Instances[0].Material = mat
+	s.p.Sun = gfx.DirectionalLight{}
+	s.look(mgl32.Vec3{0, 2, 0}, mgl32.Vec3{0, 0, 3})
+	cover := s.p.Environment.CloudCover
+	see := func(m *ibl.Map) mgl32.Vec3 {
+		s.p.Environment.IBL = m
+		s.p.Views[0].Lens.Cut = true
+		s.draw()
+		s.draw()
+		return s.middle()
+	}
+	// An even sky, with a table of its own for the BRDF.
+	even := func(reflects float32) *ibl.Map {
+		m := bakedSky(16, 1)
+		fill := func(b []byte, v float32) {
+			for i := 0; i < len(b); i += 2 {
+				ibl.PutF16(b[i:], v)
+			}
+		}
+		fill(m.BRDF, reflects)
+		for i := range m.Specular {
+			for f := range m.Specular[i] {
+				fill(m.Specular[i][f], 1)
+			}
+		}
+		return m
+	}
+	maps := []*ibl.Map{nil, even(.4), even(.1)}
+	s.p.Environment.CloudCover = gfx.CloudCover{}
+	var before []mgl32.Vec3
+	for _, m := range maps {
+		before = append(before, see(m))
+	}
+	if before[1].Len() < 1.1*before[2].Len() {
+		t.Fatalf("the tables do not show: %v", before)
+	}
+	s.p.Environment.CloudCover = cover
+	for end := time.Now().Add(20 * time.Second); !s.r.clouds.wanted; time.Sleep(time.Millisecond) {
+		if s.draw(); time.Now().After(end) {
+			t.Fatal("no shadow of clouds")
+		}
+	}
+	s.p.Environment.CloudCover = gfx.CloudCover{}
+	for i, m := range maps {
+		if c := see(m); before[i].Len() == 0 || c.Sub(before[i]).Len() > .01*before[i].Len() {
+			t.Errorf("environment %d: the metal is %v, before the clouds %v", i, c, before[i])
 		}
 	}
 }

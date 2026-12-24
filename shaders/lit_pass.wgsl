@@ -4,6 +4,8 @@
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
 @group(1) @binding(2) var env_specular: texture_cube_array<f32>;
 @group(1) @binding(3) var env_irradiance: texture_cube_array<f32>;
+// With painted clouds their shadow is in the other two channels
+// (cloud_shade.wgsl): this pass has all the pictures a device must allow.
 @group(1) @binding(4) var brdf_lut: texture_2d<f32>;
 @group(1) @binding(5) var ao_map: texture_2d<f32>;
 @group(1) @binding(6) var clamp_sampler: sampler;
@@ -26,5 +28,5 @@
 // Projector maps follow the LTC entries. Ground columns occupy the tail
 // starting at frame.ground_offset, keeping skinned morphs at eight buffers.
 @group(1) @binding(13) var<storage, read> ltc_table: array<vec4<u32>>;
-// The shadow of painted clouds (cloud_shadow.wgsl).
-@group(1) @binding(14) var cloud_shade_map: texture_2d<f32>;
+
+fn cloud_shade_texel(p: vec2<i32>) -> vec2<f32> { return textureLoad(brdf_lut, p, 0).ba; }

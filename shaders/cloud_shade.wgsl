@@ -1,5 +1,7 @@
 // The shadow of painted clouds on a plane at their base: the share of the
-// sun's light (r) and the moon's (g) that comes through (god3.cloud_shade).
+// sun's light (b) and the moon's (a) that comes through (god3.cloud_shade).
+// The table of the BRDF is in the other two, for the lit pass to read both
+// from one picture (lit_pass.wgsl).
 // The plane is finest around the camera and reaches to the horizon.
 #include "cloud_cover.wgsl"
 #include "fullscreen.wgsl"
@@ -38,5 +40,6 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let width = clouds.sky.w / 256.0 / min(away.x * away.x, away.y * away.y);
     var moon = 1.0;
     if (any(clouds.moon_light.rgb > vec3<f32>(0.0))) { moon = shade(at, clouds.moon_dir.xyz, width); }
-    return vec4<f32>(shade(at, clouds.sun_dir.xyz, width), moon, 0.0, 1.0);
+    let brdf = textureSampleLevel(cloud_last, cloud_clamp, pos.xy / 512.0, 0.0).rg;
+    return vec4<f32>(brdf, shade(at, clouds.sun_dir.xyz, width), moon);
 }

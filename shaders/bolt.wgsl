@@ -49,9 +49,9 @@ fn vs_main(@builtin(vertex_index) i: u32, @location(0) a: vec4<f32>, @location(1
 fn fs_main(in: BoltOut) -> @location(0) vec4<f32> {
     let w2 = in.size.y * in.size.y;
     let r2 = in.at.y * in.at.y + w2;
-    let from = -in.at.x;
+    let start = -in.at.x;
     let to = in.size.x - in.at.x;
-    let line = 0.5 * (to * inverseSqrt(r2 + to * to) - from * inverseSqrt(r2 + from * from));
+    let line = 0.5 * (to * inverseSqrt(r2 + to * to) - start * inverseSqrt(r2 + start * start));
     let edge = max(0.0, 1.0 - abs(in.at.y) / (BOLT_GLOW * in.size.y));
     return vec4<f32>(in.light * (line * w2 / r2 * smoothstep(0.0, 0.5, edge)), 0.0);
 }

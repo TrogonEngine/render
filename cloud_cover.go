@@ -36,6 +36,7 @@ const (
 type cloudState struct {
 	on     bool // in this frame
 	wanted bool // the views' groups have the shadow from now on
+	waits  bool // for the pipeline of the shadow
 	cover  gfx.CloudCover
 
 	making chan [cloudNoiseLayers][cloudNoiseMips][]byte
@@ -53,6 +54,7 @@ type cloudState struct {
 	g     gfx.BindGroupID
 
 	stamp, shaded, captured cloudStamp
+	brdf                    uint64 // the version of the BRDF that the shadow holds
 }
 
 // cloudStamp is what the clouds look like from the ground.
@@ -140,11 +142,20 @@ func (r *Renderer) cloudShade() gfx.TextureID {
 	return r.shared.white
 }
 
+// litBRDF is the table of the BRDF for the lit passes, which with painted
+// clouds shares its picture with their shadow.
+func (r *Renderer) litBRDF() gfx.TextureID {
+	if r.clouds.wanted {
+		return r.clouds.shade
+	}
+	return r.shared.brdf
+}
+
 // beginClouds uploads the packet's map. The clouds take the place of the
 // packet's CloudLayer, which restore gives back.
 func (r *Renderer) beginClouds(p *gfx.FramePacket) (restore func(), err error) {
 	s := &r.clouds
-	s.on, s.stamp = false, cloudStamp{}
+	s.on, s.waits, s.stamp = false, false, cloudStamp{}
 	restore = func() {}
 	c := &p.Environment.CloudCover
 	if c.Map == nil || !r.builtins {
@@ -161,6 +172,14 @@ func (r *Renderer) beginClouds(p *gfx.FramePacket) (restore func(), err error) {
 		return restore, nil
 	}
 	if !s.wanted {
+		// The lit passes read the shadow's picture from now on, so it must be
+		// drawn in this frame.
+		if _, ok, failed := r.optional(fullscreenKey(cloudShadeShader, 0, hdrFormat)); failed {
+			return nil, errBuiltinFailed
+		} else if !ok {
+			s.waits = true
+			return restore, nil
+		}
 		s.wanted = true
 		for i := range r.views {
 			r.freeTargets(&r.views[i], false)
@@ -231,7 +250,7 @@ func (s *cloudState) upload(r *Renderer, m *gfx.CloudMap) (err error) {
 		}
 	}
 	if s.g == 0 {
-		if s.u, s.g, err = s.group(r, "clouds", s.u, r.shared.white, r.shared.white); err != nil {
+		if s.u, s.g, err = s.group(r, "clouds", s.u, r.shared.brdf, r.shared.white); err != nil {
 			return err
 		}
 	}
@@ -331,20 +350,24 @@ func (r *Renderer) DecodeTexture(d *gfx.TextureData) ([]byte, error) {
 	return bc.Decode(d.Format, d.Width, d.Height, d.Mips[0])
 }
 
-// shadeClouds draws the shadow when the clouds or the lights moved.
+// shadeClouds draws the shadow when the clouds or the lights moved, and the
+// BRDF beside it when that changed, also in a frame without clouds.
 func (r *Renderer) shadeClouds() error {
 	s := &r.clouds
-	if !s.on {
+	if !s.wanted {
 		return nil
 	}
-	// The capture is coarse. Detail in it would only sparkle in water.
-	g := s.uniform(r, s.stamp.eye, 1, 64, 3/float32(r.cfg.ProbeSize))
-	if err := s.write(r, s.u, &g); err != nil {
-		return fmt.Errorf("render: clouds: %w", err)
+	now := s.shaded
+	if s.on {
+		// The capture is coarse. Detail in it would only sparkle in water.
+		g := s.uniform(r, s.stamp.eye, 1, 64, 3/float32(r.cfg.ProbeSize))
+		if err := s.write(r, s.u, &g); err != nil {
+			return fmt.Errorf("render: clouds: %w", err)
+		}
+		now = s.stamp
+		now.flash = 0
 	}
-	now := s.stamp
-	now.flash = 0
-	if s.shaded == now {
+	if s.shaded == now && s.brdf == r.shared.brdfVersion {
 		return nil
 	}
 	pipe, ok, failed := r.optional(fullscreenKey(cloudShadeShader, 0, hdrFormat))
@@ -362,7 +385,7 @@ func (r *Renderer) shadeClouds() error {
 	c.SetBindGroup(1, s.g)
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
-	s.shaded = now
+	s.shaded, s.brdf = now, r.shared.brdfVersion
 	return nil
 }
 

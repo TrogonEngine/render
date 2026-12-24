@@ -149,6 +149,7 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 				if err := r.dev.WriteTexture(s.brdf, 0, 0, s.defaultBRDF); err != nil {
 					return fmt.Errorf("render: restore procedural BRDF: %w", err)
 				}
+				s.brdfVersion++
 			}
 			captures.sky = true
 		}
@@ -256,6 +257,7 @@ func (r *Renderer) uploadIBL(asset *ibl.Map) error {
 	if err := r.dev.WriteTexture(s.brdf, 0, 0, asset.BRDF); err != nil {
 		return fmt.Errorf("render: IBL BRDF: %w", err)
 	}
+	s.brdfVersion++
 	return nil
 }
 

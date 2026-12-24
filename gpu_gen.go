@@ -2506,6 +2506,40 @@ func (r *hzbComputeBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupLayersPass is the bind group layers_pass.wgsl declares its bindings in.
+const groupLayersPass = 1
+
+// layoutLayersPass is the layout of the bindings declared in layers_pass.wgsl.
+func layoutLayersPass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "layers_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 7, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 8, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+	}}
+}
+
+// layersPassBindings are the resources of the bindings declared in layers_pass.wgsl.
+type layersPassBindings struct {
+	Hdr          gfx.TextureID // @binding(0) hdr: texture_2d<f32>
+	Bloom        gfx.TextureID // @binding(1) bloom: texture_2d<f32>
+	Prompt       gfx.TextureID // @binding(3) prompt: texture_2d<f32>
+	AirBuffer    gfx.TextureID // @binding(7) air_buffer: texture_2d<f32>
+	AutoExposure gfx.TextureID // @binding(8) auto_exposure: texture_2d<f32>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *layersPassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Texture: r.Hdr},
+		{Binding: 1, Texture: r.Bloom},
+		{Binding: 3, Texture: r.Prompt},
+		{Binding: 7, Texture: r.AirBuffer},
+		{Binding: 8, Texture: r.AutoExposure},
+	}
+}
+
 // groupLensPass is the bind group lens_pass.wgsl declares its bindings in.
 const groupLensPass = 1
 
@@ -2588,7 +2622,6 @@ func layoutLitPass() gfx.BindGroupLayoutDesc {
 		{Binding: 11, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
 		{Binding: 12, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 9216},
 		{Binding: 13, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
-		{Binding: 14, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 	}}
 }
 
@@ -2608,7 +2641,6 @@ type litPassBindings struct {
 	GiProbes      gfx.BufferID  // @binding(11) gi_probes: array<vec4<f32>, 0>
 	ShadowTable   gfx.BufferID  // @binding(12) shadow_table: ShadowTable
 	LtcTable      gfx.BufferID  // @binding(13) ltc_table: array<vec4<u32>, 0>
-	CloudShadeMap gfx.TextureID // @binding(14) cloud_shade_map: texture_2d<f32>
 }
 
 // entries returns the bind-group entries, in binding order.
@@ -2628,7 +2660,6 @@ func (r *litPassBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 11, Buffer: r.GiProbes, Size: 0},
 		{Binding: 12, Buffer: r.ShadowTable, Size: 9216},
 		{Binding: 13, Buffer: r.LtcTable, Size: 0},
-		{Binding: 14, Texture: r.CloudShadeMap},
 	}
 }
 

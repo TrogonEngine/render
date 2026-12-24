@@ -54,6 +54,7 @@ type shared struct {
 	capLights                  lightBuffers    // a capture's lights, all in one cluster
 
 	defaultBRDF []byte   // restored when switching back from a baked sky
+	brdfVersion uint64   // counts the changes of brdf
 	envIBL      *ibl.Map // immutable baked map in cube zero, or nil for procedural
 	envReady    bool     // cube zero and BRDF agree with the cached environment
 	envSky      gfx.Sky  // the sky captured
@@ -114,6 +115,7 @@ func (r *Renderer) createShared() error {
 		return err
 	}
 	s.defaultBRDF = ibl.BRDFTable(ibl.BRDFSize)
+	s.brdfVersion = 1
 	if err = dev.WriteTexture(s.brdf, 0, 0, s.defaultBRDF); err != nil {
 		return err
 	}

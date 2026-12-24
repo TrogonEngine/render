@@ -587,9 +587,9 @@ func (r *Renderer) shadowUniform(label string) (gfx.BufferID, gfx.BindGroupID, e
 func (r *Renderer) litGroup(label string, ao gfx.TextureID, lights *lightBuffers, refl gfx.TextureID) (gfx.BindGroupID, error) {
 	s := &r.shared
 	lb := litPassBindings{
-		ShadowTable: lights.shadowTable, CloudShadeMap: r.cloudShade(),
-		ShadowMap: s.shadowMap, ShadowSampler: s.shadowSampler,
-		EnvSpecular: s.envSpec, EnvIrradiance: s.envIrr, BrdfLut: s.brdf,
+		ShadowTable: lights.shadowTable,
+		ShadowMap:   s.shadowMap, ShadowSampler: s.shadowSampler,
+		EnvSpecular: s.envSpec, EnvIrradiance: s.envIrr, BrdfLut: r.litBRDF(),
 		AoMap: ao, ClampSampler: s.clampSampler,
 		Lights: lights.lights, Clusters: lights.clusters, LightIndex: lights.indices,
 		RtReflections: refl, LtcTable: s.ltc,

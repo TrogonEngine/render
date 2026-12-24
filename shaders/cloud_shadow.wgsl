@@ -2,7 +2,7 @@
 
 #ifdef TROGON_LIGHT_EXTRAS
 fn shade_texel(p: vec2<i32>) -> vec2<f32> {
-    return textureLoad(cloud_shade_map, clamp(p, vec2<i32>(0), vec2<i32>(511)), 0).rg;
+    return cloud_shade_texel(clamp(p, vec2<i32>(0), vec2<i32>(511)));
 }
 
 // The share of the sun's (x) or the moon's (y) light that painted clouds let
@@ -26,6 +26,8 @@ fn moon_cloud_visibility(world: vec3<f32>) -> f32 {
     if (frame.cloud_shade_look.w <= 0.0) { return 1.0; }
     return painted_shade(world, -frame.moon_dir.xyz).y;
 }
+#else
+fn moon_cloud_visibility(world: vec3<f32>) -> f32 { return 1.0; }
 #endif
 
 // Project a receiver towards the sun through the remaining bank. Sample

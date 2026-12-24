@@ -2,7 +2,7 @@
 // square root of its own reverse depth. The shared motion texture is only
 // used by shutter blur and consumers that accept one vector per pixel.
 #include "frame.wgsl"
-#include "post_pass.wgsl"
+#include "layers_pass.wgsl"
 #include "fullscreen.wgsl"
 
 // Group 2 reuses the layout of group 1. For three or four layers it

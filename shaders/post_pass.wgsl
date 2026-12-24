@@ -15,3 +15,5 @@
 @group(1) @binding(11) var fog_atlas: texture_2d<f32>;
 // The shadow of painted clouds (cloud_shadow.wgsl).
 @group(1) @binding(12) var cloud_shade_map: texture_2d<f32>;
+
+fn cloud_shade_texel(p: vec2<i32>) -> vec2<f32> { return textureLoad(cloud_shade_map, p, 0).ba; }

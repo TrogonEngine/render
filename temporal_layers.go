@@ -229,9 +229,8 @@ func (r *Renderer) layerGroup(t *viewTargets, id *gfx.BindGroupID, a, b, c, d, e
 	if *id != 0 {
 		return nil
 	}
-	g := r.postBindings(t, c)
-	g.Hdr, g.Bloom, g.AirBuffer, g.AutoExposure = a, b, d, e
-	bg, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "taa.layers", Layout: r.lay.postPass, Entries: g.entries()})
+	g := layersPassBindings{Hdr: a, Bloom: b, Prompt: c, AirBuffer: d, AutoExposure: e}
+	bg, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "taa.layers", Layout: r.lay.layersPass, Entries: g.entries()})
 	if err == nil {
 		*id = bg
 	}
