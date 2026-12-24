@@ -113,46 +113,17 @@ func (t *trailField) init(r *Renderer) error {
 		"cs_trail_age": &t.age, "cs_trail_press": &t.press}); err != nil {
 		return err
 	}
-	s := &r.shared
-	ltc, err := appendProjectors(ltcCells(), r.cfg.Projectors)
-	if err != nil {
-		return err
-	}
-	head := uint64(len(ltc)+len(s.ground.data)+s.images.bytes()+15)&^15 + trailMask
-	size := head + uint64(side*side*8)
-	if size > r.cullLimit() {
-		return fmt.Errorf("%d cells a side: %w", side, gfx.ErrUnsupported)
-	}
-	table, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: size, Usage: gfx.BufferStorage | gfx.BufferCopyDst | gfx.BufferCopySrc, Tag: gfx.MemProbe})
-	if err != nil {
-		return err
-	}
 	if t.params, err = r.dev.CreateBuffer(&gfx.BufferDesc{Label: "trails", Size: gpuTrailPassSize, Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
-		r.Defer(table.Resource())
 		return err
 	}
-	old := s.ltc
-	s.ltc = table
-	err = r.dev.WriteBuffer(table, 0, ltc)
-	if err == nil && len(s.ground.data) > 0 {
-		err = r.dev.WriteBuffer(table, uint64(s.ground.offset)*16, s.ground.data)
-	}
-	if err == nil {
-		err = s.images.upload(r)
-	}
+	first, err := r.extendTable(trailMask + uint64(side*side*8))
 	if err != nil {
-		s.ltc = old
-		r.Defer(table.Resource())
-		return err
+		return fmt.Errorf("%d cells a side: %w", side, err)
 	}
-	r.Defer(old.Resource())
-	for i := range r.views {
-		r.freeTargets(&r.views[i], false)
-	}
-	r.views = r.views[:0]
+	head := first + trailMask
 	t.side, t.offset = side, uint32(head/16)
 	t.depth = make([]float32, (side/trailBlock)*(side/trailBlock))
-	return r.remakeLitGroups()
+	return nil
 }
 
 func (t *trailField) cell() float64 { return float64(t.size) / float64(t.side) }

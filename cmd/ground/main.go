@@ -47,6 +47,7 @@ var cache = flag.String("cache", "", "a baked mesh file with a motion, for the s
 var scenes = []scene{
 	{name: "01-tracks", setup: (*set).soils3, frame: trackStage, seconds: 6},
 	{name: "02-grass", setup: (*set).grow, frame: meadowStage, seconds: 3.1},
+	{name: "03-hair", setup: (*set).style, frame: headStage, seconds: .3},
 	{name: "04-cloth", setup: (*set).linens, frame: sheetStage, seconds: 2.45, one: true},
 	{name: "06-cache", setup: (*set).played, frame: playedStage, seconds: 1.05, one: true},
 	{name: "07-crowd", setup: (*set).people, frame: square(14400), seconds: .5, one: true},
@@ -67,6 +68,7 @@ type set struct {
 	sheets
 	tracks
 	meadow
+	heads
 }
 
 func newSet(r *render.Renderer) (*set, error) {

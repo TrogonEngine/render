@@ -430,6 +430,7 @@ along its +Y.
 | `gfx.cloth`, `gfx.cloth_collider` | Make a sheet of cloth from the mesh of the entity, and mark the bodies that push it. See [docs/ground.md](docs/ground.md#cloth). |
 | `gfx.tracks`, `gfx.track_source` | Keep footprints and wheel tracks around the camera, and mark what presses them. See [docs/ground.md](docs/ground.md#tracks-in-snow-sand-and-mud). |
 | `gfx.grass`, `gfx.grass_pusher` | Let plants bend away around the camera, and mark what pushes them. See [docs/ground.md](docs/ground.md#grass-that-bends-away). |
+| `gfx.hair_volume` | Let the hair around a head shade itself. See [docs/ground.md](docs/ground.md#hair-that-shades-itself). |
 
 They are also plain fields of the frame packet: `Fog`, `Decals` and `View.Lens`.
 A scene without them renders the same pixels with the same passes as before.

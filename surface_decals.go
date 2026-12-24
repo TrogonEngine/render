@@ -201,7 +201,7 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 				k.Features |= surfaceExcludeRestricted
 			}
 		}
-		k = r.sceneKey(r.materialShape(msh, k, b), true)
+		k = r.hair.shaded(r, r.sceneKey(r.materialShape(msh, k, b), true), m, b.mirrored)
 		if b.mirrored {
 			k = mirrorKey(k)
 		}

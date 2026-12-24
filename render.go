@@ -82,6 +82,9 @@ type Config struct {
 	// ([gfx.GrassField]): a power of two from 32 to 1024, and 0 is
 	// [DefaultGrassGrid].
 	GrassGrid int
+	// HairGrid is how many cells a side a gfx.HairVolume has: 32, 64 or 128.
+	// Zero means DefaultHairGrid.
+	HairGrid int
 	// RayReservoirs samples many-light reflections and filters the result.
 	// Temporal AA enables reuse across frames. Adds 32 bytes per trace cell.
 	RayReservoirs bool
@@ -263,6 +266,7 @@ type mesh struct {
 	ripples     *rippleField
 	storage     bool
 	dynamic     bool // vertex buffer can change after upload
+	cut         bool // a relief, whose triangles change (displace.go)
 	extra       bool // the vertices have a second UV set and colors (extraLayout)
 	joints      uint32
 	morphs      *meshMorphs // nil without morph targets
@@ -339,6 +343,7 @@ type Renderer struct {
 	displaced                 displacements
 	trails                    trailField
 	grass                     grassField
+	hair                      hairVolumes
 	moon                      moonShadows
 	cull                      cullState   // cluster culling
 	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
@@ -1022,6 +1027,7 @@ func (r *Renderer) DestroyMesh(id gfx.MeshID) error {
 	r.rt.native.removeMesh(r, id)
 	r.rt.removeMesh(id)
 	r.displaced.removeMesh(r, id)
+	r.hair.removeMesh(r, id)
 	r.motion.removeMesh(r, id)
 	r.cull.removeMesh(id)
 	r.Defer(vb.Resource())
@@ -1286,6 +1292,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if err := r.grass.prepare(r, p); err != nil {
 		return err
 	}
+	if err := r.hair.prepare(r, p); err != nil {
+		return err
+	}
 	r.prepareLightExtras(p)
 	r.incomplete = r.clouds.making != nil || r.clouds.waits || r.optics.making != nil && !r.optics.ready
 	r.dispersion = p.Environment.GlassDispersion
@@ -1422,6 +1431,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		}
 	}
 	r.animation.dispatch(r)
+	if err := r.hair.encode(r, p); err != nil {
+		return fmt.Errorf("render: hair volumes: %w", err)
+	}
 	if r.rt.on {
 		if err := r.rt.coverage.tiles.encode(r, r.rt.coverage.buffer); err != nil {
 			return fmt.Errorf("render: ray material textures: %w", err)
@@ -2325,6 +2337,7 @@ func (r *Renderer) Close() error {
 	r.displaced.free(r)
 	r.trails.free(r)
 	r.grass.free(r)
+	r.hair.free(r)
 	r.cloths.free(r)
 	r.live.free(r)
 	r.portals.free(r)

@@ -28,6 +28,9 @@ fn f_schlick(f0: vec3<f32>, vh: f32) -> vec3<f32> {
 // reflects, so the diffuse term has no 1/pi and the specular term is
 // scaled by pi to match.
 #include "skin_profile.wgsl"
+#ifdef DEEP_HAIR
+#include "hair_volume.wgsl"
+#endif
 #include "strand.wgsl"
 
 // A single GGX bounce drops light that hits a second microfacet. ab is
@@ -378,11 +381,19 @@ fn point_lobes(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: ve
     }
     if (atten > 0.0 && slot >= 0.0) {
         slot = slot + f32(local_shadow_face(-d, spot, lights[k].cone.x));
+#ifdef DEEP_HAIR
+        let out = min(hair_exit(dir), 0.95*sqrt(dist2));
+        atten = atten * slot_shadow(u32(slot), world+dir*out, n, sqrt(dist2)-out, spin);
+#else
         atten = atten * slot_shadow(u32(slot), world, n, sqrt(dist2), spin);
+#endif
     }
     if (atten <= 0.0) {
         return vec4<f32>(0.0);
     }
+#ifdef DEEP_HAIR
+    hair_tau = hair_march(dir, sqrt(dist2), spin);
+#endif
 #ifdef TROGON_LIGHT_EXTRAS
     let picture = light_picture(k);
     if (picture > 0u) {

@@ -49,6 +49,7 @@ transmission and internal reflection lobes. Sun, point and spot lights
 use these lobes. Area lights keep the surface approximation.
 
 Use separate lit PBR materials for strands, irises and glass.
+Thick hair can [shade itself](ground.md#hair-that-shades-itself).
 
 ## Thin cables
 

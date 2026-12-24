@@ -670,7 +670,7 @@ func (s *displacements) encode(r *Renderer, d *displacedDraw) error {
 // buffers. Rays see the submesh at the relief's lowest place.
 func (s *displacements) newMesh(r *Renderer, d *displacedDraw, grown float32) (gfx.MeshID, error) {
 	base := d.base.mesh
-	m := mesh{storage: true, extra: base.words*4 == extraStride, submeshes: []gfx.IndexRange{{}},
+	m := mesh{storage: true, cut: true, extra: base.words*4 == extraStride, submeshes: []gfx.IndexRange{{}},
 		center: base.center, half: base.half.Add(mgl32.Vec3{grown, grown, grown}), radius: base.radius + grown}
 	id := gfx.MeshID(r.meshes.Insert(m))
 	if !r.cfg.DisableRayTracing {
@@ -695,6 +695,14 @@ func (d *displacedDraw) free(r *Renderer) {
 	r.Defer(d.group.Resource())
 	r.Defer(d.params.Resource())
 	r.Defer(d.jobs.Resource())
+}
+
+// unbind drops the groups that hold the table of the lit pass.
+func (s *displacements) unbind(r *Renderer) {
+	for _, d := range s.live {
+		r.Defer(d.group.Resource())
+		d.group = 0
+	}
 }
 
 // trim frees what has not been drawn for a while.

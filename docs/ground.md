@@ -96,3 +96,22 @@ In a scene, a material file has `"wind": {"bend": 0.2, "flutter": 0.02, "push": 
 A pusher works on everything above and below it: leave out those that are high in the air. Ray tracing sees the plants upright.
 
 115,000 blades with a walker and a ball take 0.1 ms more of the GPU and 0.4 ms more of the CPU on an RTX 3070 Ti at 1920x1080.
+
+## Hair that shades itself
+
+A shadow map knows only the first strand: behind it all hair is equally dark. With a hair volume, light fades with the hair it has to pass. Thick hair is dark inside, thin places and the edge let light through, and that light takes on the colour of the strands.
+
+```go
+hair := groom.Material // of characters/appearance, or any material with Optics.Strand
+hair.Params.Optics.StrandShadow = 1
+
+packet.HairVolumes = append(packet.HairVolumes, gfx.HairVolume{Center: head, Rotation: turn, Radius: .25})
+```
+
+`HairVolume` is a cube that must hold the head with all its hair. Let it move and turn with the head bone. `StrandShadow` 1 counts the strands as they are drawn. If one tube stands for ten hairs, 10 is right. Cards with a texture need about the share of them that is hair, times two. In a scene, the material file has `"optics": {"strand": true, "strand_shadow": 1}` and `gfx.hair_volume` goes on the head bone.
+
+Compute passes count the triangles of the hair in 64 cells a side (`Config.HairGrid`), with their skin and morph targets, and follow the light of the sun, the moon and the surroundings through them. Lamps are followed in the lit pass, with fewer steps. Solid meshes in the cube shade the hair too. The cells are counted again only when something in the cube or the light moves. For that the shadow map is asked at the side of the cube, so a hat or a wall outside still shades the hair.
+
+This needs Vulkan, DX12 or Metal, and opaque or masked strands with the built-in surface. The four volumes nearest to the camera count, and the rest draws as before. Meshes that are more than 16 times as large as the cube, and surfaces with relief, do not shade the hair in it. The volumes take 11 MB, from the first one on.
+
+Two heads with 1.3 million triangles of hair each take 1.5 ms on an RTX 3070 Ti at 1920x1080: 1.3 ms to count and 0.2 ms to shade. Heads that hold still cost only the latter.

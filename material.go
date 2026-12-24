@@ -25,7 +25,8 @@ type material struct {
 	neuralGroup                 gfx.BindGroupID // colour passes only, with the compressed base map
 	proxyGroup                  gfx.BindGroupID // lazy RGBA binding for neural decal projectors
 	blend, refractive           bool
-	disperses                   bool // glass with an Abbe number
+	disperses                   bool    // glass with an Abbe number
+	strandShadow                float32 // of hair that shades itself
 	glass                       *rayGlass
 	mask                        bool // alpha-tested: the masked depth and shadow programs
 	wind                        gfx.WindBend
@@ -367,6 +368,9 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 	m := material{coatingFactors: u.Params, coatingGlow: p.Emissive.Vec4(u.Alpha[1]), cutoff: u.Alpha[0], wind: bend, margin: margin, rigid: shader == LitShader || d.Surface != nil || slices.Contains(r.cfg.RigidShaders, shader), mask: d.Alpha == gfx.AlphaMask, noCast: d.NoCastShadows, shadowless: d.NoCastShadows, base: p.BaseColor, rough: p.Roughness, rayMaps: rayMaps, virtualBase: virtual, clampBase: virtual && !slices.Contains(names, "VIRTUAL_REPEAT"), emission: p.Emissive.Vec4(p.Metallic),
 		lit: materialKey(shader, features, hdrFormat), capture: captureKey(shader, features)}
 	m.relief = r.displaced.surface(d)
+	if o.Strand && !d.NoCastShadows && m.builtinPBR() {
+		m.strandShadow = o.StrandShadow
+	}
 	if d.Alpha == gfx.AlphaBlend {
 		m.blend, m.lit.Blend = true, gfx.BlendAlpha
 		// Solid cables blend the pixel footprint of a physical wire.

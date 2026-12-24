@@ -144,6 +144,7 @@ struct Frame {
     grass_area: vec4<f32>, // trodden plants (grass.wgsl): XZ of the first cell's middle, cells per metre
     grass_info: vec4<u32>, // the first cell's place in bend_field, cells a side (0: none)
     grass_prior: vec4<f32>, // XZ of the same cell in the coordinates of the last frame
+    hair_info: vec4<u32>, // hair volumes (hair_volume.wgsl): where in ltc_table, how many, cells a side
 };
 
 // A material's parameters: bind group 2.
