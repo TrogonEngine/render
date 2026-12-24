@@ -25,7 +25,7 @@ func (r *Renderer) prepareDepthBatches(p *gfx.FramePacket) {
 			}
 			continue
 		}
-		if n := len(r.depthBatches); n > 0 && r.joinDepth(p, &r.depthBatches[n-1], b) {
+		if n := len(r.depthBatches); n > 0 && (r.table.joinDepth(r, &r.depthBatches[n-1], &b) || r.joinDepth(p, &r.depthBatches[n-1], b)) {
 			continue
 		}
 		r.depthBatches = append(r.depthBatches, b)

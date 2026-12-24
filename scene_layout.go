@@ -105,7 +105,7 @@ func (l *sceneLayout) begin(r *Renderer, p *gfx.FramePacket) {
 		}
 	}
 	for _, b := range r.batches {
-		_, m, ok := r.batchObjects(b)
+		mat, m, ok := r.batchObjects(b)
 		if !ok || m.dynamic && !m.streamed() || len(m.levels) > 0 {
 			continue
 		}
@@ -129,6 +129,7 @@ func (l *sceneLayout) begin(r *Renderer, p *gfx.FramePacket) {
 		}
 		if len(l.kept) > start {
 			key := newGroupKey(&p.Instances[l.kept[start]], b.lod, b.mirrored, false)
+			key.sub |= uint64(mat.tableClass) << 48
 			l.runs = append(l.runs, layoutEntry{key, int32(len(l.kept))})
 		}
 	}

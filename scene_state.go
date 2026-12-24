@@ -472,6 +472,7 @@ func (a *sceneState) patchMeshes(r *Renderer, p *gfx.FramePacket) (bool, error) 
 		fresh := i >= oldCount
 		if fresh {
 			clear(data[80:])
+			putU32(data[80:], r.table.slot(r, in.Material))
 			putU32(data[88:], uint32(i)+1)
 		}
 		data[channelByte] = unshared(in.Channels)
@@ -489,7 +490,7 @@ func (a *sceneState) patchMeshes(r *Renderer, p *gfx.FramePacket) (bool, error) 
 				if int(slot)/probeChunk < len(a.blocks) {
 					a.blocks[int(slot)/probeChunk].extend(pos)
 				}
-				putU32(data[80:], probeWord(probeFor(p, pos), in))
+				putU32(data[80:], probeWord(probeFor(p, pos), in)|r.table.slot(r, in.Material))
 			}
 			m, _ := r.meshes.Get(meshHandle(in.Mesh))
 			mat, _ := r.material(in.Material)

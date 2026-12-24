@@ -262,6 +262,12 @@ type Config struct {
 	// over it, they are cut more coarsely. Zero is DefaultDisplacementTriangles
 	// and a negative value draws them flat. A triangle takes about 40 bytes.
 	DisplacementTriangles int
+	// MaterialTextures puts plain materials in one table with room for this
+	// many pictures, up to MaxMaterialTextures, on a device with
+	// gfx.FeatureBindlessTextures. Copies of a mesh that differ only in the
+	// material are then one draw. Zero, or another device, draws each
+	// material by itself. See docs/material-table.md.
+	MaterialTextures int
 }
 
 type mesh struct {
@@ -411,6 +417,7 @@ type Renderer struct {
 	blended                    []batch
 	transparent                []transparentDraw
 	depthBatches               []batch
+	table                      materialTable
 	casters                    casterStream
 
 	cmds      gfx.CommandList
@@ -634,6 +641,9 @@ func (r *Renderer) init() error {
 	if err := r.grass.create(r, 1); err != nil {
 		return fmt.Errorf("render: %w", err)
 	}
+	if err := r.startTable(); err != nil {
+		return err
+	}
 	if err := r.createShared(); err != nil {
 		return fmt.Errorf("render: %w", err)
 	}
@@ -762,6 +772,9 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 		fullscreenKey(envSkyShader, 0, hdrFormat), fullscreenKey(envSpecShader, 0, hdrFormat),
 		fullscreenKey(envIrrShader, 0, hdrFormat), errorKey(false), errorKey(true),
 		refractionKey(), volumeKey(), r.tonemapKey(r.cfg.ColorFormat), bloomDownKey(true), bloomDownKey(false), bloomUpKey(),
+	}
+	if r.table.on {
+		keys = append(keys, r.sceneKey(tableKey(r.defMat.lit), true))
 	}
 	if r.cfg.OrderIndependentTransparency {
 		keys = append(keys, r.sceneKey(opticalKey(), false))
@@ -1429,6 +1442,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		if err := r.resident.prepare(r, p, reuse); err != nil {
 			return fmt.Errorf("render: resident instances: %w", err)
 		}
+		if err := r.table.prepare(r); err != nil {
+			return err
+		}
 		if !reuse {
 			r.prepareDepthBatches(p)
 			r.scenes.index(r)
@@ -1778,6 +1794,9 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			r.mirror[i] = mirroredTransform(t)
 			r.spheres[i] = sphere
 			key := newGroupKey(in, r.instLOD[i], r.mirror[i], shape.state != 0)
+			if found {
+				key.sub |= uint64(mat.tableClass) << 48
+			}
 			if split {
 				r.shadowOnly[i] = shadowOnly
 				if shadowOnly {
@@ -1829,6 +1848,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	var packed [instanceStride]byte
 	batchEnd := 0
 	var current *batch
+	tableOf, tableSlot := gfx.MaterialID(0), r.table.slot(r, 0)
 	for j, i := range r.order {
 		in := &inst[i]
 		// A floating origin changes the translation of entire forests.
@@ -1853,7 +1873,10 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		if len(p.Probes) > 0 {
 			probe = probeFor(p, in.Transform.Col(3).Vec3())
 		}
-		putU32(record[80:], probeWord(probe, in))
+		if in.Material != tableOf {
+			tableOf, tableSlot = in.Material, r.table.slot(r, in.Material)
+		}
+		putU32(record[80:], probeWord(probe, in)|tableSlot)
 		var palette uint32
 		if k := in.Palette; k != 0 && uint64(k) <= uint64(len(p.Palettes)) {
 			palette = p.Palettes[k-1].First
@@ -1918,7 +1941,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 // makes every key distinct.
 type groupKey struct {
 	mesh     gfx.MeshID
-	sub      uint64 // morphed << 63 | submesh << 8 | LOD
+	sub      uint64 // morphed << 63 | table class << 48 | submesh << 8 | LOD
 	material gfx.MaterialID
 	tail     uint64 // shadowOnly << 33 | mirrored << 32 | group number
 }
@@ -2410,6 +2433,7 @@ func (r *Renderer) Close() error {
 		r.materials.Remove(h)
 	}
 	r.defMat.free(r)
+	r.table.release(r)
 	for id := range r.textures {
 		r.Defer(id.Resource())
 	}

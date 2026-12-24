@@ -510,7 +510,8 @@ func (r *Renderer) drawOpaque(ctx *gfx.PassContext, variant uint32, only bool) e
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, t.litGroup)
 	var bound gfx.PipelineID
-	for _, b := range r.batches {
+	for i := 0; i < len(r.batches); i++ {
+		b := r.batches[i]
 		m, msh, ok := r.batchObjects(b)
 		if !ok || m.blend || !r.batchInView(b, t) {
 			continue
@@ -533,6 +534,10 @@ func (r *Renderer) drawOpaque(ctx *gfx.PassContext, variant uint32, only bool) e
 		key := r.sceneKey(r.materialShape(msh, lit, b), true)
 		if variant == 0 {
 			key = r.hair.shaded(r, key, m, b.mirrored)
+		}
+		if end, ok := r.table.draw(r, i, m, msh, key, &bound); ok {
+			i = end - 1
+			continue
 		}
 		pipe, ok, failed := r.readyFor(key, b.mirrored)
 		if failed && only {

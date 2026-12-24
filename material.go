@@ -43,6 +43,10 @@ type material struct {
 	capture                     gfx.PipelineKey   // room-probe capture
 	relief                      *displacedSurface // nil for a surface that keeps its shape
 	extra                       gfx.BindGroupID   // group 3 of a wind sea, which owns it
+	table                       uint32            // its place in the material table, 0 for none
+	tableAdded                  uint64
+	tableClass                  uint16 // the materials that can share a draw sort together
+	tableMaps                   [5]uint32
 }
 
 func materialHandle(id gfx.MaterialID) core.Handle[material] { return core.Handle[material](id) }
@@ -59,6 +63,7 @@ func (m *material) colorGroup(failed bool) gfx.BindGroupID {
 }
 
 func (m *material) free(r *Renderer) {
+	r.table.remove(m)
 	r.decals.surface.drop(r, m.uniform)
 	r.Defer(m.proxyGroup.Resource())
 	r.Defer(m.neuralGroup.Resource())
@@ -137,6 +142,9 @@ func (r *Renderer) PrewarmMaterials() error {
 	var keys []gfx.PipelineKey
 	add := func(m *material) {
 		needed := append(m.keys(), m.depthKey(true), shadowKey(true), r.sceneKey(m.lit, !m.blend))
+		if m.table != 0 {
+			needed = append(needed, r.sceneKey(tableKey(m.lit), true))
+		}
 		if r.extras.rigid {
 			for _, key := range needed {
 				key.VertexLayout = 1
@@ -422,6 +430,7 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 			return material{}, err
 		}
 	}
+	r.table.add(r, &m, &u)
 	return m, nil
 }
 
@@ -625,6 +634,7 @@ func (r *Renderer) DestroyTexture(id gfx.TextureID) error {
 		return fmt.Errorf("%w: texture %x", gfx.ErrInvalidHandle, uint64(id))
 	}
 	r.invalidateResident()
+	r.table.drop(r, id)
 	delete(r.textures, id)
 	delete(r.displaced.sizes, id)
 	r.live.forget(r, id)
