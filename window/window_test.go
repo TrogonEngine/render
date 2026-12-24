@@ -174,6 +174,14 @@ func TestWindowRequestsRendererFeatures(t *testing.T) {
 	}
 }
 
+func TestNoFocus(t *testing.T) {
+	for _, no := range []bool{false, true} {
+		if got := New(Config{NoFocus: no}).gc.NoFocus; got != no {
+			t.Errorf("NoFocus %v reached the window as %v", no, got)
+		}
+	}
+}
+
 func TestWindowDevicePreflight(t *testing.T) {
 	info := gputypes.AdapterInfo{Name: "test GPU", Backend: gputypes.BackendVulkan}
 	limits := gputypes.DefaultLimits()
