@@ -49,6 +49,9 @@ func fromFeatures(f gputypes.Features) gfx.Features {
 	if f.Contains(gputypes.FeatureDepth32FloatStencil8) {
 		out |= gfx.FeatureDepth32FloatStencil8
 	}
+	if f.Contains(gw.FeatureBindlessTextures) {
+		out |= gfx.FeatureBindlessTextures
+	}
 	return out
 }
 

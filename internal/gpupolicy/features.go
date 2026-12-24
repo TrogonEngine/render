@@ -11,4 +11,13 @@ const OptionalFeatures = gputypes.Features(gputypes.FeatureTimestampQuery) |
 	gputypes.Features(gputypes.FeatureTextureCompressionASTC) |
 	gputypes.Features(gputypes.FeatureFloat32Filterable) |
 	gputypes.Features(gputypes.FeatureIndirectFirstInstance) |
-	gputypes.Features(gputypes.FeatureMultiDrawIndirect)
+	gputypes.Features(gputypes.FeatureMultiDrawIndirect) |
+	NativeFeatures
+
+// NativeFeatures are the features of our gpu module that gputypes has no name
+// for. This package may import gputypes only, so it repeats the bits;
+// TestNativeFeatureBits in render/wgpu compares them with the module's.
+const NativeFeatures = BindlessTextures
+
+// BindlessTextures is gpu.FeatureBindlessTextures.
+const BindlessTextures = gputypes.Features(1 << 63)

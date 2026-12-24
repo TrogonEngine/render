@@ -285,6 +285,7 @@ func open(cfg Config) (*Device, error) {
 	d := &Device{inst: inst, ad: ad, dev: dev, queue: dev.Queue(), devDesc: desc}
 	d.caps = adapterCaps(cfg.Backend, info)
 	d.caps.Limits, d.caps.Clamped, d.caps.Features = granted, clamped, grantedFeatures(dev)
+	d.caps.MaxBindlessTextures = dev.MaxBindingArrayTextures()
 	d.crossSPIRV = crossSPIRVEnabled(d.caps.Backend)
 	if d.caps.Backend == gfx.BackendVulkan || d.crossSPIRV {
 		d.shadersDisk.dir = shaderDirectory(d.caps, d.surfFmt)
@@ -400,6 +401,7 @@ func Adopt(s gfx.Surface) (*Device, error) {
 	d := &Device{ad: ad, dev: dev, queue: dev.Queue(), adopted: true, surface: s, surfFmt: format}
 	d.caps = adapterCaps(backendName(info.Backend), info)
 	d.caps.Limits, d.caps.Features = gpulimits.FromLimits(dev.Limits()), grantedFeatures(dev)
+	d.caps.MaxBindlessTextures = dev.MaxBindingArrayTextures()
 	if err := gpulimits.CheckBaseline(d.caps.Adapter, d.caps.Limits); err != nil {
 		return nil, err
 	}
@@ -785,7 +787,14 @@ func (d *Device) CreateBindGroupLayout(desc *gfx.BindGroupLayoutDesc) (gfx.BindG
 		return 0, over(desc.Label, "MaxBindingsPerBindGroup", n, limit)
 	}
 	entries := make([]gputypes.BindGroupLayoutEntry, len(desc.Entries))
+	var arrays []gw.BindingArray
 	for i, e := range desc.Entries {
+		if e.Count > 0 {
+			if !d.caps.Features.Has(gfx.FeatureBindlessTextures) {
+				return 0, fmt.Errorf("wgpu: layout %q: binding %d is an array: %w", desc.Label, e.Binding, gfx.ErrUnsupported)
+			}
+			arrays = append(arrays, gw.BindingArray{Binding: e.Binding, Count: e.Count})
+		}
 		if n := uint64(e.Binding) + 1; n > limit {
 			return 0, over(desc.Label, "MaxBindingsPerBindGroup", n, limit)
 		}
@@ -795,7 +804,7 @@ func (d *Device) CreateBindGroupLayout(desc *gfx.BindGroupLayoutDesc) (gfx.BindG
 		}
 		entries[i] = le
 	}
-	l, err := d.dev.CreateBindGroupLayout(&gw.BindGroupLayoutDescriptor{Label: desc.Label, Entries: entries})
+	l, err := d.dev.CreateBindGroupLayout(&gw.BindGroupLayoutDescriptor{Label: desc.Label, Entries: entries, Arrays: arrays})
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: layout %q: %w", desc.Label, err)
 	}
@@ -922,11 +931,23 @@ func (d *Device) CreateBindGroup(desc *gfx.BindGroupDesc) (gfx.BindGroupID, erro
 			break
 		}
 	}
+	arrays := make([]gw.TextureArray, len(desc.Arrays))
+	for i, a := range desc.Arrays {
+		arrays[i] = gw.TextureArray{Binding: a.Binding, Views: make([]*gw.TextureView, len(a.Textures))}
+		for j, id := range a.Textures {
+			t, tok := d.textures.Get(core.Handle[textureObj](id))
+			if !tok || t.sampled == nil {
+				ok = false
+				break
+			}
+			arrays[i].Views[j] = t.sampled
+		}
+	}
 	d.mu.Unlock()
 	if !ok {
 		return 0, fmt.Errorf("wgpu: bind group %q: %w: layout, buffer, sampled texture or sampler", desc.Label, gfx.ErrInvalidHandle)
 	}
-	g, err := d.dev.CreateBindGroup(&gw.BindGroupDescriptor{Label: desc.Label, Layout: layout, Entries: entries})
+	g, err := d.dev.CreateBindGroup(&gw.BindGroupDescriptor{Label: desc.Label, Layout: layout, Entries: entries, TextureArrays: arrays})
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: bind group %q: %w", desc.Label, err)
 	}
