@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.2.0 - 2026-12-24
+
+### Added
+
+- feat(render): material table, async liquids, shading rates and windows without focus ([#93](https://github.com/TrogonEngine/render/pull/93))
+- feat(render): graphics round: light, rays, materials, sky, water, ground and camera ([#91](https://github.com/TrogonEngine/render/pull/91))
+- feat: virtual textures, splats, surface graphs, ocean and rain, AgX and pixel GI ([#88](https://github.com/TrogonEngine/render/pull/88))
+- feat(scene2d): draw tile maps ([#89](https://github.com/TrogonEngine/render/pull/89))
+- feat(render): bring desktop compute, layered transparency and P0 lighting into one tested build ([#83](https://github.com/TrogonEngine/render/pull/83))
+
+### Fixed
+
+- fix: report sane currents on steep beds and keep blended bumps rough ([#90](https://github.com/TrogonEngine/render/pull/90))
+
+### Changed
+
+- Probe lighting fixes, per-pixel indirect light, AgX and desktop compute ([#86](https://github.com/TrogonEngine/render/pull/86))
+
+[Full comparison](https://github.com/TrogonEngine/render/compare/v0.1.1...v0.2.0)
+
 ## v0.1.1 - 2026-12-23
 
 ### Fixed
