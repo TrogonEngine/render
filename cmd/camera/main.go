@@ -58,6 +58,7 @@ var scenes = []scene{
 	{"03-local-exposure", 2, 1, localShots},
 	{"04-color-tables", 2, 1, tableShots},
 	{"05-hot-air", 2, 3, heatShots},
+	{"06-styles", 2, 0, styleShots},
 }
 
 func (s *set) packet(sh shot, w, h uint32, on bool) *gfx.FramePacket {

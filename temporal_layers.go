@@ -75,7 +75,8 @@ func (l *temporalLayers) release(r *Renderer) {
 func (r *Renderer) beginTemporalLayers(ctx *gfx.PassContext) error {
 	l := &r.cur.taa.layers
 	l.count, l.split = 0, false
-	if !r.temporal() || r.adapter.Upscale != nil || len(r.motion.blended)+len(r.motion.particles.runs) == 0 {
+	// A painted picture has no layers left to tell apart.
+	if !r.temporal() || r.adapter.Upscale != nil || r.cur.look.style.draws() || len(r.motion.blended)+len(r.motion.particles.runs) == 0 {
 		return nil
 	}
 	if err := r.captureTemporalLayer(ctx, &l.panes[0].below); err != nil {

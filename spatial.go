@@ -28,7 +28,11 @@ func (r *Renderer) edgeInputKey() gfx.PipelineKey {
 		}
 		return r.scenePostKey(f, hdrFormat)
 	}
-	return r.scenePostKey(4, hdrFormat) // EDGE_INPUT
+	f := uint32(4) // EDGE_INPUT
+	if r.aa == AAFXAA {
+		f |= 2 // before a style (camera_style.go)
+	}
+	return r.scenePostKey(f, hdrFormat)
 }
 
 func (r *Renderer) edgeGroup(t *viewTargets) (gfx.BindGroupID, error) {

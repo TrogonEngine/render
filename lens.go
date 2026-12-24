@@ -285,7 +285,7 @@ func (r *Renderer) lensPost(t *viewTargets) (pipe gfx.PipelineID, group gfx.Bind
 		return 0, 0, false, nil
 	}
 	key := r.tonemapKey(t.outFormat)
-	if r.spatial() {
+	if r.spatial() || t.look.style.on() {
 		key = r.edgeInputKey()
 	}
 	key.Features |= tonemapLens

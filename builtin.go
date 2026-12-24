@@ -766,7 +766,11 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 			}
 			input, group = easu, t.edges.upscale
 		}
-		c.BeginPass(gfx.RenderPassDesc{Label: "aa.scene", Color: gfx.ColorAttachment{Target: scene, Load: gfx.LoadClear}, Width: width, Height: height})
+		target := scene
+		if !r.fsr() {
+			target = t.gradeInto(scene)
+		}
+		c.BeginPass(gfx.RenderPassDesc{Label: "aa.scene", Color: gfx.ColorAttachment{Target: target, Load: gfx.LoadClear}, Width: width, Height: height})
 		c.SetPipeline(input)
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, group)
@@ -775,6 +779,11 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 		}
 		c.Draw(3, 1, 0, 0)
 		c.EndPass()
+		if !r.fsr() {
+			if err := r.drawStyle(ctx, t, scene); err != nil {
+				return err
+			}
+		}
 		group = final
 		if r.temporal() {
 			ready, err := r.resolveTemporal(ctx, t, &group)
@@ -783,12 +792,43 @@ func (p tonemapPass) Encode(ctx *gfx.PassContext) error {
 			}
 		}
 	}
+	style := gfx.BindGroupID(0)
+	if s := &t.look.style; s.print || s.on() && !r.spatial() {
+		if !r.spatial() {
+			if !lens {
+				if pipe, ok, failed = r.ready(r.fogLightKey(r.edgeInputKey())); failed || !ok {
+					return errBuiltinFailed
+				}
+			}
+			c.BeginPass(gfx.RenderPassDesc{Label: "style.graded", Color: gfx.ColorAttachment{Target: s.graded.id, Load: gfx.LoadClear}, Width: s.graded.w, Height: s.graded.h})
+			c.SetPipeline(pipe)
+			c.SetBindGroup(0, ctx.FrameGroup)
+			c.SetBindGroup(1, group)
+			t.bindSamples(c)
+			c.Draw(3, 1, 0, 0)
+			c.EndPass()
+			if err := r.drawStyle(ctx, t, s.done.id); err != nil {
+				return err
+			}
+			if group, err = r.printGroup(t); err != nil {
+				return err
+			}
+		}
+		if pipe, ok, failed = r.ready(r.printKey(t.outFormat)); failed || !ok {
+			return errBuiltinFailed
+		}
+		if style, err = r.styleGroup(t, 6, 0, 0, 0); err != nil {
+			return err
+		}
+	}
 	c.BeginPass(gfx.RenderPassDesc{Color: gfx.ColorAttachment{Target: ctx.Color, Load: gfx.LoadClear, Clear: ctx.ClearColor},
 		Width: ctx.Width, Height: ctx.Height})
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, group)
-	if !r.spatial() {
+	if style != 0 {
+		c.SetBindGroup(2, style)
+	} else if !r.spatial() {
 		t.bindSamples(c)
 	}
 	c.Draw(3, 1, 0, 0)

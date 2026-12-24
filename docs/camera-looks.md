@@ -98,6 +98,39 @@ look := gfx.PostProcess{Tables: gfx.TableMixes{{Table: gfx.ColorTableOf("dusk"),
 
 One table took 0.08 ms.
 
+## Stylised looks
+
+Four looks redraw the picture. They combine with each other, with the grading and with the tone curve, and are drawn in this order. Their sizes are pixels of a picture 1080 high, so a look keeps its proportions at every resolution.
+
+```go
+painting := gfx.PostProcess{Painterly: gfx.Painterly{Strength: 1}, Ink: gfx.Ink{Strength: .8}}
+sketch := gfx.PostProcess{Ink: gfx.Ink{Strength: 1, Hatching: 1, Paper: 1}}
+comic := gfx.PostProcess{Ink: gfx.Ink{Strength: 1, Width: 2.4}, Halftone: gfx.Halftone{Strength: 1}}
+console := gfx.PostProcess{PixelArt: gfx.PixelArt{Strength: 1, Size: 6, Levels: 7, Dither: .8}}
+```
+
+- **Painterly** replaces detail by strokes of colour that follow the shapes, and keeps edges sharp. `Size` is the radius of a stroke. `Stretch` makes strokes along edges longer or rounder.
+- **Ink** draws lines around things and on creases, from the depth of the scene. `Creases` chooses how sharp a fold must be: 35 degrees at 0, 8 at 1, none at -1. `Hatching` fills the shade with up to three layers of strokes. `Paper` fades the colours to white, and `Fade` ends the lines at a distance.
+- **PixelArt** draws large pixels. `Levels` limits the steps of each channel and `Dither` hides them in a pattern.
+- **Halftone** prints with dots of cyan, magenta, yellow and black, or only black with `Mono`. The picture gets a little lighter, as dots look darker than an even colour. Lines finer than the dots stay whole.
+
+They stay calm in motion. Painting and ink come before the temporal anti-aliasing. Strokes of the hatching lie on the surfaces in the world, and their number adapts to the distance. Dots and large pixels move with the middle of the picture as the camera turns, or as a parallel camera moves.
+
+Limits:
+
+- Ink sees shapes only, not normal maps, textures or glass. For lines around chosen objects use `Renderer.SetOutlines`, and for flat shading `ToonSteps` of a material.
+- The strokes on something that moves stay in the world, so it moves through them.
+- With painting or ink, temporal anti-aliasing treats transparent surfaces as part of the scene behind them. Fast glass can leave a faint trail.
+- On HDR displays, dots and paper are as bright as paper white.
+- A frame generator installed with `SetTemporalAdapter` gets the picture before dots and large pixels.
+
+| Look | GPU time |
+| --- | --- |
+| Painterly | 1.43 ms |
+| Lines and hatching | 0.26 ms |
+| Large pixels | 0.13 ms |
+| Lines and dots | 0.44 ms |
+
 ## In a scene
 
 `gfx.post_volume` is a box, a sphere or, without a size, the whole world. Its entity's position is the middle and its scale stretches it. It has a field for each setting of a look. `Table` is the GUID of a `.cube` file among the assets. Until the file is loaded, the volume draws without it.

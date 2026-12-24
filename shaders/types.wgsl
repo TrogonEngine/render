@@ -380,3 +380,19 @@ struct CameraLook {
     heat_size: vec4<f32>,               // as small_size, of its shifts
     flare_sun: vec4<f32>,               // the sun's disc: xy uv, z radius in heights of the picture, w its light over what is drawn
 };
+
+// The stylised looks of a view (camera_style.go). Lengths are in pixels of the
+// picture that a pass draws.
+struct CameraStyle {
+    info: vec4<u32>,                    // x 1 if the picture is encoded for an upscaler, y 1 to smooth edges as it is shown
+    size: vec4<f32>,                    // xy 1 over the drawn size of the picture, zw 1 over its texture's
+    flow_size: vec4<f32>,               // the same of the structure tensor
+    paint: vec4<f32>,                   // strength, radius, how much edges stretch a stroke
+    ink: vec4<f32>,                     // strength of lines and hatching, width, angle of a crease
+    ink_look: vec4<f32>,                // spacing of the hatching, paper, distance where lines end
+    ink_color: vec4<f32>,
+    pixel: vec4<f32>,                   // strength, size, levels, dither
+    pixel_at: vec4<f32>,                // xy where the pattern starts
+    dots: vec4<f32>,                    // strength, size, black dots alone
+    screens: array<vec4<f32>, 4>,       // of cyan, magenta, yellow and black: cosine and sine of the angle, zw start in dots
+};

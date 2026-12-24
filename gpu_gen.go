@@ -2097,6 +2097,64 @@ func (s *gpuCameraLook) Encode(b []byte) {
 	}
 }
 
+// gpuCameraStyle is WGSL struct CameraStyle (types.wgsl:386).
+type gpuCameraStyle struct {
+	Info     [4]uint32
+	Size     mgl32.Vec4
+	FlowSize mgl32.Vec4
+	Paint    mgl32.Vec4
+	Ink      mgl32.Vec4
+	InkLook  mgl32.Vec4
+	InkColor mgl32.Vec4
+	Pixel    mgl32.Vec4
+	PixelAt  mgl32.Vec4
+	Dots     mgl32.Vec4
+	Screens  [4]mgl32.Vec4
+}
+
+// gpuCameraStyleSize is the size of CameraStyle in bytes.
+const gpuCameraStyleSize = 224
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuCameraStyleSize bytes; padding is left as it is.
+func (s *gpuCameraStyle) Encode(b []byte) {
+	_ = b[gpuCameraStyleSize-1]
+	for i := range 4 {
+		putU32(b[0+i*4:], (s.Info[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Size[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.FlowSize[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Paint[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Ink[i]))
+	}
+	for i := range 4 {
+		putF32(b[80+i*4:], (s.InkLook[i]))
+	}
+	for i := range 4 {
+		putF32(b[96+i*4:], (s.InkColor[i]))
+	}
+	for i := range 4 {
+		putF32(b[112+i*4:], (s.Pixel[i]))
+	}
+	for i := range 4 {
+		putF32(b[128+i*4:], (s.PixelAt[i]))
+	}
+	for i := range 4 {
+		putF32(b[144+i*4:], (s.Dots[i]))
+	}
+	for i1 := range 4 {
+		for i := range 4 {
+			putF32(b[160+i1*16+i*4:], (s.Screens[i1][i]))
+		}
+	}
+}
+
 // gpuStructLayouts is the WGSL layout of every generated struct.
 func gpuStructLayouts() []wgsl.StructLayout {
 	return []wgsl.StructLayout{
@@ -2557,6 +2615,19 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "heat", Offset: 480, Size: 16},
 			{Name: "heat_size", Offset: 496, Size: 16},
 			{Name: "flare_sun", Offset: 512, Size: 16},
+		}},
+		{Name: "CameraStyle", Size: 224, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "info", Offset: 0, Size: 16},
+			{Name: "size", Offset: 16, Size: 16},
+			{Name: "flow_size", Offset: 32, Size: 16},
+			{Name: "paint", Offset: 48, Size: 16},
+			{Name: "ink", Offset: 64, Size: 16},
+			{Name: "ink_look", Offset: 80, Size: 16},
+			{Name: "ink_color", Offset: 96, Size: 16},
+			{Name: "pixel", Offset: 112, Size: 16},
+			{Name: "pixel_at", Offset: 128, Size: 16},
+			{Name: "dots", Offset: 144, Size: 16},
+			{Name: "screens", Offset: 160, Size: 64},
 		}},
 	}
 }
@@ -4673,6 +4744,37 @@ func (r *smokeComputeBindings) entries() []gfx.BindGroupEntry {
 		{Binding: 0, Buffer: r.SmokeParams, Size: 304},
 		{Binding: 1, Buffer: r.SmokeSrc, Size: 0},
 		{Binding: 2, Buffer: r.SmokeDst, Size: 0},
+	}
+}
+
+// groupStylePass is the bind group style_pass.wgsl declares its bindings in.
+const groupStylePass = 2
+
+// layoutStylePass is the layout of the bindings declared in style_pass.wgsl.
+func layoutStylePass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "style_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 224},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+	}}
+}
+
+// stylePassBindings are the resources of the bindings declared in style_pass.wgsl.
+type stylePassBindings struct {
+	Style        gfx.BufferID  // @binding(0) style: CameraStyle
+	StylePicture gfx.TextureID // @binding(1) style_picture: texture_2d<f32>
+	StyleFlow    gfx.TextureID // @binding(2) style_flow: texture_2d<f32>
+	StyleEdges   gfx.TextureID // @binding(3) style_edges: texture_2d<f32>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *stylePassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Style, Size: 224},
+		{Binding: 1, Texture: r.StylePicture},
+		{Binding: 2, Texture: r.StyleFlow},
+		{Binding: 3, Texture: r.StyleEdges},
 	}
 }
 

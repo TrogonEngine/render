@@ -90,12 +90,14 @@ type lookTargets struct {
 	air     lookTexture
 	light   lightTargets
 	heat    heatTargets
+	style   styleTargets
 }
 
 func (l *lookTargets) free(r *Renderer) {
 	r.Defer(l.group.Resource())
 	l.light.free(r)
 	l.heat.free(r)
+	l.style.free(r)
 	r.Defer(l.air.id.Resource())
 	r.Defer(l.u.Resource())
 	*l = lookTargets{}
@@ -118,7 +120,11 @@ func (r *Renderer) prepareLook(p *gfx.FramePacket, v *gfx.View, t *viewTargets, 
 	l := &t.look
 	l.on, l.ready = false, false
 	if !r.builtins || t.role == roleScene {
+		l.style.paint, l.style.ink, l.style.print = false, false, false
 		return nil
+	}
+	if err := r.prepareStyle(v, t); err != nil {
+		return err
 	}
 	var g gpuCameraLook
 	r.look.tables.fill(&g, &r.look.now.Tables)

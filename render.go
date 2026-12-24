@@ -795,6 +795,13 @@ func (r *Renderer) BuiltinKeys(outputs ...gfx.TextureFormat) []gfx.PipelineKey {
 			}
 		}
 	}
+	for _, f := range append([]gfx.TextureFormat{r.cfg.ColorFormat}, outputs...) {
+		for _, k := range r.setStyleKeys(f) {
+			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
 	// Entering a volume must not expose an ungraded first frame when the
 	// application prewarmed the scene. Keep the default pipeline set small.
 	if r.post.base != (PostProcess{}) || len(r.post.volumes) > 0 {
