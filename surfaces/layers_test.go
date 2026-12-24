@@ -84,3 +84,33 @@ func TestPlantInCurrent(t *testing.T) {
 		t.Fatal("recovery", p.Bend)
 	}
 }
+
+// A bumpy finish must stay rough in its smaller mips after a blend too.
+func TestBlendKeepsDistantRoughness(t *testing.T) {
+	const n = 4
+	pix := func(a, b [4]byte) []byte {
+		out := make([]byte, 0, 4*n*n)
+		for i := range n * n {
+			if i%2 == 0 {
+				out = append(out, a[:]...)
+			} else {
+				out = append(out, b[:]...)
+			}
+		}
+		return out
+	}
+	grey := pix([4]byte{128, 40, 0, 255}, [4]byte{128, 40, 0, 255})
+	bumpy := Set{squareTexture("c", n, grey, true), squareTexture("p", n, grey, false), squareTexture("n", n, pix([4]byte{218, 128, 218, 255}, [4]byte{38, 128, 218, 255}), false)}
+	out, err := bumpy.Blend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for level := 1; level < len(out.Packed.Mips); level++ {
+		if rough, normal := out.Packed.Mips[level][1], out.Normal.Mips[level]; rough < 100 || normal[2] < 254 {
+			t.Errorf("mip %d: roughness %d, normal %v", level, rough, normal[:3])
+		}
+	}
+	if out.Packed.Mips[0][1] != 40 {
+		t.Error("the full size changed", out.Packed.Mips[0][:4])
+	}
+}
