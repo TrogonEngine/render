@@ -274,9 +274,9 @@ func TestMaterialTableLimits(t *testing.T) {
 }
 
 // tableRenderer has a table on a device that draws nothing, and shows one cube.
-func tableRenderer(t *testing.T) (*Renderer, *gfx.FramePacket) {
+func tableRenderer(t *testing.T, textures int) (*Renderer, *gfx.FramePacket) {
 	t.Helper()
-	r, _ := newRenderer(t, null.Config{Features: gfx.FeatureBindlessTextures}, Config{MaterialTextures: 64})
+	r, _ := newRenderer(t, null.Config{Features: gfx.FeatureBindlessTextures}, Config{MaterialTextures: textures})
 	if !r.MaterialTable().On {
 		t.Fatal("no table")
 	}
@@ -300,7 +300,7 @@ func tableMaterial(t *testing.T, r *Renderer, picture gfx.TextureID) gfx.Materia
 // A picture that comes back takes another place than the one it had. Its old
 // place may not name it any more once it is destroyed.
 func TestMaterialTableReturningPicture(t *testing.T) {
-	r, p := tableRenderer(t)
+	r, p := tableRenderer(t, 64)
 	x, y := tableTile(t, r, 0), tableTile(t, r, 1)
 	a, b := tableMaterial(t, r, x), tableMaterial(t, r, y)
 	for _, id := range []gfx.MaterialID{a, b} {
@@ -326,7 +326,7 @@ func TestMaterialTableReturningPicture(t *testing.T) {
 // A picture may be destroyed before the materials that use it. The table then
 // gives its place back as it does the other way round.
 func TestMaterialTablePictureFirst(t *testing.T) {
-	r, _ := tableRenderer(t)
+	r, _ := tableRenderer(t, 64)
 	keep := tableMaterial(t, r, tableTile(t, r, 0))
 	before := r.MaterialTable()
 	white := r.table.places[r.shared.white]
@@ -348,5 +348,30 @@ func TestMaterialTablePictureFirst(t *testing.T) {
 	}
 	if err := r.DestroyMaterial(keep); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The place of a destroyed picture stays taken while a material reads it, so
+// the array may not grow past its end meanwhile.
+func TestMaterialTableFullOfDestroyed(t *testing.T) {
+	r, _ := tableRenderer(t, 64)
+	r, p := tableRenderer(t, r.MaterialTable().Textures+1)
+	x := tableTile(t, r, 0)
+	first := tableMaterial(t, r, x)
+	if err := r.DestroyTexture(x); err != nil {
+		t.Fatal(err)
+	}
+	late := tableMaterial(t, r, tableTile(t, r, 1))
+	for range tableLateFrames + 1 {
+		p.Frame++
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a, _ := r.material(first); a.table == 0 {
+		t.Error("the first material has no place")
+	}
+	if b, _ := r.material(late); b.table != 0 {
+		t.Error("the array has no place for the second picture, and the table took it")
 	}
 }
