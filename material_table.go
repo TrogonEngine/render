@@ -73,8 +73,8 @@ type materialTable struct {
 	room   int             // entries the buffer has room for
 	free   []uint32        // slots given back
 	used   int             // slots in use
-	maps   []gfx.TextureID
-	refs   []int32 // materials that use each place of maps
+	maps   []gfx.TextureID // white where no picture is left
+	refs   []int32         // materials that use each place of maps
 	places map[gfx.TextureID]uint32
 	spare  []uint32 // places given back
 
@@ -100,7 +100,7 @@ type MaterialTableStats struct {
 // MaterialTable returns the state of [Config.MaterialTextures].
 func (r *Renderer) MaterialTable() MaterialTableStats {
 	s := r.table.stats
-	s.On, s.Materials, s.Textures = r.table.on, r.table.used, len(r.table.places)
+	s.On, s.Materials, s.Textures = r.table.on, r.table.used, r.table.pictures()
 	return s
 }
 
@@ -192,6 +192,10 @@ func tableSource(src string, textures int) (string, error) {
 	return "enable wgpu_binding_array;\n" + strings.Replace(src, "// @table\n", strings.Replace(tableBlock, "MAPS", strconv.Itoa(textures), 1), 1), nil
 }
 
+// pictures counts the places in use. places can be shorter: a picture that
+// was destroyed leaves it before the materials that read its place.
+func (t *materialTable) pictures() int { return len(t.maps) - len(t.spare) }
+
 // add gives a material its place, if the table can hold it: a solid or cut
 // out built-in material that needs no group or pass of its own.
 func (t *materialTable) add(r *Renderer, m *material, u *gpuMaterial) {
@@ -215,7 +219,7 @@ func (t *materialTable) add(r *Renderer, m *material, u *gpuMaterial) {
 			fresh++
 		}
 	}
-	if len(t.places)+fresh > t.textures || t.used >= tableMaterials {
+	if t.pictures()+fresh > t.textures || t.used >= tableMaterials {
 		return
 	}
 	var slot uint32
@@ -261,15 +265,20 @@ func (t *materialTable) add(r *Renderer, m *material, u *gpuMaterial) {
 	}
 }
 
-func (t *materialTable) remove(m *material) {
+func (t *materialTable) remove(r *Renderer, m *material) {
 	if m.table == 0 {
 		return
 	}
 	for _, place := range m.tableMaps {
 		if t.refs[place]--; t.refs[place] == 0 {
 			// The group may hold the picture until the next one is made:
-			// drop lets go of it when the picture is destroyed.
-			delete(t.places, t.maps[place])
+			// drop lets go of it when the picture is destroyed. The place
+			// forgets it now, as the picture gets another one if it comes
+			// back. After drop the place holds white, which has its own.
+			if id := t.maps[place]; t.places[id] == place {
+				delete(t.places, id)
+			}
+			t.maps[place] = r.shared.white
 			t.spare = append(t.spare, place)
 		}
 	}
@@ -284,8 +293,9 @@ func (t *materialTable) drop(r *Renderer, id gfx.TextureID) {
 	if !t.on {
 		return
 	}
-	if i := slices.Index(t.maps, id); i >= 0 {
-		t.maps[i] = r.shared.white
+	if place, ok := t.places[id]; ok {
+		t.maps[place] = r.shared.white
+		delete(t.places, id)
 	}
 	// A place can have gone to another picture since the group was made.
 	if slices.Contains(t.held, id) {

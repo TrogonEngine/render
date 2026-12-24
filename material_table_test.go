@@ -272,3 +272,81 @@ func TestMaterialTableLimits(t *testing.T) {
 		}
 	}
 }
+
+// tableRenderer has a table on a device that draws nothing, and shows one cube.
+func tableRenderer(t *testing.T) (*Renderer, *gfx.FramePacket) {
+	t.Helper()
+	r, _ := newRenderer(t, null.Config{Features: gfx.FeatureBindlessTextures}, Config{MaterialTextures: 64})
+	if !r.MaterialTable().On {
+		t.Fatal("no table")
+	}
+	m, err := testscene.Upload(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, &gfx.FramePacket{Views: []gfx.View{{View: mgl32.Ident4(), Proj: mgl32.Perspective(1, 1, .1, 100), Width: 64, Height: 64}},
+		Instances: []gfx.Instance{{Mesh: m.Cube, Transform: mgl32.Translate3D(0, 0, -5), Color: mgl32.Vec4{1, 1, 1, 1}}}}
+}
+
+func tableMaterial(t *testing.T, r *Renderer, picture gfx.TextureID) gfx.MaterialID {
+	t.Helper()
+	id, err := r.CreateMaterial(&gfx.MaterialDesc{Textures: gfx.MaterialTextures{BaseColor: picture}, Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, Roughness: .5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A picture that comes back takes another place than the one it had. Its old
+// place may not name it any more once it is destroyed.
+func TestMaterialTableReturningPicture(t *testing.T) {
+	r, p := tableRenderer(t)
+	x, y := tableTile(t, r, 0), tableTile(t, r, 1)
+	a, b := tableMaterial(t, r, x), tableMaterial(t, r, y)
+	for _, id := range []gfx.MaterialID{a, b} {
+		if err := r.DestroyMaterial(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := tableMaterial(t, r, x)
+	if err := r.DestroyMaterial(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DestroyTexture(x); err != nil {
+		t.Fatal(err)
+	}
+	for range tableLateFrames + 1 {
+		p.Frame++
+		if err := r.Render(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A picture may be destroyed before the materials that use it. The table then
+// gives its place back as it does the other way round.
+func TestMaterialTablePictureFirst(t *testing.T) {
+	r, _ := tableRenderer(t)
+	keep := tableMaterial(t, r, tableTile(t, r, 0))
+	before := r.MaterialTable()
+	white := r.table.places[r.shared.white]
+	for i := range 5 {
+		x := tableTile(t, r, i+1)
+		m := tableMaterial(t, r, x)
+		if err := r.DestroyTexture(x); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.DestroyMaterial(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if now := r.MaterialTable(); now != before {
+		t.Errorf("the table went from %+v to %+v", before, now)
+	}
+	if place, ok := r.table.places[r.shared.white]; !ok || place != white {
+		t.Errorf("white is at place %d, %t, and was at %d", place, ok, white)
+	}
+	if err := r.DestroyMaterial(keep); err != nil {
+		t.Fatal(err)
+	}
+}

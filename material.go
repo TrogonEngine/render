@@ -65,7 +65,7 @@ func (m *material) colorGroup(failed bool) gfx.BindGroupID {
 }
 
 func (m *material) free(r *Renderer) {
-	r.table.remove(m)
+	r.table.remove(r, m)
 	r.decals.surface.drop(r, m.uniform)
 	r.Defer(m.proxyGroup.Resource())
 	r.Defer(m.neuralGroup.Resource())
