@@ -68,23 +68,20 @@ func newRayGlass(p gfx.MaterialParams) *rayGlass {
 	if p.Optics.SolidGlass {
 		thickness = -1 // use the actual distance between mesh intersections
 	}
-	var spread float32
-	if v := p.Optics.AbbeNumber; v > 0 {
-		spread = (p.GlassIOR - 1) / max(v, 1e-6)
-	}
-	return &rayGlass{words: [7]float32{p.GlassIOR, spread, thickness, orOne(p.Optics.Transmission),
+	return &rayGlass{words: [7]float32{p.GlassIOR, glassSpread(p), thickness, orOne(p.Optics.Transmission),
 		p.Absorption[0], p.Absorption[1], p.Absorption[2]}, packed: p.Optics.PackedGlass}
 }
 
 type coverageKey struct {
-	part      *rtPart
-	glass     *rayGlass
-	texture   gfx.TextureID
-	threshold float32
-	maps      [5]gfx.TextureID // base, emission, metallic/roughness, normal, occlusion
-	uv1       gfx.TextureSet
-	root      gfx.BufferID
-	clampBase bool
+	part       *rtPart
+	glass      *rayGlass
+	texture    gfx.TextureID
+	threshold  float32
+	maps       [5]gfx.TextureID // base, emission, metallic/roughness, normal, occlusion
+	uv1        gfx.TextureSet
+	root       gfx.BufferID
+	clampBase  bool
+	shadowless bool // only while traced light asks
 }
 
 // The first word enables layered traversal. Each material header points
@@ -127,6 +124,7 @@ func (r *Renderer) uploadCoverage(p *gfx.FramePacket) error {
 			if m.virtualBase {
 				key.root, key.clampBase = m.uniform, m.clampBase
 			}
+			key.shadowless = m.shadowless && s.shadowless
 			if len(part.extra) > 0 {
 				key.uv1 = m.rayMaps.UV1
 				key.part = part
@@ -214,7 +212,7 @@ func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool 
 			images[k.texture] = uint32(len(c.data) / 4)
 			c.data = append(c.data, a.pixels...)
 		}
-		if k.texture != 0 {
+		if k.texture != 0 || k.shadowless {
 			putU32(c.data, 1)
 		}
 		var extra uint32
@@ -225,6 +223,9 @@ func (c *rayCoverage) pack(alpha map[gfx.TextureID]rayAlpha, limit uint64) bool 
 		flags := uint32(k.uv1)
 		if k.clampBase {
 			flags |= 1 << 31
+		}
+		if k.shadowless {
+			flags |= 1 << 28
 		}
 		if k.glass != nil {
 			flags |= 1 << 30

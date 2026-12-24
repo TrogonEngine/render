@@ -13,7 +13,7 @@ const (
 	// MaxSurfaceDecals is the number of boxes that can share the pre-lighting pass.
 	MaxSurfaceDecals = len(gpuSurfaceDecals{}.Boxes)
 
-	surfaceEnabled           = LitThinGlass << 1 // immediately after litFeatures
+	surfaceEnabled           = litFeatureEnd // immediately after litFeatures
 	surfaceExcludeRestricted = surfaceEnabled << 1
 )
 
@@ -169,7 +169,7 @@ func (s *surfaceState) prepare(r *Renderer, p *gfx.FramePacket) error {
 
 // Split only batches containing a boundary between eligible and excluded
 // receivers. Shift both the instance and the indirect cull-job ranges.
-func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *mesh) error {
+func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *mesh, lit gfx.PipelineKey) error {
 	s := &r.decals.surface
 	receives := func(i uint32) bool {
 		return s.restricted == 0 || r.decals.filter.Receiver(ctx.ViewIndex, ctx.Packet.Instances[r.order[i]])
@@ -188,7 +188,7 @@ func (r *Renderer) drawSurface(ctx *gfx.PassContext, b batch, m *material, msh *
 				run.count++
 			}
 		}
-		k := m.lit
+		k := lit
 		project := selected || s.restricted < s.count
 		if project {
 			k.Shader += ".surface"

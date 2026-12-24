@@ -1739,6 +1739,62 @@ func (r *casterComputeBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupCausticsCompute is the bind group caustics_compute.wgsl declares its bindings in.
+const groupCausticsCompute = 1
+
+// layoutCausticsCompute is the layout of the bindings declared in caustics_compute.wgsl.
+func layoutCausticsCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "caustics_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+	}}
+}
+
+// causticsComputeBindings are the resources of the bindings declared in caustics_compute.wgsl.
+type causticsComputeBindings struct {
+	CausticData   gfx.BufferID  // @binding(0) caustic_data: array<u32, 0>
+	CausticSplats gfx.TextureID // @binding(1) caustic_splats: texture_2d<f32>
+	CausticScene  gfx.TextureID // @binding(2) caustic_scene: texture_depth_2d
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *causticsComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.CausticData, Size: 0},
+		{Binding: 1, Texture: r.CausticSplats},
+		{Binding: 2, Texture: r.CausticScene},
+	}
+}
+
+// groupCausticsPass is the bind group caustics_pass.wgsl declares its bindings in.
+const groupCausticsPass = 1
+
+// layoutCausticsPass is the layout of the bindings declared in caustics_pass.wgsl.
+func layoutCausticsPass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "caustics_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+	}}
+}
+
+// causticsPassBindings are the resources of the bindings declared in caustics_pass.wgsl.
+type causticsPassBindings struct {
+	CausticMemory  gfx.BufferID  // @binding(0) caustic_memory: array<u32, 0>
+	CausticSurface gfx.TextureID // @binding(1) caustic_surface: texture_2d<f32>
+	CausticDepth   gfx.TextureID // @binding(2) caustic_depth: texture_depth_2d
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *causticsPassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.CausticMemory, Size: 0},
+		{Binding: 1, Texture: r.CausticSurface},
+		{Binding: 2, Texture: r.CausticDepth},
+	}
+}
+
 // groupClusterCompute is the bind group cluster_compute.wgsl declares its bindings in.
 const groupClusterCompute = 0
 
@@ -2369,6 +2425,59 @@ func (r *particleSceneBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Texture: r.SceneDistance},
 		{Binding: 1, Buffer: r.ParticleLooks, Size: 0},
+	}
+}
+
+// groupPathCompute is the bind group path_compute.wgsl declares its bindings in.
+const groupPathCompute = 1
+
+// layoutPathCompute is the layout of the bindings declared in path_compute.wgsl.
+func layoutPathCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "path_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// pathComputeBindings are the resources of the bindings declared in path_compute.wgsl.
+type pathComputeBindings struct {
+	PathData    gfx.BufferID // @binding(0) path_data: array<u32, 0>
+	PathWeights gfx.BufferID // @binding(1) path_weights: array<vec4<f32>, 0>
+	PathNet     gfx.BufferID // @binding(2) path_net: array<u32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *pathComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.PathData, Size: 0},
+		{Binding: 1, Buffer: r.PathWeights, Size: 0},
+		{Binding: 2, Buffer: r.PathNet, Size: 0},
+	}
+}
+
+// groupPathResolvePass is the bind group path_resolve_pass.wgsl declares its bindings in.
+const groupPathResolvePass = 1
+
+// layoutPathResolvePass is the layout of the bindings declared in path_resolve_pass.wgsl.
+func layoutPathResolvePass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "path_resolve_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+	}}
+}
+
+// pathResolvePassBindings are the resources of the bindings declared in path_resolve_pass.wgsl.
+type pathResolvePassBindings struct {
+	PathResult     gfx.BufferID  // @binding(0) path_result: array<u32, 0>
+	PathSurfaceMap gfx.TextureID // @binding(1) path_surface_map: texture_2d<f32>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *pathResolvePassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.PathResult, Size: 0},
+		{Binding: 1, Texture: r.PathSurfaceMap},
 	}
 }
 

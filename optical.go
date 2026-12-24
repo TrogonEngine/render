@@ -60,6 +60,7 @@ func (r *Renderer) drawOptical(ctx *gfx.PassContext) error {
 		}
 		k := r.materialShape(msh, mat.lit, b)
 		k.Blend = gfx.BlendAdditive
+		k = r.dispersed(k, mat, b.mirrored)
 		pipe, ok, failed := r.readyFor(k, b.mirrored)
 		if failed {
 			c.EndPass()

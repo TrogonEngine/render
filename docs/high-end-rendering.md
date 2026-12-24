@@ -191,8 +191,27 @@ including total internal reflection. Absorption coefficients are per metre.
 The reference model assumes smooth interfaces. Direct light rays travel in
 straight lines through tinted shadows, so the model does not focus caustics.
 Depth, normal, motion and object ID still describe the opaque or masked
-surface behind blended glass. Real-time rasterization keeps its existing
-fixed-index glass model.
+surface behind blended glass.
+
+In real time, `Environment.GlassDispersion` splits white light in glass with an
+Abbe number. It is off by default.
+
+- With `LightTracing.Mode` set to `gfx.TracedFull`, a path takes one wavelength
+  when it enters solid glass. The result settles to the spectral reference
+  (`TestPathDispersion`: 3% apart over small blocks, 12% without dispersion).
+- Otherwise a slab, that is glass with a `Thickness`, takes eight taps of the
+  scene behind it instead of one, each bent by its own index. A slab only
+  shifts what is behind it, so expect coloured edges and no rainbow. Set
+  `Thickness` on solid glass too: tracing ignores it, and the raster view needs
+  it to refract the scene at all.
+
+At 1920 x 1080 on an RTX 3070 Ti, glass over a third of the picture cost
+0.24 ms more in the raster view and 0.1 ms more when traced. Thin glass
+(`LitThinGlass`) and flat sheets in traced views do not split light.
+
+```sh
+go run -tags trogon_rayquery ./cmd/rays -scene optics -abbe 14 -dispersion
+```
 
 Run the comparison from the renderer module. Both halves use the same
 lighting, geometry and camera. RGB is on the left and spectral is on the right.

@@ -5,7 +5,10 @@
 // probe, emission, and screen-space ambient occlusion. It writes linear
 // HDR.
 //
-// Feature keys: UNLIT, NORMAL_MAP, ALPHA_MASK, THIN_GLASS.
+// Feature keys: UNLIT, NORMAL_MAP, ALPHA_MASK, THIN_GLASS, and for traced
+// lighting (path_trace.go) SURFACE_BUFFER, which writes the material instead
+// of light, EMISSION_ONLY and NO_DIRECT. DISPERSION splits white light in
+// glass (dispersion.wgsl).
 #include "lit_vertex.wgsl"
 #include "coverage.wgsl"
 #include "optical_weight.wgsl"
@@ -14,6 +17,9 @@
 #include "pixel_gi_sample.wgsl"
 #include "character.wgsl"
 #include "fog.wgsl"
+#ifdef SURFACE_BUFFER
+#include "surface_buffer.wgsl"
+#endif
 
 fn surface_fog(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     if (material.alpha.z >= 0.0 || frame.fog.x <= 0.0) { return rgb; }
@@ -23,6 +29,9 @@ fn surface_fog(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 }
 #ifdef SURFACE_DECALS
 #include "surface_decals.wgsl"
+#endif
+#ifdef DISPERSION
+#include "dispersion.wgsl"
 #endif
 
 #include "rain_ripples.wgsl"
@@ -320,6 +329,13 @@ fn fs_main(in: LitOut) ->
         indirect_n=normalize(mix(n,world_bent,0.45*(1.0-screen.x)));
     }
 
+#ifdef SURFACE_BUFFER
+    let traced_material = surface_pack(cover_color * (1.0 - 0.45 * layers.finish.x * (1.0 - cover_metal)), n, rough, cover_metal);
+    return material_color(traced_material.rgb, traced_material.a, mask);
+#else
+#ifdef EMISSION_ONLY
+    return material_color(emission, opacity, mask);
+#else
     // From here on each step adds its light before the next one starts, and
     // computes what it needs itself. GPUs with few registers otherwise build
     // the shader half as wide.
@@ -404,6 +420,7 @@ fn fs_main(in: LitOut) ->
     layers.recovered = recovered_specular(f0, ab);
     color = color + reflected * (f0 * ab.x + ab.y) * (vec3<f32>(1.0) + layers.recovered);
 
+#ifndef NO_DIRECT
     let view_dist = -(frame.view * vec4<f32>(in.world, 1.0)).z;
     let spin = shadow_spin(in.clip.xy);
 #ifdef TROGON_LIGHT_EXTRAS
@@ -440,12 +457,16 @@ fn fs_main(in: LitOut) ->
     let local = clustered_lobes(vec4<f32>(color,diffuse_energy), in.clip.xy, view_dist, in.world, n, v, diffuse, f0, rough, spin, material.scatter, layers);
     color = local.rgb;
     diffuse_energy = local.w;
+#endif
     // Thin dielectric. Sample the same environment as the specular lobe,
     // using Snell's law and a Schlick split at the front interface.
     let ior = material.alpha.w;
     if (ior >= 1.0) {
         let face = select(-n, n, dot(n,v) >= 0.0);
         let cosine = abs(dot(face, v));
+#ifdef DISPERSION
+        let transmitted = dispersed(in.world, in.clip, v, face, ior, material.film.w, thickness, rough, layer, in.probe, intensity);
+#else
         let eta = 1.0 / ior;
         var through = -eta*v + (eta*cosine - sqrt(max(0.0, 1.0 - eta*eta*(1.0 - cosine*cosine)))) * face;
         let path = thickness / max(0.05, abs(dot(face, through)));
@@ -498,6 +519,7 @@ fn fs_main(in: LitOut) ->
             }
         }
         transmitted *= exp(-material.transmission.rgb * path);
+#endif
         let f = (ior - 1.0) / (ior + 1.0);
         let glass_f0 = select(vec3<f32>(f*f) * coat_maps.z, dielectric_f0, material.coating.w > 0.5);
         var fresnel = f_schlick(glass_f0, clamp(cosine,0.0,1.0));
@@ -545,6 +567,8 @@ fn fs_main(in: LitOut) ->
         return material_color(color,1.0+standing_water,mask);
     }
     return material_color(color, opacity, mask);
+#endif
+#endif
 #endif
 #endif
 }

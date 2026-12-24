@@ -376,6 +376,8 @@ func (rm *rtMesh) buildPart(part *rtPart, m *gfx.MeshData, indices []uint32, sto
 type rtScene struct {
 	streams    map[gfx.MeshID]*rayStream
 	delta      rayDelta
+	shadowless bool // the coverage says which materials cast no shadows
+	honest     bool // a reference of the scene's own look is being traced
 	coverage   rayCoverage
 	alpha      map[gfx.TextureID]rayAlpha
 	native     hardwareRays
@@ -699,6 +701,10 @@ func (r *Renderer) prepareFrameRays(p *gfx.FramePacket, reuse bool) error {
 	}
 	scene := r.scenes.source
 	defer func() { clear(s.gpu.tasks) }()
+	env := &p.Environment
+	if want := s.honest || env.LightTracing.Mode != gfx.TracedLightOff || env.Caustics.Photons > 0; s.shadowless != want {
+		s.shadowless, reuse = want, false
+	}
 	if previous && reuse && scene != nil && scene.tail == 0 && !scene.full && !pending && !s.dirty && s.delta.native == (native != nil) && len(s.delta.index) == len(p.Instances) {
 		if ok, err := r.patchRayScene(p, scene, native); ok || err != nil {
 			s.sparse = err == nil
@@ -1045,24 +1051,29 @@ func (p rtPass) Encode(ctx *gfx.PassContext) error {
 	if f1 || f2 {
 		return errBuiltinFailed
 	}
-	g, err := r.rtGroup(t)
-	if err != nil {
-		return fmt.Errorf("render: ray tracing: %w", err)
-	}
 	c := ctx.Cmds
-	c.BeginCompute()
-	pipe := r.rt.pipe
-	if r.rt.native.active {
-		pipe = r.rt.native.pipe
+	if t.path.alone {
+		// Traced paths light every material: nothing reads these results.
+		ok1, ok2 = false, false
+	} else {
+		g, err := r.rtGroup(t)
+		if err != nil {
+			return fmt.Errorf("render: ray tracing: %w", err)
+		}
+		c.BeginCompute()
+		pipe := r.rt.pipe
+		if r.rt.native.active {
+			pipe = r.rt.native.pipe
+		}
+		c.SetPipeline(r.rayPipeline(pipe, "rt.wgsl", "cs_trace", r.rt.native.active))
+		c.SetBindGroup(0, ctx.FrameGroup)
+		c.SetBindGroup(1, g)
+		if r.rt.native.active {
+			c.SetBindGroup(2, r.rt.native.group)
+		}
+		c.Dispatch(((t.w+1)/2+7)/8, ((t.h+1)/2+7)/8, 1)
+		c.EndPass()
 	}
-	c.SetPipeline(r.rayPipeline(pipe, "rt.wgsl", "cs_trace", r.rt.native.active))
-	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, g)
-	if r.rt.native.active {
-		c.SetBindGroup(2, r.rt.native.group)
-	}
-	c.Dispatch(((t.w+1)/2+7)/8, ((t.h+1)/2+7)/8, 1)
-	c.EndPass()
 	if t.indirect.on {
 		if err := t.indirect.encode(ctx, r, t); err != nil {
 			return fmt.Errorf("render: per-pixel indirect light: %w", err)

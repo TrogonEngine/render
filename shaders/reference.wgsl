@@ -4,12 +4,15 @@
 #include "spectral.wgsl"
 #include "reference_glass.wgsl"
 #include "pupil.wgsl"
+#include "path_bsdf.wgsl"
 
 fn ref_write(start:u32,c:vec3<f32>){
     rt_out[start]=bitcast<u32>(c.x);
     rt_out[start+1u]=bitcast<u32>(c.y);
     rt_out[start+2u]=bitcast<u32>(c.z);
 }
+// The upper bits of the flags say where the area light table starts.
+fn path_ltc(i:u32)->u32{return rt_out[(rt_out[7]>>4u)+i];}
 fn ref_direction(uv:vec2<f32>)->vec3<f32>{
     let clip=vec4<f32>(uv*vec2<f32>(2.0,-2.0)+vec2<f32>(-1.0,1.0),1.0,1.0);
     let p=frame.inv_view_proj*clip;
@@ -28,6 +31,8 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
     let limit=rt_out[3];
     let spectral=(rt_out[7]&1u)!=0u;
     let thin_lens=(rt_out[7]&2u)!=0u;
+    // Light as the real-time picture has it: raster units and GGX lobes.
+    let scene=(rt_out[7]&4u)!=0u;
     let pixel=id.xy+vec2<u32>(0u,rt_out[4]);
     if (id.x>=width || id.y>=rt_out[5] || pixel.y>=height){return;}
     let at=8u+(id.y*width+id.x)*31u;
@@ -80,7 +85,7 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
     for(var s=0u;s<samples;s++){
         let seed=rt_out[6]+s*97u;
         var offset=hash2(pixel,seed);
-        if (samples==1u){offset=vec2<f32>(0.5);}
+        if (samples==1u || (rt_out[7]&8u)!=0u){offset=vec2<f32>(0.5);}
         var d=ref_direction((vec2<f32>(pixel)+offset)/size);
         var o=eye;
         if thin_lens {
@@ -191,6 +196,36 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
                 }
             }
             o=pos+n*max(0.0003,0.00002*h.t);
+            if scene {
+                let tint=m.albedo.rgb*surface_color(h).rgb*ray_map(h,7u,1u);
+                let s=path_lobes(n,-d,tint*(1.0-metal),mix(vec3<f32>(0.04),tint,metal),clamp(m.albedo.w*mr.g,0.045,1.0));
+                var sum=vec3<f32>(0.0);
+                let toward=path_sunward();
+                let day=path_reflect(s,toward,frame.sun_color.rgb);
+                let day_sum=s.diffuse*day.diffuse+day.specular;
+                if any(day_sum>vec3<f32>(0.0)) {
+                    let l=cone_dir(toward,frame.soft.x*0.5,hash2(pixel,sample_id+1u));
+                    sum+=ref_spectrum(day_sum,basis)*cloud_visibility(pos)*ref_visibility(o,l,RT_FAR,nm,basis);
+                }
+                for(var k=0u;k<arrayLength(&rt_lights);k++){
+                    let part=path_local(k,pos,s);
+                    let c=s.diffuse*part.diffuse+part.specular;
+                    if !any(c>vec3<f32>(0.0)) {continue;}
+                    var open=vec3<f32>(1.0);
+                    if rt_lights[k].color_shadow.w>=0.0 {
+                        let beam=path_light_point(k,o,hash2(pixel,sample_id+401u+k*13u))-o;
+                        let extent=length(beam);
+                        if extent>0.002 {open=ref_visibility(o,beam/extent,extent-0.001,nm,basis);}
+                    }
+                    sum+=ref_spectrum(c,basis)*open;
+                }
+                if (bounce==0u){direct+=beta*sum;emissive+=beta*glow;}else{indirect+=beta*(sum+glow);}
+                let next=path_bounce(s,hash2(pixel,sample_id+3u).x,hash2(pixel,sample_id+2u));
+                beta*=ref_spectrum(next.weight,basis);
+                d=next.dir;
+                if(all(abs(beta)<vec3<f32>(0.0001))){break;}
+                continue;
+            }
             var light=vec3<f32>(0.0);
             if(dot(n,-frame.sun_dir.xyz)>0.0 && hit_shares(frame.light_extra.y)){
                 let l=cone_dir(normalize(-frame.sun_dir.xyz),frame.soft.x*0.5,hash2(pixel,sample_id+1u));

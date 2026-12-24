@@ -334,6 +334,9 @@ type Renderer struct {
 	spheres                   []mgl32.Vec4 // each instance's world bounding sphere this frame
 	rt                        rtScene      // ray tracing
 	pixelGI                   pixelGIPipelines
+	path                      pathPipelines
+	caustics                  causticPipelines
+	dispersion                bool    // the packet's GlassDispersion
 	gi                        giState // the irradiance volume
 	decals                    decalState
 	dev                       gfx.Device
@@ -588,6 +591,11 @@ func (r *Renderer) init() error {
 			{passAO, ssaoPass{r}},
 			{passRT, rtPass{r}},
 			{passCapsules, capsulePass{r}},
+			{passPath, pathPass{r}},
+			{passCaustics, causticPass{r}},
+			{passCausticsAdd, causticAddPass{r}},
+			{passPathResolve, pathResolvePass{r, 0}},
+			{passPathGlass, pathResolvePass{r, pathResolveGlass}},
 			{passCull, cullPass{r}},
 			{gfx.PassOpaque, opaquePass{r}},
 			{passDecals, decalPass{r}},
@@ -1164,6 +1172,8 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 
 		for i := range r.views {
 			r.views[i].indirect.finish(r.stats.Frames, err == nil && !r.incomplete)
+			r.views[i].path.finish(r.stats.Frames, err == nil && !r.incomplete)
+			r.views[i].caustics.finish(r.stats.Frames, err == nil && !r.incomplete)
 		}
 
 		// A failed or skipped frame submits nothing. Objects it deferred
@@ -1179,6 +1189,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	}
 	r.prepareLightExtras(p)
 	r.incomplete = false
+	r.dispersion = p.Environment.GlassDispersion
 	r.stats.Lights, r.stats.Morphs = gfx.LightStats{}, gfx.MorphStats{}
 	if r.temporal() {
 		r.motion.begin()
@@ -1931,6 +1942,12 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 			return err
 		}
 	}
+	if err := r.preparePath(p, v, t, i); err != nil {
+		return err
+	}
+	if err := r.prepareCaustics(p, v, t, i); err != nil {
+		return err
+	}
 	if err := r.preparePixelGI(t, i); err != nil {
 		return err
 	}
@@ -1946,6 +1963,12 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 	}
 	r.fillViewFrame(p, v, t)
 	if err := t.indirect.upload(r, t, v); err != nil {
+		return err
+	}
+	if err := t.path.upload(r, t, p, v); err != nil {
+		return err
+	}
+	if err := t.caustics.upload(r, t, v); err != nil {
 		return err
 	}
 	if err := r.resident.dispatch(r, t); err != nil {
@@ -2162,6 +2185,8 @@ func (r *Renderer) Close() error {
 	}
 	r.rt.free(r)
 	r.pixelGI.free(r)
+	r.path.free(r)
+	r.caustics.free(r)
 	r.gi.free(r)
 	r.feedback.free(r)
 	r.effects.free(r)

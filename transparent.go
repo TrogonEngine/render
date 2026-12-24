@@ -33,6 +33,10 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	if err := r.prepareTransmission(ctx); err != nil {
 		return err
 	}
+	traced := r.cur.path.mode == gfx.TracedFull && r.hidePathGlass()
+	if traced {
+		defer r.showPathGlass()
+	}
 	if r.frame.OpticalBlend != 0 {
 		return r.drawOptical(ctx)
 	}
@@ -41,7 +45,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 	// Cables read the snapshot but never need a refresh between draws.
 	multiple := len(r.blended) > 1 || len(ctx.Packet.Billboards) > 0 || len(r.blended) == 1 && r.blended[0].count > 1
 	layered := multiple && r.cur.transparentGroup != r.cur.litGroup && r.hasRefractivePanes(1)
-	if !layered && !r.cur.taa.layers.split {
+	if !layered && !traced && !r.cur.taa.layers.split {
 		if ok, err := r.cur.mixed.replay(r, ctx); ok || err != nil {
 			return err
 		}
@@ -87,7 +91,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		}
 	}
 	r.transparent = draws
-	if !layered && !r.cur.taa.layers.split {
+	if !layered && !traced && !r.cur.taa.layers.split {
 		if ok, err := r.resident.mixed.encode(r, ctx, draws); err != nil || ok {
 			return err
 		}
@@ -155,7 +159,7 @@ func (p transparentPass) Encode(ctx *gfx.PassContext) error {
 		if !ok {
 			continue
 		}
-		key := r.sceneKey(r.materialShape(msh, mat.lit, b), false)
+		key := r.dispersed(r.sceneKey(r.materialShape(msh, mat.lit, b), false), mat, b.mirrored)
 		pipe, ok, failed := r.readyFor(key, b.mirrored)
 		if failed {
 			if pipe, ok, _ = r.readyFor(r.sceneKey(msh.layout(errorKey(false)), false), b.mirrored); ok {
