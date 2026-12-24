@@ -44,6 +44,7 @@ var scenes = []scene{
 	{name: "01-sea-storm", setup: seas(19, 400e3, .2), frame: sail(vec{0, 9, 0}, vec{-50, 3, -60}, .22)},
 	{name: "01-sea-aerial", setup: seas(12, 200e3, 0), frame: sail(vec{0, 160, 0}, vec{-300, 0, -420}, .5)},
 	{name: "01-sea-shore", setup: seas(9, 40e3, 0), frame: beach},
+	{name: "03-smoke", setup: (*set).smokes, frame: yard, ticks: 240},
 }
 
 // set is what the scenes are built from.
@@ -57,6 +58,8 @@ type set struct {
 	fov     float32
 
 	oceans [2]*render.Ocean
+	smoke  []*render.Smoke
+	glass  gfx.MaterialID
 }
 
 func newSet(r *render.Renderer) (*set, error) {
@@ -150,7 +153,7 @@ func open(sc *scene) (*set, func() error, error) {
 		return nil, nil, err
 	}
 	dev := &meter{Device: native}
-	r, err := render.New(dev, render.Config{ShadowSize: 2048, ProbeSize: 64, AntiAliasing: render.AATemporal})
+	r, err := render.New(dev, render.Config{ShadowSize: 2048, ProbeSize: 64, AntiAliasing: render.AATemporal, SmokeGrid: 64})
 	if err != nil {
 		return nil, nil, errors.Join(err, dev.Close())
 	}

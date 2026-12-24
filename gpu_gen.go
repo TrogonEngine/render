@@ -287,6 +287,146 @@ func (s *gpuOutlineStyle) Encode(b []byte) {
 	}
 }
 
+// gpuPlume is WGSL struct Plume (plume_data.wgsl:4).
+type gpuPlume struct {
+	FromPacket [3]mgl32.Vec4
+	ToPacket   [3]mgl32.Vec4
+	Bricks     [4]uint32
+	Place      [4]uint32
+	Lattice    mgl32.Vec4
+	Albedo     mgl32.Vec4
+	Emission   mgl32.Vec4
+	Range      mgl32.Vec4
+}
+
+// gpuPlumeSize is the size of Plume in bytes.
+const gpuPlumeSize = 192
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuPlumeSize bytes; padding is left as it is.
+func (s *gpuPlume) Encode(b []byte) {
+	_ = b[gpuPlumeSize-1]
+	for i1 := range 3 {
+		for i := range 4 {
+			putF32(b[0+i1*16+i*4:], (s.FromPacket[i1][i]))
+		}
+	}
+	for i1 := range 3 {
+		for i := range 4 {
+			putF32(b[48+i1*16+i*4:], (s.ToPacket[i1][i]))
+		}
+	}
+	for i := range 4 {
+		putU32(b[96+i*4:], (s.Bricks[i]))
+	}
+	for i := range 4 {
+		putU32(b[112+i*4:], (s.Place[i]))
+	}
+	for i := range 4 {
+		putF32(b[128+i*4:], (s.Lattice[i]))
+	}
+	for i := range 4 {
+		putF32(b[144+i*4:], (s.Albedo[i]))
+	}
+	for i := range 4 {
+		putF32(b[160+i*4:], (s.Emission[i]))
+	}
+	for i := range 4 {
+		putF32(b[176+i*4:], (s.Range[i]))
+	}
+}
+
+// gpuPlumeLamp is WGSL struct PlumeLamp (plume_data.wgsl:15).
+type gpuPlumeLamp struct {
+	Position  mgl32.Vec4
+	Direction mgl32.Vec4
+	Color     mgl32.Vec4
+}
+
+// gpuPlumeLampSize is the size of PlumeLamp in bytes.
+const gpuPlumeLampSize = 48
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuPlumeLampSize bytes; padding is left as it is.
+func (s *gpuPlumeLamp) Encode(b []byte) {
+	_ = b[gpuPlumeLampSize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Position[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Direction[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Color[i]))
+	}
+}
+
+// gpuPlumes is WGSL struct Plumes (plume_data.wgsl:21).
+type gpuPlumes struct {
+	Count [4]uint32
+	Sun   mgl32.Vec4
+	Lamps [8]gpuPlumeLamp
+	Items [16]gpuPlume
+}
+
+// gpuPlumesSize is the size of Plumes in bytes.
+const gpuPlumesSize = 3488
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuPlumesSize bytes; padding is left as it is.
+func (s *gpuPlumes) Encode(b []byte) {
+	_ = b[gpuPlumesSize-1]
+	for i := range 4 {
+		putU32(b[0+i*4:], (s.Count[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Sun[i]))
+	}
+	for i1 := range 8 {
+		s.Lamps[i1].Encode(b[32+i1*48:])
+	}
+	for i1 := range 16 {
+		s.Items[i1].Encode(b[416+i1*192:])
+	}
+}
+
+// gpuPlumeSmoke is WGSL struct PlumeSmoke (plume_smoke_compute.wgsl:4).
+type gpuPlumeSmoke struct {
+	Grid   [4]uint32
+	Step   mgl32.Vec4
+	Wind   mgl32.Vec4
+	Cool   mgl32.Vec4
+	Source [8]mgl32.Vec4
+	Rates  [8]mgl32.Vec4
+}
+
+// gpuPlumeSmokeSize is the size of PlumeSmoke in bytes.
+const gpuPlumeSmokeSize = 320
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuPlumeSmokeSize bytes; padding is left as it is.
+func (s *gpuPlumeSmoke) Encode(b []byte) {
+	_ = b[gpuPlumeSmokeSize-1]
+	for i := range 4 {
+		putU32(b[0+i*4:], (s.Grid[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Step[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Wind[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Cool[i]))
+	}
+	for i1 := range 8 {
+		for i := range 4 {
+			putF32(b[64+i1*16+i*4:], (s.Source[i1][i]))
+		}
+	}
+	for i1 := range 8 {
+		for i := range 4 {
+			putF32(b[192+i1*16+i*4:], (s.Rates[i1][i]))
+		}
+	}
+}
+
 // gpuRayPose is WGSL struct RayPose (ray_deform.wgsl:7).
 type gpuRayPose struct {
 	Params       [4]uint32
@@ -1458,6 +1598,35 @@ func gpuStructLayouts() []wgsl.StructLayout {
 		{Name: "OutlineStyle", Size: 32, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "color", Offset: 0, Size: 16},
 			{Name: "shape", Offset: 16, Size: 16},
+		}},
+		{Name: "Plume", Size: 192, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "from_packet", Offset: 0, Size: 48},
+			{Name: "to_packet", Offset: 48, Size: 48},
+			{Name: "bricks", Offset: 96, Size: 16},
+			{Name: "place", Offset: 112, Size: 16},
+			{Name: "lattice", Offset: 128, Size: 16},
+			{Name: "albedo", Offset: 144, Size: 16},
+			{Name: "emission", Offset: 160, Size: 16},
+			{Name: "range", Offset: 176, Size: 16},
+		}},
+		{Name: "PlumeLamp", Size: 48, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "position", Offset: 0, Size: 16},
+			{Name: "direction", Offset: 16, Size: 16},
+			{Name: "color", Offset: 32, Size: 16},
+		}},
+		{Name: "Plumes", Size: 3488, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "count", Offset: 0, Size: 16},
+			{Name: "sun", Offset: 16, Size: 16},
+			{Name: "lamps", Offset: 32, Size: 384},
+			{Name: "items", Offset: 416, Size: 3072},
+		}},
+		{Name: "PlumeSmoke", Size: 320, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "grid", Offset: 0, Size: 16},
+			{Name: "step", Offset: 16, Size: 16},
+			{Name: "wind", Offset: 32, Size: 16},
+			{Name: "cool", Offset: 48, Size: 16},
+			{Name: "source", Offset: 64, Size: 128},
+			{Name: "rates", Offset: 192, Size: 128},
 		}},
 		{Name: "RayPose", Size: 320, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "params", Offset: 0, Size: 16},
@@ -2743,6 +2912,127 @@ func (r *pixelGiComputeBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Buffer: r.PgData, Size: 0},
 		{Binding: 1, Texture: r.PgDepth},
+	}
+}
+
+// groupPlumeCompute is the bind group plume_compute.wgsl declares its bindings in.
+const groupPlumeCompute = 0
+
+// layoutPlumeCompute is the layout of the bindings declared in plume_compute.wgsl.
+func layoutPlumeCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "plume_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 3488},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// plumeComputeBindings are the resources of the bindings declared in plume_compute.wgsl.
+type plumeComputeBindings struct {
+	Plumes     gfx.BufferID // @binding(0) plumes: Plumes
+	PlumePool  gfx.BufferID // @binding(1) plume_pool: array<u32, 0>
+	PlumeLight gfx.BufferID // @binding(2) plume_light: array<u32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *plumeComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Plumes, Size: 3488},
+		{Binding: 1, Buffer: r.PlumePool, Size: 0},
+		{Binding: 2, Buffer: r.PlumeLight, Size: 0},
+	}
+}
+
+// groupPlumePass is the bind group plume_pass.wgsl declares its bindings in.
+const groupPlumePass = 2
+
+// layoutPlumePass is the layout of the bindings declared in plume_pass.wgsl.
+func layoutPlumePass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "plume_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 3488},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D},
+	}}
+}
+
+// plumePassBindings are the resources of the bindings declared in plume_pass.wgsl.
+type plumePassBindings struct {
+	Plumes     gfx.BufferID  // @binding(0) plumes: Plumes
+	PlumePool  gfx.BufferID  // @binding(1) plume_pool: array<u32, 0>
+	PlumeLight gfx.BufferID  // @binding(2) plume_light: array<u32, 0>
+	PlumeScene gfx.TextureID // @binding(3) plume_scene: texture_depth_2d
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *plumePassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Plumes, Size: 3488},
+		{Binding: 1, Buffer: r.PlumePool, Size: 0},
+		{Binding: 2, Buffer: r.PlumeLight, Size: 0},
+		{Binding: 3, Texture: r.PlumeScene},
+	}
+}
+
+// groupPlumePoolCompute is the bind group plume_pool_compute.wgsl declares its bindings in.
+const groupPlumePoolCompute = 0
+
+// layoutPlumePoolCompute is the layout of the bindings declared in plume_pool_compute.wgsl.
+func layoutPlumePoolCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "plume_pool_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// plumePoolComputeBindings are the resources of the bindings declared in plume_pool_compute.wgsl.
+type plumePoolComputeBindings struct {
+	PlumeOld gfx.BufferID // @binding(0) plume_old: array<vec4<u32>, 0>
+	PlumeOut gfx.BufferID // @binding(1) plume_out: array<vec4<u32>, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *plumePoolComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.PlumeOld, Size: 0},
+		{Binding: 1, Buffer: r.PlumeOut, Size: 0},
+	}
+}
+
+// groupPlumeSmokeCompute is the bind group plume_smoke_compute.wgsl declares its bindings in.
+const groupPlumeSmokeCompute = 0
+
+// layoutPlumeSmokeCompute is the layout of the bindings declared in plume_smoke_compute.wgsl.
+func layoutPlumeSmokeCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "plume_smoke_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingUniformBuffer, MinBindingSize: 320},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 2, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 3, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 4, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 5, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+	}}
+}
+
+// plumeSmokeComputeBindings are the resources of the bindings declared in plume_smoke_compute.wgsl.
+type plumeSmokeComputeBindings struct {
+	Smoke      gfx.BufferID // @binding(0) smoke: PlumeSmoke
+	SmokeOld   gfx.BufferID // @binding(1) smoke_old: array<vec4<u32>, 0>
+	SmokeMoved gfx.BufferID // @binding(2) smoke_moved: array<vec4<u32>, 0>
+	SmokeNew   gfx.BufferID // @binding(3) smoke_new: array<vec4<u32>, 0>
+	SmokePush  gfx.BufferID // @binding(4) smoke_push: array<vec2<f32>, 0>
+	SmokePool  gfx.BufferID // @binding(5) smoke_pool: array<u32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *plumeSmokeComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Smoke, Size: 320},
+		{Binding: 1, Buffer: r.SmokeOld, Size: 0},
+		{Binding: 2, Buffer: r.SmokeMoved, Size: 0},
+		{Binding: 3, Buffer: r.SmokeNew, Size: 0},
+		{Binding: 4, Buffer: r.SmokePush, Size: 0},
+		{Binding: 5, Buffer: r.SmokePool, Size: 0},
 	}
 }
 

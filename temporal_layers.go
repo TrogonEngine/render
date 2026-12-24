@@ -144,6 +144,9 @@ func (l *temporalLayers) divide(r *Renderer, ctx *gfx.PassContext, draws []trans
 	q := &m.particles
 	seen := false
 	for i, d := range draws {
+		if d.group <= plumeGroup {
+			continue
+		}
 		if d.group < 0 {
 			if len(q.records) > 0 && q.records[r.quadLayers[d.first].index].count > 0 {
 				seen = true

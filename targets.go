@@ -172,6 +172,7 @@ type viewTargets struct {
 	indirect pixelGITargets
 	path     pathTargets
 	caustics causticTargets
+	plumes   plumeTargets
 
 	occ occlusionTargets // the depth pyramid and last frame's visible meshlets
 
@@ -657,6 +658,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	t.indirect.free(r)
 	t.path.free(r)
 	t.caustics.free(r)
+	t.plumes.free(r)
 	if t.rtOut != 0 {
 		r.Defer(t.rtOut.Resource())
 		t.rtOut = 0
