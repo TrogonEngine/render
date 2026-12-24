@@ -660,7 +660,7 @@ func (p *Plugin) drawSun(e world.Entity) bool {
 	p.snapshot.sun = true
 	p.packet.Sun = gfx.DirectionalLight{
 		Direction:      g.Rotation.Normalize().Rotate(mgl32.Vec3{0, 0, -1}),
-		Color:          sun.Color,
+		Color:          tinted(sun.Color, sun.Temperature),
 		Ambient:        sun.Ambient,
 		Shadows:        sun.Shadows,
 		ShadowDistance: sun.ShadowDistance,
@@ -905,7 +905,7 @@ func (p *Plugin) drawLight(e world.Entity) bool {
 		Position:  g.Position,
 		Direction: g.Rotation.Rotate(mgl32.Vec3{0, 0, -1}),
 		Up:        g.Rotation.Rotate(mgl32.Vec3{0, 1, 0}),
-		Color:     l.Color,
+		Color:     tinted(l.Color, l.Temperature),
 		Intensity: l.Intensity,
 		Range:     l.Range,
 		Inner:     l.Inner,
@@ -916,6 +916,12 @@ func (p *Plugin) drawLight(e world.Entity) bool {
 		TwoSided:  l.TwoSided, Profile: l.Profile, Pattern: l.Pattern, Volumetric: l.Volumetric,
 	})
 	return true
+}
+
+// tinted is a light's colour at a colour temperature, 0 for none.
+func tinted(color mgl32.Vec3, kelvin float32) mgl32.Vec3 {
+	k := gfx.KelvinRGB(kelvin)
+	return mgl32.Vec3{color[0] * k[0], color[1] * k[1], color[2] * k[2]}
 }
 
 // modelMatrix returns the model-to-world matrix of a global transform:

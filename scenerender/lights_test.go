@@ -36,7 +36,7 @@ func TestExtractAreaLight(t *testing.T) {
 	// Turned to face down: -Z becomes -Y, +Y becomes -Z.
 	e[world.GlobalTransformComponentID].(*world.GlobalTransform).Rotation = mgl32.QuatRotate(-math.Pi/2, mgl32.Vec3{1, 0, 0})
 	disc := gfx.DefaultSceneLight()
-	disc.Type = 3
+	disc.Type, disc.Color, disc.Temperature = 3, mgl32.Vec3{1, .5, 1}, 2700
 	s.at(mgl32.Vec3{}, gfx.SceneLightComponentID, &disc)
 	out := &gfx.FramePacket{}
 	p.draw(nil, nil, s, out)
@@ -50,5 +50,8 @@ func TestExtractAreaLight(t *testing.T) {
 	}
 	if d := out.Lights[1]; d.Type != gfx.LightDisc || d.Width != 1 || d.TwoSided {
 		t.Errorf("disc %+v", d)
+	}
+	if warm, got := gfx.KelvinRGB(2700), out.Lights[1].Color; got != (mgl32.Vec3{warm[0], .5 * warm[1], warm[2]}) {
+		t.Errorf("a 2700 K lamp is %v", got)
 	}
 }

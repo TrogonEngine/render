@@ -12,6 +12,9 @@ Set `Config.PixelLights` or Studio's `pixel_lights` to bound the number of local
 
 Enable `VirtualSunShadows` to retain four quadrants per sun cascade. Changes invalidate the old and new caster footprints, including bounded wind deformation. Unknown displacement bounds require conservative redraws. Keep contact shadows enabled to supplement blocker-dependent shadow filtering with finite-source screen-space shadows.
 
+## Colour temperature
+
+Set `temperature` on a scene light or sun to tint its colour by a lamp's colour temperature in kelvin: 1900 for a candle, 2700 for a warm bulb, 4000 for an office tube, 6500 for daylight. Zero leaves the colour alone. The tint has a luminance of 1, so a light keeps its brightness as you warm it. In a packet, multiply the light's `Color` by `gfx.KelvinRGB`.
 
 ## Projected light
 
