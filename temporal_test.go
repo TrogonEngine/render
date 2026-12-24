@@ -163,6 +163,7 @@ func TestTemporalHUD(t *testing.T) {
 }
 
 func TestTemporalImage(t *testing.T) {
+	sideBySide(t)
 	backend := gfx.Backend(os.Getenv("GOD3_GFX_BACKEND"))
 	if backend == "" {
 		backend = gfx.BackendSoftware

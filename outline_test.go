@@ -312,6 +312,7 @@ func TestOutlinePlacement(t *testing.T) {
 
 // The temporal history must not smear or shake the line.
 func TestOutlineTemporal(t *testing.T) {
+	render.SideBySide(t)
 	f := newOutlineFixture(t, render.Config{AntiAliasing: render.AATemporal})
 	f.set(line(2, 0, f.add(mgl32.Vec3{}, 1)))
 	want := 0

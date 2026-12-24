@@ -213,6 +213,7 @@ func panelLight(at mgl32.Vec3, l *gfx.Light, px []float32, size int) (sum mgl32.
 // A floor in front of a screen takes the colours of the screen's parts near
 // it, as summing the light of every texel gives.
 func TestPanelPicture(t *testing.T) {
+	sideBySide(t)
 	const size = 64
 	// Red to the left, green to the right, blue below.
 	var px []float32

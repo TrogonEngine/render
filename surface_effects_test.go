@@ -52,6 +52,7 @@ func meanAndSpread(px []float32) (mean, sd float64) {
 // The sparkles add up to the smooth highlight, whether a pixel holds a part
 // of a flake or many.
 func TestGlintsKeepEnergy(t *testing.T) {
+	sideBySide(t)
 	_, plain := flakeStage(t, &gfx.SurfaceGraph{Triplanar: true})
 	_, flaky := flakeStage(t, &gfx.SurfaceGraph{Triplanar: true, Glints: &gfx.Glints{Density: 1e5, Size: .0005, Spread: .1}})
 	prior := math.Inf(1)
@@ -212,6 +213,7 @@ func TestInteriorParallax(t *testing.T) {
 // Lamps go on in the dark, for the share of the rooms that Lit says, and no
 // two rooms are the same.
 func TestInteriorLamps(t *testing.T) {
+	sideBySide(t)
 	eye, middle := mgl32.Vec3{6, 4.5, 11}, mgl32.Vec3{6, 4.5, 0}
 	rooms := func(s *lightStage, at func(mgl32.Vec3) [3]float32) (lit int, colours map[[3]int]bool) {
 		colours = map[[3]int]bool{}

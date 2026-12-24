@@ -84,6 +84,7 @@ func TestLightChannels(t *testing.T) {
 // An instance that a light does not reach casts none of its shadows, and
 // moving it into the light's channel alone brings the shadow back.
 func TestLightChannelShadows(t *testing.T) {
+	sideBySide(t)
 	for _, paged := range []bool{false, true} {
 		s := newLightStage(t, paged)
 		s.add(0, 0, 0, 8, 8)

@@ -47,6 +47,7 @@ func brightness(c mgl32.Vec3) float32 { return (c[0] + c[1] + c[2]) / 3 }
 // A lamp left of the middle throws ghosts to the right, which go when it is
 // covered or behind fog, and when the flare is off nothing more is drawn.
 func TestLensFlareImage(t *testing.T) {
+	sideBySide(t)
 	const w, h = 192, 108
 	bulb := lamp{48, 40, 4, 4, mgl32.Vec3{60, 60, 60}}
 	across := image.Rect(w/2+4, h/2, w-20, h-8)
@@ -79,6 +80,7 @@ func TestLensFlareImage(t *testing.T) {
 
 // Sources that move, and one more than are drawn, may not make it jump.
 func TestLensFlareSteady(t *testing.T) {
+	sideBySide(t)
 	const w, h = 768, 432
 	s := newStage(t, w, h, Config{AntiAliasing: AAOff})
 	s.post(PostProcess{Flare: gfx.Flare{Strength: 1, Burst: -1}})
@@ -142,6 +144,7 @@ func TestLensFlareIris(t *testing.T) {
 
 // The sun counts for more than what the sky draws of it, while it shows.
 func TestLensFlareSun(t *testing.T) {
+	sideBySide(t)
 	const w, h = 192, 108
 	s := newStage(t, w, h, Config{AntiAliasing: AAOff})
 	s.p.Environment.Air = gfx.Air{Density: 1}
@@ -163,6 +166,7 @@ func TestLensFlareSun(t *testing.T) {
 
 // Film glows red beside a light, never on it, and more so than green and blue.
 func TestHalationImage(t *testing.T) {
+	sideBySide(t)
 	const w, h = 192, 108
 	for name, cfg := range lookModes() {
 		t.Run(name, func(t *testing.T) {
@@ -188,6 +192,7 @@ func TestHalationImage(t *testing.T) {
 // A dark half and a bright one move toward grey, evenly up to the edge between
 // them, and a pattern in the dark keeps its contrast.
 func TestLocalExposureImage(t *testing.T) {
+	sideBySide(t)
 	const w, h = 192, 108
 	dark, bright := mgl32.Vec3{.012, .012, .012}, mgl32.Vec3{5, 4.5, 4}
 	halves := func(d, b mgl32.Vec3) []lamp {

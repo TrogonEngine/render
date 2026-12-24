@@ -81,6 +81,7 @@ func wall(c mgl32.Vec3) lamp { return lamp{styleW / 2, styleH / 2, styleW, 20, c
 // Dots leave the mean of an even area what the inks make it, and print nothing
 // but ink on paper. Large pixels are even, and have the levels asked for.
 func TestPrintImage(t *testing.T) {
+	sideBySide(t)
 	scene := []lamp{wall(mgl32.Vec3{.25, .12, .4}), {300, 60, 40, 10, mgl32.Vec3{.8, .5, .1}}}
 	eachStyleMode(t, "off", scene, func(t *testing.T, s *stage, plain *image.NRGBA) {
 		area := image.Rect(20, 20, 180, 180)
@@ -134,6 +135,7 @@ func absDiff(a, b uint8) int { return max(int(a)-int(b), int(b)-int(a)) }
 // Lines run around a box before a wall and nowhere on them. The shade gets
 // strokes and the light does not, and paper takes the colours.
 func TestInkImage(t *testing.T) {
+	sideBySide(t)
 	box := lamp{120, 108, 50, 6, mgl32.Vec3{.6, .6, .6}}
 	scene := []lamp{wall(mgl32.Vec3{.6, .6, .6}), box, {290, 108, 50, 6, mgl32.Vec3{.03, .03, .03}}}
 	eachStyleMode(t, "off", scene, func(t *testing.T, s *stage, plain *image.NRGBA) {
@@ -162,6 +164,7 @@ func TestInkImage(t *testing.T) {
 // A crease is a line by its angle, and a plane is none however flat it lies to
 // the eye.
 func TestInkCreases(t *testing.T) {
+	sideBySide(t)
 	s := newStage(t, styleW, styleH, Config{AntiAliasing: AAOff})
 	mesh, white := s.mesh(testscene.CubeMesh()), s.unlit(mgl32.Vec4{1, 1, 1, 1})
 	ink := func(creases float32, tr mgl32.Mat4, area image.Rectangle) float32 {
@@ -194,6 +197,7 @@ func orthoReverseZ(halfW, halfH, near, far float32) mgl32.Mat4 {
 
 // Strokes are fixed to the world: moving the eye along a wall moves them.
 func TestHatchingStays(t *testing.T) {
+	sideBySide(t)
 	s := newStage(t, styleW, styleH, Config{AntiAliasing: AAOff})
 	s.lamps(wall(mgl32.Vec3{.03, .03, .03}))
 	s.p.Instances[0].Transform = mgl32.Translate3D(0, 0, -20).Mul4(mgl32.Scale3D(200, 200, .001))
@@ -217,6 +221,7 @@ func TestHatchingStays(t *testing.T) {
 
 // Painting takes specks away and keeps edges.
 func TestPainterlyImage(t *testing.T) {
+	sideBySide(t)
 	scene := []lamp{wall(mgl32.Vec3{.12, .2, .35}), {100, 108, 60, 10, mgl32.Vec3{.7, .35, .1}}}
 	for i := range 60 {
 		k := float32(i)
@@ -249,6 +254,7 @@ func TestPainterlyImage(t *testing.T) {
 
 // HDR output prints on paper white, whatever the light behind it.
 func TestStylesHDR(t *testing.T) {
+	sideBySide(t)
 	const paper = 200
 	for _, format := range []gfx.TextureFormat{gfx.FormatRGBA16Float, gfx.FormatRGB10A2Unorm} {
 		s := newStage(t, styleW, styleH, Config{ColorFormat: format, Display: Display{paper, 1000, 200}})
@@ -372,6 +378,7 @@ func TestStyleResources(t *testing.T) {
 // In motion strokes and dots go along with the scene and stay as crisp as at
 // rest, with temporal anti-aliasing too.
 func TestStylesInMotion(t *testing.T) {
+	sideBySide(t)
 	modes, frames := []AntiAliasing{AAOff, AATemporal}, 12
 	if !onVulkan() {
 		modes, frames = modes[:1], 2

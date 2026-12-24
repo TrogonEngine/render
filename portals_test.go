@@ -104,6 +104,7 @@ func alike(t *testing.T, name string, p *gfx.FramePacket, q *gfx.Portal, got, wa
 
 // What a mirror shows is what a mirrored copy of the room behind it would.
 func TestMirrorShowsTwin(t *testing.T) {
+	sideBySide(t)
 	for _, mode := range []string{"plain", "fog"} {
 		s := newViewStage(t)
 		toys := s.toys()
@@ -157,6 +158,7 @@ func TestPortalShowsPlace(t *testing.T) {
 // Two mirrors face to face show each other as often as Depth and the limits
 // of a frame allow, and a mirror seen from behind costs nothing.
 func TestPortalDepth(t *testing.T) {
+	sideBySide(t)
 	s := newViewStage(t)
 	s.toys()
 	front := gfx.Portal{Transform: mgl32.Translate3D(0, 1, 0), Size: mgl32.Vec2{3, 2.4}, Fallback: mgl32.Vec3{4, 0, 4}}
@@ -250,6 +252,7 @@ func TestPortalLimits(t *testing.T) {
 
 // A clip plane changes the depth of everything behind it, and nothing else.
 func TestClipKeepsShading(t *testing.T) {
+	sideBySide(t)
 	s := newViewStage(t)
 	s.toys()
 	s.p.Instances[0].Transform = mgl32.Translate3D(0, -.1, 0).Mul4(mgl32.Scale3D(9, .1, 1.9))

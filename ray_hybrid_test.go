@@ -11,6 +11,7 @@ import (
 )
 
 func TestHybridReflectionPixels(t *testing.T) {
+	sideBySide(t)
 	hybridReflectionPixels(t, newStage(t, 128, 128, Config{AntiAliasing: AATemporal}), false)
 }
 

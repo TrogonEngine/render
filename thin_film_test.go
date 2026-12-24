@@ -117,6 +117,7 @@ func gap(a, b [3]int) int {
 // A metal with a film must look like a metal tinted with the colour the
 // spectrum gives.
 func TestThinFilmColour(t *testing.T) {
+	render.SideBySide(t)
 	f := newFilmFixture(t)
 	const c = impostorPixels / 2
 	grey := mgl32.Vec3{.3, .3, .3}
@@ -146,6 +147,7 @@ func TestThinFilmColour(t *testing.T) {
 
 // The colour changes with the angle on every kind of surface.
 func TestThinFilmSurfaces(t *testing.T) {
+	render.SideBySide(t)
 	f := newFilmFixture(t)
 	film := gfx.MaterialOptics{Film: 1, FilmIOR: 1.33, FilmThickness: 480}
 	white := mgl32.Vec4{1, 1, 1, 1}

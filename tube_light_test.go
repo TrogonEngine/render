@@ -87,6 +87,7 @@ func TestTubeHighlight(t *testing.T) {
 
 // A tube casts shadows all around, softer than a thin one's of its length.
 func TestTubeShadow(t *testing.T) {
+	sideBySide(t)
 	for _, paged := range []bool{false, true} {
 		s := newLightStage(t, paged)
 		s.add(0, 0, 0, 8, 8)

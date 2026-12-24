@@ -10,6 +10,7 @@ import (
 // The moon lights what the sun does not, casts its own shadows beside the
 // sun's, and leaves both as they were when it sets.
 func TestMoon(t *testing.T) {
+	sideBySide(t)
 	for _, paged := range []bool{false, true} {
 		s := newLightStage(t, paged)
 		s.add(0, 0, 0, 8, 8)

@@ -11,6 +11,7 @@ import (
 )
 
 func TestTemporalReconstruction(t *testing.T) {
+	sideBySide(t)
 	const w, h = 128, 80
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
 	r, p := s.r, s.p

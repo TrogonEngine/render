@@ -59,6 +59,7 @@ func coneHidden(c *gfx.Capsule, at mgl32.Vec3) float32 {
 // A floor in even ambient light is as dark around a capsule as a floor
 // under a sky with the capsule's true outline cut out.
 func TestCapsuleShadow(t *testing.T) {
+	sideBySide(t)
 	s := newLightStage(t, false)
 	s.add(0, 0, 0, 8, 8)
 	s.p.Views[0].Width, s.p.Views[0].Height = 128, 128

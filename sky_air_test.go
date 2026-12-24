@@ -89,6 +89,7 @@ func TestSkyAirFromSpace(t *testing.T) {
 }
 
 func TestSkyAirSunDisc(t *testing.T) {
+	sideBySide(t)
 	s := airStage(t, 20)
 	s.p.Environment.Daylight.SunRadius = .03
 	sun := s.p.Sun.Direction.Mul(-1)

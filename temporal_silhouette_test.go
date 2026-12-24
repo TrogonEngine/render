@@ -20,6 +20,7 @@ func temporalLinear(c byte) float64 {
 // projected blades with each pixel and compare against linear output.
 // A blur that erases the blades or fattens them cannot pass on stability alone.
 func TestTemporalMovingSilhouettes(t *testing.T) {
+	sideBySide(t)
 	const w, h, count = 128, 48, 9
 	s := newStage(t, w, h, Config{AntiAliasing: AATemporal, NoBackgroundPrewarm: true})
 	p := s.p

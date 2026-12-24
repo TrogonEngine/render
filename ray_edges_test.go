@@ -12,6 +12,7 @@ import (
 // their front away from the sun, so no ray is cast for those. The edges
 // where they meet must stay as dark as the floor around them.
 func TestTracedSunStopsAtEdges(t *testing.T) {
+	sideBySide(t)
 	s := newStage(t, 160, 120, Config{AntiAliasing: AAOff})
 	p := s.p
 	p.Environment = gfx.Environment{RayTracing: true, Intensity: .001, Exposure: 1, NoBloom: true}

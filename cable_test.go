@@ -178,6 +178,7 @@ func TestCableBacklight(t *testing.T) {
 // The camera looks straight down. Light from the left casts the wire's
 // shadow through the centre, far from the visible cable.
 func TestCableShadows(t *testing.T) {
+	sideBySide(t)
 	for _, source := range []string{"sun", "spot", "point"} {
 		t.Run(source, func(t *testing.T) {
 			s := newStage(t, 128, 128, Config{AntiAliasing: AAOff, DisableRayTracing: true, NoBackgroundPrewarm: true, VirtualShadows: source != "sun", Cascades: 1})
