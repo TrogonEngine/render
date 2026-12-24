@@ -46,6 +46,7 @@ var scenes = []scene{
 	{"03-cloud-map", 2, nil, []shot{cloudShot(0), cloudShot(1), cloudShot(2), cloudShot(3), cloudShot(4), cloudShot(5)}},
 	{"04-lightning", 2, nil, []shot{strikeShot(0), strikeShot(1), strikeShot(2), strikeShot(3)}},
 	{"05-rainbow", 2, nil, []shot{opticsShot(0), opticsShot(1), opticsShot(2), opticsShot(3)}},
+	{"06-aurora", 2, nil, []shot{auroraShot(0), auroraShot(1), auroraShot(2), auroraShot(3)}},
 }
 
 // airShot is the bay under the physical atmosphere at some hour, or for -1
@@ -295,6 +296,39 @@ func opticsShot(which int) shot {
 		}
 		if !on {
 			p.Environment.Optics = gfx.SkyOptics{}
+		}
+	}
+}
+
+// auroraShot is an aurora toward the pole, one overhead, a red one far away
+// at the end of dusk, and one behind clouds.
+func auroraShot(which int) shot {
+	return func(s *set, p *gfx.FramePacket, on bool) {
+		cloudShot(5)(s, p, true)
+		c := &p.Environment.CloudCover
+		p.Moon = gfx.DirectionalLight{Direction: light(120, 25), Color: vec{.012, .014, .018}, Shadows: true, ShadowDistance: 260}
+		p.Environment.Exposure = 9
+		a := gfx.Aurora{Strength: 1, Distance: 170, Time: 40 + float32(s.seconds)}
+		s.fov, s.at = 1.2, vec{0, 100, -160}
+		switch which {
+		case 0:
+			c.Map = nil
+		case 1:
+			c.Map = nil
+			a.Distance, a.Time = 20, a.Time+300
+			s.at = vec{-30, 330, -160}
+			s.fov = 1.6
+		case 2:
+			c.Map = nil
+			p.Sun.Direction = light(-25, -9)
+			a.Distance, a.Color, a.Crown, a.Time = 560, vec{.5, .9, .3}, vec{1.6, .12, .2}, a.Time+90
+			p.Environment.Exposure = 5
+		case 3:
+			c.Map = skies[0]
+			a.Time += 700
+		}
+		if on {
+			p.Environment.Aurora = a
 		}
 	}
 }

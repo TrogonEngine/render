@@ -405,6 +405,7 @@ type Renderer struct {
 	clouds     cloudState
 	strikes    strikeState
 	optics     opticsState
+	aurora     auroraState
 	rayLights  rayLightExtras
 }
 
@@ -613,6 +614,7 @@ func (r *Renderer) init() error {
 			{gfx.PassSky, skyPass{r}},
 			{passSkyVeil, skyVeilPass{r}},
 			{passClouds, cloudPass{r}},
+			{passClouds, auroraPass{r}},
 			{passClouds, opticsPass{r, false}},
 			{passCloudDraw, cloudDrawPass{r}},
 			{passCloudDraw, opticsPass{r, true}},
@@ -1154,6 +1156,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	if err = r.beginOptics(p); err != nil {
 		return err
 	}
+	if err = r.beginAurora(p); err != nil {
+		return err
+	}
 	defer r.beginStrikes(p)()
 	r.autoGI.active = false
 	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend.DesktopCompute() {
@@ -1350,6 +1355,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			return err
 		}
 		if err := r.shareOptics(p); err != nil {
+			return err
+		}
+		if err := r.shapeAurora(); err != nil {
 			return err
 		}
 		if err := r.prepareEnvironment(p, &captures); err != nil {
@@ -2005,6 +2013,9 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 	if err := r.prepareOptics(v, t, i); err != nil {
 		return err
 	}
+	if err := r.prepareAurora(v, t, i); err != nil {
+		return err
+	}
 	if err := r.preparePixelGI(t, i); err != nil {
 		return err
 	}
@@ -2258,6 +2269,7 @@ func (r *Renderer) Close() error {
 	r.clouds.free(r)
 	r.strikes.free(r)
 	r.optics.free(r)
+	r.aurora.free(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {
 		r.Defer(r.casters.buf.Resource())

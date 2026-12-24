@@ -1363,7 +1363,43 @@ func (s *gpuCloudSky) Encode(b []byte) {
 	}
 }
 
-// gpuOpticsSky is WGSL struct OpticsSky (types.wgsl:302).
+// gpuAuroraSky is WGSL struct AuroraSky (types.wgsl:302).
+type gpuAuroraSky struct {
+	Color  mgl32.Vec4
+	Crown  mgl32.Vec4
+	Fringe mgl32.Vec4
+	Pole   mgl32.Vec4
+	Place  mgl32.Vec4
+	Weight mgl32.Vec4
+}
+
+// gpuAuroraSkySize is the size of AuroraSky in bytes.
+const gpuAuroraSkySize = 96
+
+// Encode writes s into b at the WGSL offsets. b has at least gpuAuroraSkySize bytes; padding is left as it is.
+func (s *gpuAuroraSky) Encode(b []byte) {
+	_ = b[gpuAuroraSkySize-1]
+	for i := range 4 {
+		putF32(b[0+i*4:], (s.Color[i]))
+	}
+	for i := range 4 {
+		putF32(b[16+i*4:], (s.Crown[i]))
+	}
+	for i := range 4 {
+		putF32(b[32+i*4:], (s.Fringe[i]))
+	}
+	for i := range 4 {
+		putF32(b[48+i*4:], (s.Pole[i]))
+	}
+	for i := range 4 {
+		putF32(b[64+i*4:], (s.Place[i]))
+	}
+	for i := range 4 {
+		putF32(b[80+i*4:], (s.Weight[i]))
+	}
+}
+
+// gpuOpticsSky is WGSL struct OpticsSky (types.wgsl:312).
 type gpuOpticsSky struct {
 	Eye       mgl32.Vec4
 	SunDir    mgl32.Vec4
@@ -1411,7 +1447,7 @@ func (s *gpuOpticsSky) Encode(b []byte) {
 	}
 }
 
-// gpuFogVolume is WGSL struct FogVolume (types.wgsl:315).
+// gpuFogVolume is WGSL struct FogVolume (types.wgsl:325).
 type gpuFogVolume struct {
 	Inverse mgl32.Mat4
 	Fog     mgl32.Vec4
@@ -1445,7 +1481,7 @@ func (s *gpuFogVolume) Encode(b []byte) {
 	}
 }
 
-// gpuFogVolumes is WGSL struct FogVolumes (types.wgsl:323).
+// gpuFogVolumes is WGSL struct FogVolumes (types.wgsl:333).
 type gpuFogVolumes struct {
 	Volumes [128]gpuFogVolume
 }
@@ -1461,7 +1497,7 @@ func (s *gpuFogVolumes) Encode(b []byte) {
 	}
 }
 
-// gpuSkyAir is WGSL struct SkyAir (types.wgsl:329).
+// gpuSkyAir is WGSL struct SkyAir (types.wgsl:339).
 type gpuSkyAir struct {
 	Eye       mgl32.Vec4
 	Shape     mgl32.Vec4
@@ -1821,6 +1857,14 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "flash_info", Offset: 272, Size: 16},
 			{Name: "flashes", Offset: 288, Size: 128},
 		}},
+		{Name: "AuroraSky", Size: 96, Align: 16, Fields: []wgsl.FieldLayout{
+			{Name: "color", Offset: 0, Size: 16},
+			{Name: "crown", Offset: 16, Size: 16},
+			{Name: "fringe", Offset: 32, Size: 16},
+			{Name: "pole", Offset: 48, Size: 16},
+			{Name: "place", Offset: 64, Size: 16},
+			{Name: "weight", Offset: 80, Size: 16},
+		}},
 		{Name: "OpticsSky", Size: 144, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "eye", Offset: 0, Size: 16},
 			{Name: "sun_dir", Offset: 16, Size: 16},
@@ -1934,6 +1978,37 @@ type aoPassBindings struct {
 func (r *aoPassBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
 		{Binding: 0, Texture: r.SceneDepth},
+	}
+}
+
+// groupAuroraPass is the bind group aurora_pass.wgsl declares its bindings in.
+const groupAuroraPass = 1
+
+// layoutAuroraPass is the layout of the bindings declared in aurora_pass.wgsl.
+func layoutAuroraPass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "aurora_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 96},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingSampler},
+	}}
+}
+
+// auroraPassBindings are the resources of the bindings declared in aurora_pass.wgsl.
+type auroraPassBindings struct {
+	Aurora      gfx.BufferID  // @binding(0) aurora: AuroraSky
+	AuroraShape gfx.TextureID // @binding(1) aurora_shape: texture_2d<f32>
+	AuroraView  gfx.TextureID // @binding(2) aurora_view: texture_2d<f32>
+	AuroraClamp gfx.SamplerID // @binding(3) aurora_clamp: sampler
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *auroraPassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.Aurora, Size: 96},
+		{Binding: 1, Texture: r.AuroraShape},
+		{Binding: 2, Texture: r.AuroraView},
+		{Binding: 3, Sampler: r.AuroraClamp},
 	}
 }
 

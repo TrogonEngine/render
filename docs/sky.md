@@ -72,3 +72,11 @@ A strike cost 0.15 ms at 1920x1080 on an RTX 3070 Ti, in the clouds that it ligh
 `Rainbow` and `Halo` are strengths: 1 is natural, 2 to 3 suits a stylised game. Both take the colour of the light, so a rainbow at sunset is red. Reflections and rays that miss the scene see them at the resolution of the sky's capture.
 
 The rainbow cost 0.28 ms and the halo 0.05 ms at 1920x1080 on an RTX 3070 Ti. They are missing from orthographic views, hills cast no shadow on the rain, and other halos, such as the one of 46 degrees and the circle through the sun, are faint or left out.
+
+## Aurora
+
+`Environment.Aurora` hangs four curtains of light 100 to 300 km up, over the round planet and leaning along the magnetic field. `Pole` is the direction of the nearer magnetic pole and `Distance` how many kilometres towards it they hang: 0 puts them overhead, as in Tromsø, and 600 low over the horizon, as seen from Scotland. `Strength` and three colours set the look: the curtains, their tops, and the lower edge where they are strongest. The game advances `Time`, so replays and other players see the same.
+
+It is behind the clouds and the hills. With an `Air` it comes out at the end of dusk; under an authored sky the game sets `Strength` by its own clock. Water, ambient light and rays that miss the scene see it through the capture of the sky, which is taken again after each 0.2 s of `Time`. Set `SkyRefreshFrames` to take it less often.
+
+The light where a ray meets a curtain is worked out in closed form, not by random steps. So it has no noise and does not shimmer, with or without temporal anti-aliasing. It cost 0.87 ms at 1920x1080 on an RTX 3070 Ti when it filled the sky, and it is drawn at half the size of the view. Orthographic views leave it out.

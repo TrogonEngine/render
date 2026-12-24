@@ -209,6 +209,7 @@ type viewTargets struct {
 	fogVolumes      fogTargets
 	clouds          cloudTargets
 	optics          opticsTargets
+	aurora          auroraTargets
 }
 
 // Check the destination even if tracing or culling was just enabled
@@ -649,6 +650,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	t.fogVolumes.free(r)
 	t.clouds.free(r)
 	t.optics.free(r)
+	t.aurora.free(r)
 	if t.rtOut != 0 {
 		r.Defer(t.rtOut.Resource())
 		t.rtOut = 0

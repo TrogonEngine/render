@@ -298,6 +298,16 @@ struct CloudSky {
     flashes: array<vec4<f32>, 8>,
 };
 
+// The curtains of an aurora (aurora.go), in kilometres.
+struct AuroraSky {
+    color: vec4<f32>,
+    crown: vec4<f32>,
+    fringe: vec4<f32>,
+    pole: vec4<f32>,   // x and z toward it, brightness, seconds
+    place: vec4<f32>,  // how far poleward each curtain hangs
+    weight: vec4<f32>, // and how bright it is
+};
+
 // Rainbows and halos (optics.go).
 struct OpticsSky {
     eye: vec4<f32>,        // w the base of the painted clouds, 0 without any
