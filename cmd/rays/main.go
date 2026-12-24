@@ -3,6 +3,7 @@
 //
 //	go run ./cmd/rays -scene gallery -light full -out gallery.png
 //	go run ./cmd/rays -scene market -light direct -lamps 800 -profile
+//	go run ./cmd/rays -scene optics -dispersion
 //	go run ./cmd/rays -scene table -caustics 262144 -dispersion
 package main
 
@@ -38,7 +39,7 @@ type options struct {
 
 func run() (err error) {
 	var o options
-	flag.StringVar(&o.scene, "scene", "gallery", "gallery, market or table")
+	flag.StringVar(&o.scene, "scene", "gallery", "gallery, market, optics or table")
 	flag.StringVar(&o.light, "light", "full", "raster, direct, full or reference")
 	flag.StringVar(&o.out, "out", "rays.png", "output PNG, empty for none")
 	flag.IntVar(&o.w, "width", 1280, "picture width")
@@ -52,7 +53,7 @@ func run() (err error) {
 	flag.BoolVar(&o.noFilter, "no-filter", false, "show the samples without smoothing")
 	flag.BoolVar(&o.neural, "neural", false, "smooth with the trained network")
 	flag.BoolVar(&o.dispersion, "dispersion", false, "split white light in glass")
-	flag.Float64Var(&o.abbe, "abbe", 22, "Abbe number of the table's glass")
+	flag.Float64Var(&o.abbe, "abbe", 22, "Abbe number of the glass in optics and table")
 	flag.BoolVar(&o.profile, "profile", false, "print GPU times, medians of 15 frames")
 	flag.BoolVar(&o.move, "move", false, "move the camera sideways while accumulating")
 	flag.StringVar(&o.aa, "aa", "taa", "anti-aliasing of the renderer")

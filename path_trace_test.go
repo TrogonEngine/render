@@ -345,3 +345,40 @@ func TestPathUnsupported(t *testing.T) {
 		t.Error("the mode changed a view that cannot trace")
 	}
 }
+
+// checkPathDispersion looks at a bright strip through a prism.
+func checkPathDispersion(t *testing.T, s *stage) {
+	t.Helper()
+	p := s.p
+	p.Environment.RayTracing, p.Environment.Exposure = true, 1
+	p.Environment.Intensity = .00001
+	p.Lights = nil
+	add := func(mesh gfx.MeshID, m gfx.MaterialParams, at, size mgl32.Vec3, turn float32) {
+		p.Instances = append(p.Instances, gfx.Instance{Mesh: mesh, Material: s.surface(m), Color: mgl32.Vec4{1, 1, 1, 1},
+			Transform: mgl32.Translate3D(at[0], at[1], at[2]).Mul4(mgl32.HomogRotate3DY(turn)).Mul4(mgl32.Scale3D(size[0], size[1], size[2]))})
+	}
+	cube := s.mesh(testscene.CubeMesh())
+	for i := range 9 {
+		add(cube, gfx.MaterialParams{Emissive: mgl32.Vec3{2, 2, 2}, Roughness: 1}, mgl32.Vec3{float32(i-4) * 1.6, 0, -9}, mgl32.Vec3{.25, 4, .05}, 0)
+	}
+	add(s.mesh(testscene.PrismMesh()), gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, Roughness: .045, GlassIOR: 1.55,
+		Optics: gfx.MaterialOptics{SolidGlass: true, AbbeNumber: 8}}, mgl32.Vec3{0, 0, -4}, mgl32.Vec3{1.1, 1.6, 1.1}, .3)
+	p.Environment.LightTracing = gfx.LightTracing{Mode: gfx.TracedFull, Bounces: 2, History: 2048, NoFilter: true}
+	plain := s.traced(gfx.TracedFull, 400)
+	p.Environment.GlassDispersion = true
+	got := s.settle(1200)
+	want := beauty(t, s, ReferenceSettings{Samples: 1024, Bounces: 10, Seed: 3, Spectral: true})
+	gap, a, b := blockError(got, want, s.w, s.h, 5)
+	fixed, _, _ := blockError(plain, want, s.w, s.h, 5)
+	t.Logf("sum %v, spectral reference %v, relative error %.4f, without dispersion %.4f", a, b, gap, fixed)
+	if gap > .04 {
+		t.Errorf("relative error %.4f", gap)
+	}
+	if fixed < 3*gap {
+		t.Error("dispersion makes no difference here")
+	}
+}
+
+func TestPathDispersion(t *testing.T) {
+	checkPathDispersion(t, newIndirectStage(t, 120, 90, Config{NoBackgroundPrewarm: true, AntiAliasing: AAOff}))
+}

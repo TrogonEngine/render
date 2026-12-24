@@ -63,13 +63,16 @@ const (
 	litSurfaceBuffer
 	litEmissionOnly
 	litNoDirect
+	// litDispersion bends each wavelength by its own angle in glass whose
+	// material has an Abbe number (Environment.GlassDispersion).
+	litDispersion
 
 	litFeatureEnd // the first bit after litFeatures
 )
 
 // litFeatures are the names of LitShader's feature bits, in bit order.
 func litFeatures() []string {
-	return []string{"UNLIT", "NORMAL_MAP", "ALPHA_MASK", "THIN_GLASS", "SURFACE_BUFFER", "EMISSION_ONLY", "NO_DIRECT"}
+	return []string{"UNLIT", "NORMAL_MAP", "ALPHA_MASK", "THIN_GLASS", "SURFACE_BUFFER", "EMISSION_ONLY", "NO_DIRECT", "DISPERSION"}
 }
 
 // Formats of the renderer's own targets.

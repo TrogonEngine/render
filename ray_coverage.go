@@ -68,11 +68,7 @@ func newRayGlass(p gfx.MaterialParams) *rayGlass {
 	if p.Optics.SolidGlass {
 		thickness = -1 // use the actual distance between mesh intersections
 	}
-	var spread float32
-	if v := p.Optics.AbbeNumber; v > 0 {
-		spread = (p.GlassIOR - 1) / max(v, 1e-6)
-	}
-	return &rayGlass{words: [7]float32{p.GlassIOR, spread, thickness, orOne(p.Optics.Transmission),
+	return &rayGlass{words: [7]float32{p.GlassIOR, glassSpread(p), thickness, orOne(p.Optics.Transmission),
 		p.Absorption[0], p.Absorption[1], p.Absorption[2]}, packed: p.Optics.PackedGlass}
 }
 

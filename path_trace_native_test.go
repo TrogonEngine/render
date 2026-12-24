@@ -31,3 +31,7 @@ func TestNativeReservoirMean(t *testing.T) {
 func TestNativePathGlass(t *testing.T) {
 	checkPathGlass(t, nativePathStage(t, 120, 90, Config{AntiAliasing: AAOff}))
 }
+
+func TestNativePathDispersion(t *testing.T) {
+	checkPathDispersion(t, nativePathStage(t, 120, 90, Config{AntiAliasing: AAOff}))
+}

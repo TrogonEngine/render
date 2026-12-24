@@ -329,6 +329,7 @@ type Renderer struct {
 	rt                        rtScene      // ray tracing
 	pixelGI                   pixelGIPipelines
 	path                      pathPipelines
+	dispersion                bool    // the packet's GlassDispersion
 	gi                        giState // the irradiance volume
 	decals                    decalState
 	dev                       gfx.Device
@@ -1160,6 +1161,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 
 	r.outlines.ready = false
 	r.incomplete = false
+	r.dispersion = p.Environment.GlassDispersion
 	r.stats.Lights, r.stats.Morphs = gfx.LightStats{}, gfx.MorphStats{}
 	if r.temporal() {
 		r.motion.begin()

@@ -25,6 +25,7 @@ type material struct {
 	neuralGroup                 gfx.BindGroupID // colour passes only, with the compressed base map
 	proxyGroup                  gfx.BindGroupID // lazy RGBA binding for neural decal projectors
 	blend, refractive           bool
+	disperses                   bool // glass with an Abbe number
 	glass                       *rayGlass
 	mask                        bool // alpha-tested: the masked depth and shadow programs
 	wind                        gfx.WindBend
@@ -301,6 +302,9 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 			u.Film[1] = 1.3
 		}
 	}
+	if p.GlassIOR > 1 && o.AbbeNumber > 0 && features&LitThinGlass == 0 {
+		u.Film[3] = glassSpread(p)
+	}
 	if o.UseDielectricF0 {
 		u.Coating[3] = 1
 	} else {
@@ -363,6 +367,7 @@ func (r *Renderer) makeMaterial(d *gfx.MaterialDesc, impostor bool) (material, e
 		if p.GlassIOR > 0 {
 			m.glass = newRayGlass(p)
 			m.refractive = p.Thickness > 0
+			m.disperses = u.Film[3] > 0 && m.builtinPBR()
 		}
 	}
 	if d.DoubleSided {

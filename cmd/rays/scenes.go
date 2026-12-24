@@ -52,7 +52,7 @@ func (b *builder) add(mesh gfx.MeshID, m gfx.MaterialParams, pos, size vec, turn
 }
 
 func (b *builder) addMaterial(mesh gfx.MeshID, m gfx.MaterialID, pos, size vec, turn mgl32.Mat4) {
-	b.p.Instances = append(b.p.Instances, gfx.Instance{Mesh: mesh, Material: m, Color: mgl32.Vec4{1, 1, 1, 1},
+	b.p.Instances = append(b.p.Instances, gfx.Instance{Mesh: mesh, Material: m, Color: mgl32.Vec4{1, 1, 1, 1}, MotionID: uint64(len(b.p.Instances) + 1),
 		Transform: mgl32.Translate3D(pos[0], pos[1], pos[2]).Mul4(turn).Mul4(mgl32.Scale3D(size[0], size[1], size[2]))})
 }
 
@@ -76,7 +76,7 @@ func glow(r, g, b float32) gfx.MaterialParams {
 }
 
 func glass(ior, abbe float32, absorb vec) gfx.MaterialParams {
-	return gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, GlassIOR: ior, Roughness: .045, Absorption: absorb,
+	return gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, GlassIOR: ior, Roughness: .045, Absorption: absorb, Thickness: .8, // for the raster view
 		Optics: gfx.MaterialOptics{SolidGlass: true, AbbeNumber: abbe}}
 }
 
@@ -299,6 +299,27 @@ func table(b *builder, abbe float32) view {
 	return view{vec{.2, 2.7, 4.7}, vec{.05, .25, -.1}, .72}
 }
 
+// optics puts a slab, a prism and a ball of dense glass before bright bars.
+func optics(b *builder, abbe float32) view {
+	p := b.p
+	p.Environment.Sky = gfx.Sky{Zenith: vec{.05, .06, .09}, Horizon: vec{.09, .1, .13}, Ground: vec{.03, .03, .03}}
+	p.Environment.Exposure = 1
+	cube := b.cube()
+	b.add(cube, matte(.24, .25, .28, .35), vec{0, -.1, 0}, vec{7, .1, 6}, still)
+	b.add(cube, matte(.05, .055, .07, .8), vec{0, 2, -3.2}, vec{7, 2.6, .05}, still)
+	for i := range 13 {
+		b.add(cube, glow(1.5, 1.45, 1.35), vec{float32(i-6) * .5, 1.45, -3.12}, vec{.05, 1.1, .02}, still)
+	}
+	white := mgl32.Vec4{1, 1, 1, 1}
+	slab := gfx.MaterialParams{BaseColor: white, GlassIOR: 1.65, Roughness: .045, Thickness: .55, Absorption: vec{.12, .03, .06}, Optics: gfx.MaterialOptics{AbbeNumber: abbe}}
+	pane := b.mesh("quad", testscene.QuadMesh)
+	b.add(pane, slab, vec{-1.75, .85, 0}, vec{.8, 1, .82}, mgl32.HomogRotate3DY(.95).Mul4(mgl32.HomogRotate3DX(math.Pi/2)))
+	b.add(b.mesh("prism", testscene.PrismMesh), glass(1.65, abbe, vec{.03, .01, .02}), vec{.15, .8, .1}, vec{.6, .8, .6}, mgl32.HomogRotate3DY(.35))
+	b.add(b.ball(), glass(1.65, abbe, vec{.03, .01, .02}), vec{1.8, .66, 0}, vec{.65, .65, .65}, still)
+	p.Lights = []gfx.Light{{Position: vec{-2.5, 3.2, 2.5}, Color: vec{1, .9, .8}, Intensity: 2.5, Range: 10, Radius: .2, Shadows: true}}
+	return view{vec{0, 1.25, 4.4}, vec{0, .95, -1}, .8}
+}
+
 func buildScene(r *render.Renderer, p *gfx.FramePacket, name string, lamps int, abbe float32) (view, error) {
 	b := &builder{r: r, p: p, meshes: map[string]gfx.MeshID{}, materials: map[string]gfx.MaterialID{}}
 	p.Environment.RayTracing, p.Environment.NoBloom = true, true
@@ -308,10 +329,12 @@ func buildScene(r *render.Renderer, p *gfx.FramePacket, name string, lamps int, 
 		v = gallery(b)
 	case "market":
 		v = market(b, lamps)
+	case "optics":
+		v = optics(b, abbe)
 	case "table":
 		v = table(b, abbe)
 	default:
-		return v, errors.New("scene must be gallery, market or table")
+		return v, errors.New("scene must be gallery, market, optics or table")
 	}
 	return v, b.err
 }

@@ -141,7 +141,7 @@ func (g *mixedGroup) resolve(r *Renderer) bool {
 	if !ok {
 		return false
 	}
-	g.pipe, ok, _ = r.readyFor(r.sceneKey(r.materialShape(g.mesh, g.mat.lit, b), false), b.mirrored)
+	g.pipe, ok, _ = r.readyFor(r.dispersed(r.sceneKey(r.materialShape(g.mesh, g.mat.lit, b), false), g.mat, b.mirrored), b.mirrored)
 	return ok
 }
 
