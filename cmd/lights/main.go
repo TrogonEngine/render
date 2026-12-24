@@ -44,6 +44,7 @@ var scenes = []scene{
 	{name: "03-tubes", frame: tubes},
 	{name: "04-channels", frame: channels},
 	{name: "05-moon", frame: moon},
+	{name: "06-capsules", frame: capsules},
 	{name: "07-kelvin", frame: kelvin},
 }
 
@@ -57,6 +58,8 @@ type set struct {
 	glow                              map[vec]gfx.MaterialID
 	eye, at                           vec
 	fov                               float32
+	figures                           gfx.MeshID
+	limbs                             []gfx.JointCapsule
 }
 
 func newSet(r *render.Renderer) (*set, error) {
@@ -66,6 +69,11 @@ func newSet(r *render.Renderer) (*set, error) {
 		return nil, err
 	}
 	if s.m.Sphere, err = r.CreateMesh(testscene.SphereMesh(64, 96)); err != nil {
+		return nil, err
+	}
+	person := figureMesh()
+	s.limbs = gfx.FitCapsules(person)
+	if s.figures, err = r.CreateMesh(person); err != nil {
 		return nil, err
 	}
 	if s.rod, err = r.CreateMesh(rodMesh()); err != nil {

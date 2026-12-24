@@ -142,6 +142,9 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 	if syncArray(&q.Decals, p.Decals) {
 		s.version++
 	}
+	if syncArray(&q.Capsules, p.Capsules) {
+		s.version++
+	}
 	s.UpdateFrame(p)
 }
 

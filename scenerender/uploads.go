@@ -52,8 +52,9 @@ type meshEntry struct {
 	logged  bool
 	// mats is each submesh's default material, from the mesh asset; the
 	// zero GUID is the renderer's default material.
-	mats   []uuid.UUID
-	morphs meshMorphs
+	mats     []uuid.UUID
+	morphs   meshMorphs
+	capsules fittedCapsules
 }
 
 // Optional extension of gfx.Renderer. Simple renderers can continue to

@@ -38,6 +38,16 @@ Its shadow maps are extra layers of the shadow atlas, one per cascade: 64 MiB wi
 
 Surfaces, lit particles, water glitter, reflections and both kinds of indirect light take the moon. It does not light clouds or volumetric fog, draw a disc in the sky, or cast contact shadows. Its shadows are always maps, also when the sun's are ray traced. Room probes leave out a moon that casts shadows, as they capture no map for it.
 
+## Capsule shadows
+
+A character in the shade has no shadow map to ground it, and screen-space ambient occlusion is too short to do so. `FramePacket.Capsules` are invisible capsules that take ambient light from the surfaces near them: where they touch, and, with `Light` set, in a soft shadow away from where most of the ambient light comes from. The length of `Light` is the share of the ambient light that comes from there; `Angle` sets how soft its shadow is. They need no shadow map and no ambient occlusion setting.
+
+`gfx.FitCapsules` makes a capsule for each joint of a skinned mesh while loading, and `FramePacket.AddCapsules` places them with the instance's palette and transform. In a scene, add `gfx.capsule_shadow` beside the `gfx.mesh_instance`. A rigid mesh gets one capsule.
+
+A pass after ambient occlusion draws a box per capsule and multiplies the closed-form answer into the occlusion image, so it adds no noise and nothing to the material shaders. It took 0.55 ms at 1920x1080 on an RTX 3070 Ti for three characters of twelve capsules close to the camera, and less further away. A packet draws up to 1024 capsules; `RenderStats.Capsules` counts the ones left out.
+
+Capsules darken ambient light only, not lamps or the sun, and not water or particles. With ray tracing on, the contact part is left to the traced occlusion; with per-pixel indirect light they are off, as the traced light already sees the character. Palettes that the GPU animates have no joints on the CPU to place capsules with.
+
 ## Projected light
 
 For a spot image, use `render.ProjectImage` with a Go image. For an IES Type C fixture, use `render.ParseIES` with the file bytes. It accepts `TILT=NONE` and returns a normalized distribution plus its peak candela. Use that peak as the initial light intensity. Rotationally symmetric, quadrant, half-circle and full-circle profiles are supported.

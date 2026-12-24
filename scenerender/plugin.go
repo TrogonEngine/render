@@ -190,6 +190,7 @@ type Plugin struct {
 	decals      world.View[gfx.SceneDecal, *gfx.SceneDecal]               //god3:borrowed
 	lenses      world.View[gfx.SceneLens, *gfx.SceneLens]                 //god3:borrowed
 	pictures    world.View[gfx.SceneImpostor, *gfx.SceneImpostor]         //god3:borrowed
+	capsules    world.View[gfx.CapsuleShadow, *gfx.CapsuleShadow]         //god3:borrowed
 	global      world.View[world.GlobalTransform, *world.GlobalTransform] //god3:borrowed
 	eye         mgl32.Vec3                                                // the camera's position, with hasEye
 	hasEye      bool
@@ -278,6 +279,7 @@ func RegisterComponents(app *core.App) error {
 		world.Define[gfx.SceneLens](gfx.DefaultSceneLens()),
 		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()),
 		world.Define[gfx.SceneImpostor](gfx.DefaultSceneImpostor()),
+		world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()),
 	)
 }
 
@@ -326,7 +328,7 @@ func (p *Plugin) Build(app *core.App) error {
 			After:  []string{"world.propagate_edit"},
 			Before: []string{"render.publish"},
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
-				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](),
+				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](), core.T[gfx.CapsuleShadow](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -586,6 +588,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.decals = world.Read[gfx.SceneDecal](ctx, s)
 	p.lenses = world.Read[gfx.SceneLens](ctx, s)
 	p.pictures = world.Read[gfx.SceneImpostor](ctx, s)
+	p.capsules = world.Read[gfx.CapsuleShadow](ctx, s)
 	p.global = world.Read[world.GlobalTransform](ctx, s)
 	if !p.viewRect.Empty() {
 		if p.cfg.Camera == (uuid.UUID{}) {
@@ -608,6 +611,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.flushColors()
 	p.packet, p.store = nil, nil
 	p.pictures = world.View[gfx.SceneImpostor, *gfx.SceneImpostor]{}
+	p.capsules = world.View[gfx.CapsuleShadow, *gfx.CapsuleShadow]{}
 	p.morphs = world.View[gfx.MorphWeights, *gfx.MorphWeights]{}
 	p.inst, p.lights, p.cameras = world.View[gfx.MeshInstance, *gfx.MeshInstance]{}, world.View[gfx.SceneLight, *gfx.SceneLight]{}, world.View[gfx.Camera, *gfx.Camera]{}
 	p.suns, p.global = world.View[gfx.Sun, *gfx.Sun]{}, world.View[world.GlobalTransform, *world.GlobalTransform]{}
@@ -843,6 +847,7 @@ func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 		palette, dst = p.packet.AddPalette(len(pose))
 		copy(dst, pose)
 	}
+	p.drawCapsules(e, mi.Mesh, me, palette, m)
 	var motion displacement
 	if me.stream != nil || p.virtual {
 		motion = p.motionFor(&me.motion, palette, morphs)

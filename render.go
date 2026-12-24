@@ -396,6 +396,7 @@ type Renderer struct {
 	drawn      bool   // a frame has been submitted
 	incomplete bool   // the frame being drawn left something out
 	lastIncomp bool   // the last submitted frame did
+	capsules   capsuleState
 }
 
 var _ gfx.Renderer = (*Renderer)(nil)
@@ -553,6 +554,8 @@ func (r *Renderer) init() error {
 			p.VertexLayouts = meshLayouts(b.name, programLayout(b.name), false)
 		} else if b.name == decalShader {
 			p.VertexLayouts = [][]gfx.VertexBufferLayout{decalLayout()}
+		} else if b.name == capsuleShader {
+			p.VertexLayouts = [][]gfx.VertexBufferLayout{capsuleVertexLayout()}
 		}
 		if b.name == motionShader {
 			if err := r.cache.registerBuiltin(streamMotionProgram(*p)); err != nil {
@@ -583,6 +586,7 @@ func (r *Renderer) init() error {
 			{passDepth, depthPrepass{r}},
 			{passAO, ssaoPass{r}},
 			{passRT, rtPass{r}},
+			{passCapsules, capsulePass{r}},
 			{passCull, cullPass{r}},
 			{gfx.PassOpaque, opaquePass{r}},
 			{passDecals, decalPass{r}},
@@ -1267,6 +1271,9 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 		}
 		if err := r.prepareDecals(p); err != nil {
 			return fmt.Errorf("render: decals: %w", err)
+		}
+		if err := r.prepareCapsules(p); err != nil {
+			return fmt.Errorf("render: capsules: %w", err)
 		}
 	}
 	if err := r.prepareFrameRays(p, reuse); err != nil {
@@ -2162,6 +2169,7 @@ func (r *Renderer) Close() error {
 	r.gpuCasters.free(r)
 	r.clusterCompute.free(r)
 	r.decals.free(r)
+	r.capsules.free(r)
 	r.morphs.free(r)
 	if r.casters.buf != 0 {
 		r.Defer(r.casters.buf.Resource())

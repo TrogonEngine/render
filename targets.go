@@ -202,6 +202,7 @@ type viewTargets struct {
 	// light index was last shaded in this view.
 	picked, favored []uint64
 	frames          uint64
+	capsules        bool
 }
 
 // Check the destination even if tracing or culling was just enabled

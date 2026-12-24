@@ -166,6 +166,7 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		}
 		t.aoOn = true
 	}
+	r.shadeCapsules(t)
 	if t.surface && r.hud.scale > 0 {
 		f.Hud = r.hud.rect(t.nativeW, t.nativeH)
 		f.HudOpacity = r.hud.opacity
