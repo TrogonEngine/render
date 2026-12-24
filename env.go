@@ -485,6 +485,9 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		*f = gpuFrame{}
 		r.fillCamera(p, cubeFace(pl.Position, face), proj, size, size, size, size)
 		frustum := cameraFrustum(f.ViewProj, false)
+		if p.Moon.Shadows {
+			f.MoonColor = mgl32.Vec4{} // a room without its shadows would fill with it
+		}
 		f.CameraPos[3] = 1 // capturing: shade with the sky, not probes
 		f.Counts[3] = uint32(r.cascades())
 		if shadows {

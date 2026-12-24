@@ -75,6 +75,7 @@ type automaticGI struct {
 	seed            *gfx.IrradianceVolume
 	poseRevision    uint64
 	hostDeformation bool
+	lights          []gfx.Light // the packet's, and the moon
 	live            map[gfx.MeshID]*liveGeometry
 }
 
@@ -262,6 +263,14 @@ func (r *Renderer) updateAutomaticGI(p *gfx.FramePacket) error {
 	g.seed = p.Environment.Irradiance
 	defer func() { g.seed = nil }()
 	a, src := &r.animation, g.src
+	if moonLit(p) {
+		// To the probes the moon is a lamp far outside the scene.
+		given, away := p.Lights, float32(1000)
+		at := v.Min.Add(v.Max).Mul(.5).Sub(p.Moon.Direction.Normalize().Mul(away))
+		g.lights = append(append(g.lights[:0], given...), gfx.Light{Position: at, Color: p.Moon.Color, Intensity: away * away, Range: 1e6, Shadows: true})
+		p.Lights = g.lights
+		defer func() { p.Lights = given }()
+	}
 	budget := g.lighting.schedule(c, p, len(g.scene.Volume().SH))
 	g.work = GIWork{ProbeBudget: budget}
 	if len(p.GIProxies) != 0 {

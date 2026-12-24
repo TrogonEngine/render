@@ -115,6 +115,27 @@ func TestLightChannelShadows(t *testing.T) {
 // What a mirror shows keeps to the light channels as well: the wall behind
 // the camera takes the red lamp, not the blue one nor the green sun.
 func TestLightChannelReflection(t *testing.T) {
+	p, at := mirrorStage(t)
+	p.Instances[1].Channels = 1
+	lamp := gfx.Light{Position: mgl32.Vec3{0, 0, 4}, Range: 5, Intensity: 8}
+	red, blue := lamp, lamp
+	red.Color, red.Channels = mgl32.Vec3{1, 0, 0}, 1
+	blue.Color, blue.Channels = mgl32.Vec3{0, 0, 1}, 2
+	p.Lights = []gfx.Light{red, blue}
+	p.Sun = gfx.DirectionalLight{Direction: mgl32.Vec3{0, -1, 1}, Color: mgl32.Vec3{0, 1, 0}, Channels: 2}
+	if c := at(); c[0] < 60 || c[1] > 20 || c[2] > 20 {
+		t.Errorf("reflected wall %v, want the red lamp alone", c)
+	}
+	p.Instances[1].Channels = 0
+	if c := at(); c[0] < 60 || c[1] < 60 || c[2] < 60 {
+		t.Errorf("reflected wall in every channel %v, want all three", c)
+	}
+}
+
+// mirrorStage is a camera before a mirror with a wall, instance 1, behind
+// it. The function draws and returns what the mirror shows of the wall.
+func mirrorStage(t *testing.T) (*gfx.FramePacket, func() [3]byte) {
+	t.Helper()
 	s := newStage(t, 35, 33, Config{AntiAliasing: AAOff})
 	p := s.p
 	p.Environment = gfx.Environment{RayTracing: true, Intensity: .001, Exposure: 1, NoBloom: true}
@@ -126,24 +147,12 @@ func TestLightChannelReflection(t *testing.T) {
 	cube := s.mesh(testscene.CubeMesh())
 	p.Instances = []gfx.Instance{
 		{Mesh: cube, Material: mirror, Transform: mgl32.Translate3D(0, 0, -3).Mul4(mgl32.Scale3D(3, 3, .1)), Color: white},
-		{Mesh: cube, Transform: mgl32.Translate3D(0, 0, 7).Mul4(mgl32.Scale3D(3, 3, .1)), Color: white, Channels: 1},
+		{Mesh: cube, Transform: mgl32.Translate3D(0, 0, 7).Mul4(mgl32.Scale3D(3, 3, .1)), Color: white},
 	}
-	lamp := gfx.Light{Position: mgl32.Vec3{0, 0, 4}, Range: 5, Intensity: 8}
-	red, blue := lamp, lamp
-	red.Color, red.Channels = mgl32.Vec3{1, 0, 0}, 1
-	blue.Color, blue.Channels = mgl32.Vec3{0, 0, 1}, 2
-	p.Lights = []gfx.Light{red, blue}
-	p.Sun = gfx.DirectionalLight{Direction: mgl32.Vec3{0, -1, 1}, Color: mgl32.Vec3{0, 1, 0}, Channels: 2}
-	at := func() [3]uint8 {
+	p.Sun = gfx.DirectionalLight{}
+	return p, func() [3]byte {
 		p.Frame++
 		c := s.draw().NRGBAAt(17, 16)
-		return [3]uint8{c.R, c.G, c.B}
-	}
-	if c := at(); c[0] < 60 || c[1] > 20 || c[2] > 20 {
-		t.Errorf("reflected wall %v, want the red lamp alone", c)
-	}
-	p.Instances[1].Channels = 0
-	if c := at(); c[0] < 60 || c[1] < 60 || c[2] < 60 {
-		t.Errorf("reflected wall in every channel %v, want all three", c)
+		return [3]byte{c.R, c.G, c.B}
 	}
 }

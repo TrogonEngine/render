@@ -425,6 +425,18 @@ fn fs_main(in: LitOut) ->
         color += direct.rgb;
         diffuse_energy += direct.w;
     }
+#ifdef TROGON_LIGHT_EXTRAS
+    let moon_l = -frame.moon_dir.xyz;
+    if (strand || material.subsurface.w > 0.0 || dot(n, moon_l) > select(0.0, -0.5, material.scatter.w > 0.0)) {
+        let side = select(-geometric, geometric, dot(geometric, moon_l) >= 0.0);
+        let moon = moon_light(in.world, side, view_dist, spin);
+        if (any(moon > vec3<f32>(0.0))) {
+            let direct = shade_scatter(n, v, moon_l, moon, diffuse, f0, rough, material.scatter, layers);
+            color += direct.rgb;
+            diffuse_energy += direct.w;
+        }
+    }
+#endif
     let local = clustered_lobes(vec4<f32>(color,diffuse_energy), in.clip.xy, view_dist, in.world, n, v, diffuse, f0, rough, spin, material.scatter, layers);
     color = local.rgb;
     diffuse_energy = local.w;

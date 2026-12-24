@@ -321,6 +321,7 @@ type Renderer struct {
 	morphs                    morphs
 	extras                    vertexExtras
 	lightExtras               lightExtras
+	moon                      moonShadows
 	cull                      cullState   // cluster culling
 	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
 	quadOrder                 []quadDepth
@@ -1101,6 +1102,15 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			}
 		}
 	}()
+	if lights, err := r.shared.images.advance(r, p); err != nil {
+		return err
+	} else if lights != nil {
+		// Every pass of this frame sees the lights by the mean of their
+		// pictures. The packet is ours until Render returns.
+		given := p.Lights
+		p.Lights = lights
+		defer func() { p.Lights = given }()
+	}
 	r.autoGI.active = false
 	if r.cfg.DynamicGI.Enabled && r.builtins && !r.low() && len(p.Instances) > 0 && r.dev.Caps().Backend.DesktopCompute() {
 		original := p.Environment.Irradiance
@@ -1159,14 +1169,8 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	}()
 
 	r.outlines.ready = false
-	if lights, err := r.shared.images.advance(r, p); err != nil {
+	if err := r.growMoon(p); err != nil {
 		return err
-	} else if lights != nil {
-		// Every pass of this frame sees the lights by the mean of their
-		// pictures. The packet is ours until Render returns.
-		given := p.Lights
-		p.Lights = lights
-		defer func() { p.Lights = given }()
 	}
 	r.prepareLightExtras(p)
 	r.incomplete = false

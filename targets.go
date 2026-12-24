@@ -92,6 +92,8 @@ type viewTargets struct {
 	edges              edgeTargets
 	outline            outlineTargets
 	volume             volumeTargets
+	moon               moonTargets
+	slices             [maxCascades]mgl32.Vec4 // the view's shadow slices: centre, radius
 	history            lensHistory
 	msColor, msDepth   gfx.TextureID
 	airSamples         gfx.BindGroupID
@@ -600,6 +602,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 		t.waterLights.free(r)
 		t.waterLights = nil
 	}
+	t.moon.free(r)
 	t.taa.release(r)
 	t.edges.release(r)
 	t.outline.release(r)

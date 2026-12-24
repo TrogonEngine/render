@@ -28,7 +28,15 @@ Light channels say which lights reach which objects: a hero light that leaves th
 
 An object outside a light's channels also casts none of its shadows. Reflections, per-pixel indirect light and the reference tracer light what their rays hit by the same rule. These ignore channels: ray-traced shadows (an object still blocks them), dynamic light probes, contact shadows, fog, water, particles and decals, which every light reaches.
 
-The first frame with a channel, a tube or a colour picture builds a second variant of the materials in use, in the background. Until it is ready, every light reaches everything and a tube shines as a two-sided rectangle. Other scenes pay nothing. A shadow map that leaves objects out is culled on the CPU.
+The first frame with a channel, a tube, a colour picture or a moon builds a second variant of the materials in use, in the background. Until it is ready, every light reaches everything and a tube shines as a two-sided rectangle. Other scenes pay nothing. A shadow map that leaves objects out is culled on the CPU.
+
+## A second sun or a moon
+
+`FramePacket.Moon` is a second directional light. In a scene it is another `gfx.sun` with `moon` set. It has its own colour, temperature, channels, disc size and shadow maps. Each view's shadow slices are shared with the sun, so when both cast shadows the sun's `ShadowDistance` holds for both, and `Ambient` always comes from the sun.
+
+Its shadow maps are extra layers of the shadow atlas, one per cascade: 64 MiB with four at 2048 texels. The atlas grows the first time a scene has a moon with shadows, which rebuilds the views once. Turn those shadows on while loading, not in the middle of a shot. A device that cannot hold the layers logs a warning and lights without them.
+
+Surfaces, lit particles, water glitter, reflections and both kinds of indirect light take the moon. It does not light clouds or volumetric fog, draw a disc in the sky, or cast contact shadows. Its shadows are always maps, also when the sun's are ray traced. Room probes leave out a moon that casts shadows, as they capture no map for it.
 
 ## Projected light
 

@@ -43,6 +43,10 @@ func (r *Renderer) prepareLightExtras(p *gfx.FramePacket) {
 	if r.builtins {
 		x.on = unshared(p.Sun.Channels) != 0
 		x.skips = x.on && r.sunShadows(p)
+		if moonLit(p) {
+			x.on = true
+			x.skips = x.skips || unshared(p.Moon.Channels) != 0 && r.moonShadows(p)
+		}
 		for i := range p.Lights {
 			l := &p.Lights[i]
 			x.on = x.on || l.Type == gfx.LightTube || l.Image != 0

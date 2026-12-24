@@ -17,6 +17,15 @@ fn hit_shares(unshared: u32) -> bool {
 
 // A secondary hit can be behind the eye. Test the view's resident light
 // records in world space, including the tail omitted from raster clusters.
+// hit_moon is the second directional light on a ray's hit.
+fn hit_moon(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let facing = -dot(n, frame.moon_dir.xyz);
+    if (facing <= 0.0 || !any(frame.moon_color.rgb > vec3<f32>(0.0)) || !hit_shares(frame.light_extra.z)) {
+        return vec3<f32>(0.0);
+    }
+    return frame.moon_color.rgb * (facing * visibility(p + n * 0.01, -frame.moon_dir.xyz, RT_FAR, false));
+}
+
 fn local_target(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
     if (!hit_shares(u32(fract(rt_lights[k].direction_type.w * 4.0) * 256.0))) { return vec3<f32>(0.0); }
     let at = rt_lights[k].position_range;

@@ -141,9 +141,7 @@ func (r *Renderer) createShared() error {
 	if err = s.images.upload(r); err != nil {
 		return err
 	}
-	if s.shadowMap, err = dev.CreateTexture(&gfx.TextureDesc{Label: "shadows", Width: r.cfg.ShadowSize, Height: r.cfg.ShadowSize,
-		Format: gfx.FormatDepth32Float, Usage: gfx.TextureRenderTarget | gfx.TextureSampled,
-		Dimension: gfx.TextureDim2DArray, Layers: r.shadowLayers(), Tag: gfx.MemShadow}); err != nil {
+	if s.shadowMap, err = r.createShadowAtlas(r.shadowLayers()); err != nil {
 		return err
 	}
 	size, cubes := r.cfg.ProbeSize, uint32(1+MaxProbes)

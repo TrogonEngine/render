@@ -43,6 +43,7 @@ var scenes = []scene{
 	{name: "02-screen", setup: slides, frame: screen},
 	{name: "03-tubes", frame: tubes},
 	{name: "04-channels", frame: channels},
+	{name: "05-moon", frame: moon},
 	{name: "07-kelvin", frame: kelvin},
 }
 
@@ -349,6 +350,24 @@ func rodMesh() *gfx.MeshData {
 		}
 	}
 	return m
+}
+
+// moon lights a yard at dusk: the last of the sun from one side, and with
+// the feature the moon from the other.
+func moon(s *set, p *gfx.FramePacket, on bool) {
+	s.eye, s.at, s.fov = vec{-3.4, 3.2, 7.2}, vec{.2, .9, -.6}, .8
+	s.room(p)
+	s.figure(p, s.stone, vec{.8, .8, .8}, -2.1, -1.2)
+	s.figure(p, s.metal, vec{.9, .9, .9}, .4, .2)
+	s.figure(p, s.stone, vec{.8, .8, .8}, 2.8, -1.4)
+	for i := range 6 {
+		add(p, s.m.Cube, s.stone, vec{.5, .48, .45}, vec{-4.4 + 1.76*float32(i), 1.5, -3.6}, vec{.12, 1.5, .12})
+	}
+	add(p, s.m.Cube, s.stone, vec{.5, .48, .45}, vec{0, 3.1, -3.6}, vec{4.8, .1, .2})
+	p.Sun = gfx.DirectionalLight{Direction: vec{-1.5, -.62, -.8}, Color: vec{1.9, .72, .24}, Ambient: .05, Shadows: true, ShadowDistance: 24}
+	if on {
+		p.Moon = gfx.DirectionalLight{Direction: vec{1.1, -1.5, -.9}, Color: vec{.16, .26, .55}, Shadows: true}
+	}
 }
 
 // kelvin hangs six lamps of one strength over a wall, 1900 K to 10000 K.

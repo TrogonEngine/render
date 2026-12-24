@@ -179,6 +179,15 @@ struct OceanOut {
     let warm = frame.sun_color.rgb*mix(vec3<f32>(1.0,0.79,0.49),vec3<f32>(1.4,1.25,1.04),frame.horizon.w);
     color += direct*clear_sky*warm*(glitter+0.19*pow(sun,80.0))*(0.36+0.64*grazing);
 
+#ifdef TROGON_LIGHT_EXTRAS
+    // The second directional light glitters by the same lobe.
+    let moon = clamp(dot(sky,-frame.moon_dir.xyz),0.0,1.0);
+    if (moon > 0.0) {
+        let path = pow(moon,sharpness*focus)*focus*mix(19.5,1.27,blur)+0.19*pow(moon,80.0);
+        color += moon_light(v.world,normalize(v.normal),view_depth,spin)*path*(0.36+0.64*grazing);
+    }
+#endif
+
     // A cellular sheet tears apart behind the moving compression front.
     let warp = (chop.xy-0.5)*0.22 + (a.xy-0.5)*0.095+(b.xy-0.5)*0.041;
     let froth = textureSampleLevel(normal_tex,material_sampler,p*vec2<f32>(36.0,21.0)-vec2<f32>(9.0,1.0)*t+warp,lod+5.1);

@@ -272,6 +272,12 @@ fn particle_light(world: vec3<f32>, n: vec3<f32>, scatter: f32, probe: u32, pos:
     if (sun > 0.0) {
         sum = sum + frame.sun_color.rgb * (sun * sun_shadow(world, n, view_dist, spin));
     }
+#ifdef TROGON_LIGHT_EXTRAS
+    let moon = scattered(n, -frame.moon_dir.xyz, scatter);
+    if (moon > 0.0) {
+        sum = sum + moon_light(world, n, view_dist, spin) * moon;
+    }
+#endif
     let cl = clusters[cluster_of(pos, view_dist)];
     var left=select(1024u,frame.pixel_lights,frame.pixel_lights>0u);
     for (var words = cl.y; words != 0u && left>0u; words = words & (words - 1u)) {

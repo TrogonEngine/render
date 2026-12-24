@@ -182,7 +182,9 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 		}
 		f.Post = mgl32.Vec4{min(max(s, 0), 1), 1 / float32(t.bloomN), float32(t.bloomUsed[0][0]), float32(t.bloomUsed[0][1])}
 	}
-	if r.sunShadows(p) && !t.rtOn {
+	t.moon.cascades = 0
+	sun, moon := r.sunShadows(p) && !t.rtOn, r.moonShadows(p) && r.moon.layers > 0
+	if sun {
 		r.fitCascades(p, v, t)
 		if shafts := fogRGB(p.Environment.Fog.SunShafts); f.AirColor[3] > 0 && shafts != (mgl32.Vec3{}) {
 			end := f.CascadeSplits[t.cascades-1]
@@ -190,6 +192,14 @@ func (r *Renderer) fillViewFrame(p *gfx.FramePacket, v *gfx.View, t *viewTargets
 				end = min(end, limit)
 			}
 			f.SunShafts = shafts.Vec4(end)
+		}
+	}
+	if moon {
+		if !sun {
+			r.fitSlices(v, p.Moon.ShadowDistance, t)
+		}
+		if err := r.fitMoon(p, t); err != nil {
+			r.log.Warn("render: the second directional light has no shadows", "err", err)
 		}
 	}
 	if t.volume.pipe != 0 {
@@ -355,6 +365,7 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	f.SunColor = p.Sun.Color.Vec4(p.Sun.Ambient)
 	f.LightExtra[0] = r.shared.images.offset
 	f.LightExtra[1] = uint32(unshared(p.Sun.Channels))
+	fillMoon(f, p)
 	fillDaylight(f, &p.Environment)
 	fillFog(f, p.Environment.Fog)
 	fillWeather(f, p.Environment.Wind, p.Environment.Clouds)
@@ -622,11 +633,9 @@ func (r *Renderer) ambientOcclusion(p *gfx.FramePacket) bool {
 	return !r.low() && !r.opts.noAO && !p.Environment.NoAO
 }
 
-// fitCascades splits the view's shadow distance into the sun's cascades
-// (practical split), fits each slice in a sphere, and snaps its shadow
-// projection to whole texels so shadows do not shimmer as the camera
-// moves.
-func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
+// fitSlices splits the view's shadow distance into cascades (practical
+// split) and fits each slice in a sphere: its centre, and its radius in w.
+func (r *Renderer) fitSlices(v *gfx.View, far float32, t *viewTargets) {
 	f := &r.frame
 	n := r.cascades()
 	pr := v.Proj
@@ -634,14 +643,12 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 	if pr[11] == -1 && pr[10] == 0 && pr[14] > 0 { // PerspectiveReverseZ
 		near = pr[14]
 	}
-	far := p.Sun.ShadowDistance
 	if far <= 0 {
 		far = defaultShadowTo
 	}
 	far = max(far, near*2)
 	tanX, tanY := 1/pr[0], 1/pr[5]
 	invView := v.View.Inv()
-	dir := p.Sun.Direction.Normalize()
 	size := float32(r.cfg.ShadowSize)
 	prev, start := near, near
 	for c := range n {
@@ -668,11 +675,7 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 			radius = max(radius, cr.Sub(center).Len())
 		}
 		radius = float32(math.Ceil(float64(radius)*16)) / 16
-		vp := sunMatrix(center, dir, radius, size)
-		t.shadowVP[c] = vp
-		t.shadowReach[c] = mgl32.Vec4{}
-		t.shadowSkip[c] = unshared(p.Sun.Channels)
-		f.Cascades[c] = vp
+		t.slices[c] = center.Vec4(radius)
 		f.CascadeSplits[c] = split
 		f.CascadeTexel[c] = 2 * radius / size
 		f.CascadeDepth[c] = 2*radius + shadowBackoff
@@ -687,6 +690,21 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 			start -= (split - prev) * cascadeOverlap
 		}
 		prev = split
+	}
+}
+
+// fitCascades fits the sun's projections to the view's slices, each snapped
+// to whole texels, so that shadows do not shimmer as the camera moves.
+func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) {
+	r.fitSlices(v, p.Sun.ShadowDistance, t)
+	f, n := &r.frame, r.cascades()
+	dir := p.Sun.Direction.Normalize()
+	for c, s := range t.slices[:n] {
+		vp := sunMatrix(s.Vec3(), dir, s[3], float32(r.cfg.ShadowSize))
+		t.shadowVP[c] = vp
+		t.shadowReach[c] = mgl32.Vec4{}
+		t.shadowSkip[c] = unshared(p.Sun.Channels)
+		f.Cascades[c] = vp
 	}
 	t.cascades = n
 	f.Counts[1] = uint32(n)

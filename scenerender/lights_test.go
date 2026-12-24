@@ -42,8 +42,16 @@ func TestExtractAreaLight(t *testing.T) {
 	tube := gfx.DefaultSceneLight()
 	tube.Type = 4
 	s.at(mgl32.Vec3{}, gfx.SceneLightComponentID, &tube)
+	moon, sun := gfx.DefaultSun(), gfx.DefaultSun()
+	moon.Moon, moon.Shadows, moon.Channels = true, true, 2
+	sun.Color = mgl32.Vec3{3, 2, 1}
+	s.at(mgl32.Vec3{}, gfx.SunComponentID, &moon)
+	s.at(mgl32.Vec3{}, gfx.SunComponentID, &sun)
 	out := &gfx.FramePacket{}
 	p.draw(nil, nil, s, out)
+	if out.Sun.Color != sun.Color || out.Sun.Shadows || !out.Moon.Shadows || out.Moon.Color != (mgl32.Vec3{1, 1, 1}) || out.Moon.Channels != 2 {
+		t.Errorf("sun %+v, moon %+v", out.Sun, out.Moon)
+	}
 	if len(out.Lights) != 3 {
 		t.Fatalf("%d lights", len(out.Lights))
 	}

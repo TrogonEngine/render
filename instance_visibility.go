@@ -29,7 +29,7 @@ func (r *Renderer) singleCamera(p *gfx.FramePacket) bool {
 }
 
 func (r *Renderer) hasShadowLights(p *gfx.FramePacket) bool {
-	if r.sunShadows(p) {
+	if r.sunShadows(p) || r.moonShadows(p) {
 		return true
 	}
 	for i := range p.Lights {

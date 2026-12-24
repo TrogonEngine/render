@@ -123,7 +123,10 @@ struct Frame {
     storms: array<vec4<f32>,4>,
     precipitation: array<vec4<f32>,4>,
     water_light: vec4<f32>, // caustic gain, rain intensity, puddle reflection gain
-    light_extra: vec4<u32>, // x: the table of light pictures in ltc_table, y: the light channels the sun is not in (light_extras.wgsl)
+    light_extra: vec4<u32>, // x: the table of light pictures in ltc_table, y: the light channels the sun is not in (light_extras.wgsl), z: those the moon is not in, w: the shadow layer of the moon's first cascade
+    moon_dir: vec4<f32>, // the second directional light: where it shines, and its shadow cascades
+    moon_color: vec4<f32>, // w: twice the tangent of its angular radius
+    moon_cascades: array<mat4x4<f32>,4>, // by the sun's slices
 };
 
 // A material's parameters: bind group 2.

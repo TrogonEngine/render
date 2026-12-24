@@ -568,6 +568,7 @@ func (p *Plugin) prepare(r gfx.Renderer) {
 }
 
 func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, meshes bool) {
+	p.snapshot.moon = false
 	p.snapshot.sun, p.snapshot.fog, p.snapshot.volume, p.snapshot.transient = false, false, false, false
 	p.packet, p.store, p.pending, p.moving = dst, s, 0, false
 	p.streaming = false
@@ -650,15 +651,23 @@ func (p *Plugin) drawCamera(e world.Entity) bool {
 	return false
 }
 
-// drawSun sets the packet's sun from the first gfx.sun and stops.
+// drawSun sets the packet's sun from the first gfx.sun, and its moon from
+// the first with Moon set, and stops at both.
 func (p *Plugin) drawSun(e world.Entity) bool {
 	sun := p.suns.Get(e)
 	g := p.pose(e)
 	if g == nil || !finite4(g.Rotation.V.Vec4(g.Rotation.W)) || g.Rotation.Len() == 0 {
 		return true
 	}
-	p.snapshot.sun = true
-	p.packet.Sun = gfx.DirectionalLight{
+	to, seen := &p.packet.Sun, &p.snapshot.sun
+	if sun.Moon {
+		to, seen = &p.packet.Moon, &p.snapshot.moon
+	}
+	if *seen {
+		return true
+	}
+	*seen = true
+	*to = gfx.DirectionalLight{
 		Direction:      g.Rotation.Normalize().Rotate(mgl32.Vec3{0, 0, -1}),
 		Color:          tinted(sun.Color, sun.Temperature),
 		Ambient:        sun.Ambient,
@@ -666,7 +675,7 @@ func (p *Plugin) drawSun(e world.Entity) bool {
 		ShadowDistance: sun.ShadowDistance,
 		Channels:       sun.Channels,
 	}
-	return false
+	return !p.snapshot.sun || !p.snapshot.moon
 }
 
 // pose returns where to draw e this frame: its world.global_transform, or

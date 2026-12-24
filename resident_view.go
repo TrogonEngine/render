@@ -12,7 +12,7 @@ type residentViewKey struct {
 	effectTick                                  uint64
 	effectAlpha                                 float32
 	revision, world, reloads, irradiance, grain uint64
-	sun                                         gfx.DirectionalLight
+	sun, moon                                   gfx.DirectionalLight
 	fog                                         gfx.Fog
 	environment                                 gfx.Environment
 	gi                                          GIConfig
@@ -117,7 +117,7 @@ func (r *Renderer) renderIfChanged(p *gfx.FramePacket, revision uint64) (bool, e
 func (r *Renderer) viewKey(p *gfx.FramePacket, revision uint64) residentViewKey {
 	k := residentViewKey{
 		revision: revision, world: p.Revision, reloads: r.stats.Shaders.Reloads,
-		sun: p.Sun, fog: p.Fog, environment: p.Environment,
+		sun: p.Sun, moon: p.Moon, fog: p.Fog, environment: p.Environment,
 		gi: r.DynamicGI(), passes: r.passes.seq,
 	}
 	if len(p.GPUEmitters) > 0 {

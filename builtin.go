@@ -345,7 +345,10 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		sp.ViewProj = t.shadowVP[layer]
 		sp.Reach = t.shadowReach[layer]
 		depth := gfx.DepthAttachment{Target: r.shared.shadowMap, Layer: uint32(layer), Clear: gfx.DepthClearReverseZ}
-		if layer >= sunPageStart || r.cfg.VirtualShadows && layer >= base {
+		uniform, group := t.shadowTarget(layer)
+		if layer >= moonStart {
+			depth.Layer = r.shadowLayers() + uint32(layer-moonStart)
+		} else if layer >= sunPageStart || r.cfg.VirtualShadows && layer >= base {
 			page, size := uint32(layer-base), r.localPageSize()
 			depth.Layer = uint32(base) + page/4
 			if layer >= sunPageStart {
@@ -364,18 +367,18 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		}
 		// Conditional maps already have matching projections. Resize or a
 		// change of owning view can still replace the uniform buffer.
-		if conditional < 0 || entry.uniform != t.shadowU[layer] {
+		if conditional < 0 || entry.uniform != uniform {
 			sp.Encode(r.smallData[:gpuShadowPassSize])
-			if err := r.dev.WriteBuffer(t.shadowU[layer], 0, r.smallData[:gpuShadowPassSize]); err != nil {
+			if err := r.dev.WriteBuffer(uniform, 0, r.smallData[:gpuShadowPassSize]); err != nil {
 				return err
 			}
 		}
 		c := ctx.Cmds
 		skip := t.shadowSkip[layer]
-		gpu := skip == 0 && r.dispatchCasters(ctx, t, layer, conditional)
+		gpu := skip == 0 && layer < moonStart && r.dispatchCasters(ctx, t, layer, conditional)
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: depth})
 		c.SetBindGroup(0, ctx.FrameGroup)
-		c.SetBindGroup(1, t.shadowG[layer])
+		c.SetBindGroup(1, group)
 		if conditional >= 0 {
 			c.SetPipeline(conditionalClear)
 			c.DrawIndirect(r.gpuCasters.pages.args, uint64(conditional)*pageArgumentBytes)
@@ -385,7 +388,7 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		}
 		skipped := r.stats.SkippedDraws
 		r.drawCasters(t.shadowVP[layer], t.shadowReach[layer], skip, gpu)
-		*entry = shadowLayer{vp: sp.ViewProj, reach: sp.Reach, skip: skip, uniform: t.shadowU[layer], valid: cache.enabled && skipped == r.stats.SkippedDraws}
+		*entry = shadowLayer{vp: sp.ViewProj, reach: sp.Reach, skip: skip, uniform: uniform, valid: cache.enabled && skipped == r.stats.SkippedDraws}
 		c.EndPass()
 		return nil
 	}
@@ -396,6 +399,11 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 	}
 	for k := range t.slots {
 		if err := write(r.localShadowLayer(t, k)); err != nil {
+			return err
+		}
+	}
+	for k := range t.moon.cascades {
+		if err := write(moonStart + k); err != nil {
 			return err
 		}
 	}

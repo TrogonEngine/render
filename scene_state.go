@@ -158,7 +158,7 @@ func syncArray[T comparable](dst *[]T, src []T) bool {
 func (s *Scene) UpdateFrame(p *gfx.FramePacket) {
 	q := &s.packet
 	q.Frame, q.Tick, q.Alpha, q.Elapsed, q.Revision = p.Frame, p.Tick, p.Alpha, p.Elapsed, p.Revision
-	q.Sun, q.Environment, q.Fog = p.Sun, p.Environment, p.Fog
+	q.Sun, q.Moon, q.Environment, q.Fog = p.Sun, p.Moon, p.Environment, p.Fog
 	syncArray(&q.Views, p.Views)
 }
 

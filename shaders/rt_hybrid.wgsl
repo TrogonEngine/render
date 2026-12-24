@@ -102,7 +102,7 @@ fn shade_ray(hit: Hit, hp: vec3<f32>, rd: vec3<f32>, cell: vec2<u32>, receiver: 
     if (nl > 0.0 && hit_shares(frame.light_extra.y)) {
         lit = nl * cloud_visibility(hp) * visibility(hp + hn * 0.01, normalize(to_sun), RT_FAR, false);
     }
-    var light = frame.sun_color.rgb * lit + reflected_ambient(hp, hn)*ray_map(hit,11u,8u).r;
+    var light = hit_moon(hp, hn) + frame.sun_color.rgb * lit + reflected_ambient(hp, hn)*ray_map(hit,11u,8u).r;
     if (reuse && frame.reservoir_bank != 0u && frame.ray_light_count > 8u) {
         light += sample_lights(cell, receiver, hit.inst, hp, hn, -rd);
     } else {

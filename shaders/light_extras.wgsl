@@ -24,6 +24,7 @@ fn sun_channel() -> f32 {
 #include "tube_geometry.wgsl"
 #include "light_image.wgsl"
 #include "light_image_area.wgsl"
+#include "moon.wgsl"
 
 // The picture of the light at index k, from one, or 0: encodeLight adds it
 // to the shadow slot in 1/128ths.

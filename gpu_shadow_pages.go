@@ -12,7 +12,7 @@ const (
 	// the bounded CPU path rather than growing the upload indefinitely.
 	maxPageBoxes         = 2 * 8192
 	sunPageStart         = maxCascades + maxShadowPages
-	maxShadowProjections = sunPageStart + 4*maxCascades
+	maxShadowProjections = moonStart + maxCascades
 	pageArgumentBytes    = 32 // one indirect clear and one indirect dispatch
 )
 
