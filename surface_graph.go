@@ -66,7 +66,8 @@ func surfaceWGSL(s *gfx.SurfaceGraph) (string, error) {
 		}
 		fmt.Fprintf(&code, "let px%d: f32 = %s;\n", i+1, x)
 	}
-	dst := map[string]string{"red": "albedo.r", "green": "albedo.g", "blue": "albedo.b", "roughness": "raw", "metallic": "metallic", "weather_exposure": "weather_exposure", "wetness": "layers.finish.x", "anisotropy": "layers.finish.y", "sheen": "layers.finish.z", "clearcoat": "layers.finish.w", "glow.red": "emission.r", "glow.green": "emission.g", "glow.blue": "emission.b"}
+	dst := map[string]string{"red": "albedo.r", "green": "albedo.g", "blue": "albedo.b", "roughness": "raw", "metallic": "metallic", "weather_exposure": "weather_exposure", "wetness": "layers.finish.x", "anisotropy": "layers.finish.y", "sheen": "layers.finish.z", "clearcoat": "layers.finish.w", "glow.red": "emission.r", "glow.green": "emission.g", "glow.blue": "emission.b",
+		"film": "surface_film.x", "film_thickness": "surface_film.z", "glints": "glints.amount"}
 	for _, k := range slices.Sorted(maps.Keys(s.Outputs)) {
 		lo, hi := "0.0", "1.0"
 		if k == "anisotropy" {
@@ -77,6 +78,9 @@ func surfaceWGSL(s *gfx.SurfaceGraph) (string, error) {
 		}
 		if strings.HasPrefix(k, "glow.") {
 			hi = "65504.0"
+		}
+		if k == "film_thickness" {
+			hi = "10000.0"
 		}
 		fmt.Fprintf(&code, "%s = clamp(px%d,%s,%s);\n", dst[k], s.Outputs[k], lo, hi)
 	}
@@ -157,7 +161,14 @@ func surfaceWGSL(s *gfx.SurfaceGraph) (string, error) {
 	if s.Outline > 0 {
 		style += "color*=smoothstep(0.0," + num(s.Outline) + ",abs(dot(geometric,v)));\n"
 	}
-	return strings.NewReplacer("// @surface_helpers", helpers, "// @surface_uv", pre, "// @surface_graph", code.String(), "// @surface_style", style).Replace(src), nil
+	src, more, late, err := surfaceEffects(s, src)
+	if err != nil {
+		return "", err
+	}
+	helpers += more.helpers
+	pre += more.pre
+	body := more.graph + code.String() + late
+	return strings.NewReplacer("// @surface_helpers", helpers, "// @surface_uv", pre, "// @surface_graph", body, "// @surface_style", style).Replace(src), nil
 }
 
 func (r *Renderer) surfaceShader(s *gfx.SurfaceGraph) (string, error) {

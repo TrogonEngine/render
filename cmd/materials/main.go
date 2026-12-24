@@ -41,6 +41,11 @@ type scene struct {
 }
 
 var scenes = []scene{
+	{name: "01-glints", setup: (*set).flakes, frame: sparkles},
+	{name: "03-interior-day", setup: (*set).rooms, frame: street(1)},
+	{name: "03-interior-dusk", setup: (*set).rooms, frame: street(.12)},
+	{name: "03-interior-night", setup: (*set).rooms, frame: street(0)},
+	{name: "08-film", setup: (*set).films, frame: oil},
 	{name: "04-monitors", setup: (*set).monitors, frame: monitorRoom, draws: 6},
 	{name: "05-mirrors", frame: dressingRoom},
 	{name: "05-portal", frame: gallery},
@@ -61,6 +66,8 @@ type set struct {
 	screen []gfx.MaterialID
 	reel   *video.Player
 	show   *video.Screen
+	flaky  [2][]gfx.MaterialID // without and with the feature
+	walls  map[[2]int]gfx.MeshID
 }
 
 func newSet(r *render.Renderer) (*set, error) {
