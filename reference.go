@@ -18,7 +18,15 @@ type ReferenceSettings struct {
 	// Spectral samples 16 visible bands. Use complete multiples of 16 paths per pixel.
 	Spectral bool
 	// ThinLens samples the view aperture in world space for the beauty passes.
-	ThinLens         bool
+	ThinLens bool
+	// Scene gives light the raster passes' units and materials their GGX
+	// highlights, so that Beauty is what the real-time picture converges
+	// to. Otherwise lamps shine as radiometric sources (a factor of 1/pi)
+	// on matte surfaces, and only metal reflects.
+	Scene bool
+	// Centred sends every ray through its pixel's centre, as a raster pass
+	// without anti-aliasing does, instead of spreading them over the pixel.
+	Centred          bool
 	Samples, Bounces int
 	Seed             uint32
 	Previous         *gfx.FramePacket
@@ -114,6 +122,11 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	work := uint64(width) * uint64(c.Samples*c.Bounces)
 	rows := int(min(uint64(height), 8*min(groups, 8), (r.cullLimit()-32)/rowBytes, max(1, 262144/work)))
 	size := 32 + width*rows*stride
+	// The area light table follows the pixels of a full strip.
+	table := 0
+	if c.Scene {
+		table = pathLTCWords * 4
+	}
 	packet := *p
 	if c.ResetHistory {
 		packet.Views = []gfx.View{v}
@@ -148,7 +161,7 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	if err != nil {
 		return nil, err
 	}
-	buf, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "reference", Size: uint64(size), Usage: gfx.BufferStorage | gfx.BufferCopyDst | gfx.BufferCopySrc, Tag: gfx.MemRenderTarget})
+	buf, err := r.dev.CreateBuffer(&gfx.BufferDesc{Label: "reference", Size: uint64(size + table), Usage: gfx.BufferStorage | gfx.BufferCopyDst | gfx.BufferCopySrc, Tag: gfx.MemRenderTarget})
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +173,18 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 	b := rtComputeBindings{RtPreviousHdr: t.hdr, RtPreviousDepth: r.shared.whiteLinear, RtPreviousRefl: t.rtRefl, RtLights: t.lb.lights, GiProbes: probes, RtCoverage: s.coverage.buffer, RtDepth: t.depth, BlasNodes: s.blasNodes, BlasTris: s.blasTris, TlasNodes: s.tlasNodes, RtInstances: s.instances, RtOut: buf, RtIrradiance: r.shared.envIrr, RtSampler: r.shared.clampSampler}
 	if prev := t.taa.frames[1-t.taa.write].color; prev != 0 {
 		b.RtPreviousDepth = prev
+	}
+	if c.Scene {
+		// The real-time paths' own light records know the sources' sizes.
+		lights, err := r.sceneLights(p.Lights)
+		if err != nil {
+			return nil, err
+		}
+		defer r.Defer(lights.Resource())
+		b.RtLights, b.RtIrradiance = lights, r.shared.envSpec
+		if err := r.dev.WriteBuffer(buf, uint64(size), packedLTC()); err != nil {
+			return nil, err
+		}
 	}
 	group, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "reference", Layout: r.lay.rtCompute, Entries: b.entries()})
 	if err != nil {
@@ -214,6 +239,12 @@ func (r *Renderer) TraceReference(ctx context.Context, p *gfx.FramePacket, c Ref
 			return nil, fmt.Errorf("render: thin lens requires enabled depth of field, aperture and focus")
 		}
 		flags |= 2
+	}
+	if c.Centred {
+		flags |= 8
+	}
+	if c.Scene {
+		flags |= 4 | uint32(size/4)<<4
 	}
 	binary.LittleEndian.PutUint32(raw[28:], flags)
 	for y := 0; y < height; y += rows {

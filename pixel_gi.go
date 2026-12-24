@@ -169,7 +169,7 @@ func (p *pixelGIPipelines) free(r *Renderer) {
 func (r *Renderer) preparePixelGI(t *viewTargets, i int) error {
 	g := &t.indirect
 	g.on = false
-	if !r.cfg.PixelGI || !r.rt.on || r.pixelGI.failed {
+	if !r.cfg.PixelGI || !r.rt.on || t.path.mode == gfx.TracedFull || r.pixelGI.failed {
 		if g.buf == 0 {
 			return nil
 		}

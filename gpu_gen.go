@@ -2348,6 +2348,56 @@ func (r *particleSceneBindings) entries() []gfx.BindGroupEntry {
 	}
 }
 
+// groupPathCompute is the bind group path_compute.wgsl declares its bindings in.
+const groupPathCompute = 1
+
+// layoutPathCompute is the layout of the bindings declared in path_compute.wgsl.
+func layoutPathCompute() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "path_compute", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageCompute, Type: gfx.BindingStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageCompute, Type: gfx.BindingReadOnlyStorageBuffer},
+	}}
+}
+
+// pathComputeBindings are the resources of the bindings declared in path_compute.wgsl.
+type pathComputeBindings struct {
+	PathData    gfx.BufferID // @binding(0) path_data: array<u32, 0>
+	PathWeights gfx.BufferID // @binding(1) path_weights: array<u32, 0>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *pathComputeBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.PathData, Size: 0},
+		{Binding: 1, Buffer: r.PathWeights, Size: 0},
+	}
+}
+
+// groupPathResolvePass is the bind group path_resolve_pass.wgsl declares its bindings in.
+const groupPathResolvePass = 1
+
+// layoutPathResolvePass is the layout of the bindings declared in path_resolve_pass.wgsl.
+func layoutPathResolvePass() gfx.BindGroupLayoutDesc {
+	return gfx.BindGroupLayoutDesc{Label: "path_resolve_pass", Entries: []gfx.BindingLayout{
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
+		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
+	}}
+}
+
+// pathResolvePassBindings are the resources of the bindings declared in path_resolve_pass.wgsl.
+type pathResolvePassBindings struct {
+	PathResult     gfx.BufferID  // @binding(0) path_result: array<u32, 0>
+	PathSurfaceMap gfx.TextureID // @binding(1) path_surface_map: texture_2d<f32>
+}
+
+// entries returns the bind-group entries, in binding order.
+func (r *pathResolvePassBindings) entries() []gfx.BindGroupEntry {
+	return []gfx.BindGroupEntry{
+		{Binding: 0, Buffer: r.PathResult, Size: 0},
+		{Binding: 1, Texture: r.PathSurfaceMap},
+	}
+}
+
 // groupPixelGiCompute is the bind group pixel_gi_compute.wgsl declares its bindings in.
 const groupPixelGiCompute = 1
 

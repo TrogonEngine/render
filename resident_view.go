@@ -174,6 +174,9 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 
 func (r *Renderer) stableFrames(p *gfx.FramePacket) int {
 	for i := range p.Views {
+		if r.LightTracingActive(i) != gfx.TracedLightOff {
+			return r.views[i].path.stable
+		}
 		if r.PixelGIActive(i) {
 			return 1 + pixelGIFrames
 		}

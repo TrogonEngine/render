@@ -1045,24 +1045,29 @@ func (p rtPass) Encode(ctx *gfx.PassContext) error {
 	if f1 || f2 {
 		return errBuiltinFailed
 	}
-	g, err := r.rtGroup(t)
-	if err != nil {
-		return fmt.Errorf("render: ray tracing: %w", err)
-	}
 	c := ctx.Cmds
-	c.BeginCompute()
-	pipe := r.rt.pipe
-	if r.rt.native.active {
-		pipe = r.rt.native.pipe
+	if t.path.alone {
+		// Traced paths light every material: nothing reads these results.
+		ok1, ok2 = false, false
+	} else {
+		g, err := r.rtGroup(t)
+		if err != nil {
+			return fmt.Errorf("render: ray tracing: %w", err)
+		}
+		c.BeginCompute()
+		pipe := r.rt.pipe
+		if r.rt.native.active {
+			pipe = r.rt.native.pipe
+		}
+		c.SetPipeline(pipe)
+		c.SetBindGroup(0, ctx.FrameGroup)
+		c.SetBindGroup(1, g)
+		if r.rt.native.active {
+			c.SetBindGroup(2, r.rt.native.group)
+		}
+		c.Dispatch(((t.w+1)/2+7)/8, ((t.h+1)/2+7)/8, 1)
+		c.EndPass()
 	}
-	c.SetPipeline(pipe)
-	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, g)
-	if r.rt.native.active {
-		c.SetBindGroup(2, r.rt.native.group)
-	}
-	c.Dispatch(((t.w+1)/2+7)/8, ((t.h+1)/2+7)/8, 1)
-	c.EndPass()
 	if t.indirect.on {
 		if err := t.indirect.encode(ctx, r, t); err != nil {
 			return fmt.Errorf("render: per-pixel indirect light: %w", err)

@@ -5,7 +5,9 @@
 // probe, emission, and screen-space ambient occlusion. It writes linear
 // HDR.
 //
-// Feature keys: UNLIT, NORMAL_MAP, ALPHA_MASK, THIN_GLASS.
+// Feature keys: UNLIT, NORMAL_MAP, ALPHA_MASK, THIN_GLASS, and for traced
+// lighting (path_trace.go) SURFACE_BUFFER, which writes the material instead
+// of light, EMISSION_ONLY and NO_DIRECT.
 #include "lit_vertex.wgsl"
 #include "coverage.wgsl"
 #include "optical_weight.wgsl"
@@ -14,6 +16,9 @@
 #include "pixel_gi_sample.wgsl"
 #include "character.wgsl"
 #include "fog.wgsl"
+#ifdef SURFACE_BUFFER
+#include "surface_buffer.wgsl"
+#endif
 
 fn surface_fog(rgb: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     if (material.alpha.z >= 0.0 || frame.fog.x <= 0.0) { return rgb; }
@@ -317,6 +322,13 @@ fn fs_main(in: LitOut) ->
         indirect_n=normalize(mix(n,world_bent,0.45*(1.0-screen.x)));
     }
 
+#ifdef SURFACE_BUFFER
+    let traced_material = surface_pack(cover_color * (1.0 - 0.45 * layers.finish.x * (1.0 - cover_metal)), n, rough, cover_metal);
+    return material_color(traced_material.rgb, traced_material.a, mask);
+#else
+#ifdef EMISSION_ONLY
+    return material_color(emission, opacity, mask);
+#else
     // From here on each step adds its light before the next one starts, and
     // computes what it needs itself. GPUs with few registers otherwise build
     // the shader half as wide.
@@ -401,6 +413,7 @@ fn fs_main(in: LitOut) ->
     layers.recovered = recovered_specular(f0, ab);
     color = color + reflected * (f0 * ab.x + ab.y) * (vec3<f32>(1.0) + layers.recovered);
 
+#ifndef NO_DIRECT
     let view_dist = -(frame.view * vec4<f32>(in.world, 1.0)).z;
     let spin = shadow_spin(in.clip.xy);
     let sun_l = -frame.sun_dir.xyz;
@@ -422,6 +435,7 @@ fn fs_main(in: LitOut) ->
     let local = clustered_lobes(vec4<f32>(color,diffuse_energy), in.clip.xy, view_dist, in.world, n, v, diffuse, f0, rough, spin, material.scatter, layers);
     color = local.rgb;
     diffuse_energy = local.w;
+#endif
     // Thin dielectric. Sample the same environment as the specular lobe,
     // using Snell's law and a Schlick split at the front interface.
     let ior = material.alpha.w;
@@ -527,6 +541,8 @@ fn fs_main(in: LitOut) ->
         return material_color(color,1.0+standing_water,mask);
     }
     return material_color(color, opacity, mask);
+#endif
+#endif
 #endif
 #endif
 }

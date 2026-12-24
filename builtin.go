@@ -470,7 +470,17 @@ type opaquePass struct{ r *Renderer }
 func (opaquePass) Name() string { return "opaque" }
 
 func (p opaquePass) Encode(ctx *gfx.PassContext) error {
-	r, t := p.r, p.r.cur
+	variant := uint32(0)
+	if mode := p.r.cur.path.mode; mode != gfx.TracedLightOff {
+		variant = pathVariant(mode)
+	}
+	return p.r.drawOpaque(ctx, variant, false)
+}
+
+// drawOpaque draws the opaque batches. A variant of traced lighting applies
+// to the materials that have it; with only, others are left out.
+func (r *Renderer) drawOpaque(ctx *gfx.PassContext, variant uint32, only bool) error {
+	t := r.cur
 	if len(r.batches) == 0 {
 		return nil
 	}
@@ -483,14 +493,25 @@ func (p opaquePass) Encode(ctx *gfx.PassContext) error {
 		if !ok || m.blend || !r.batchInView(b, t) {
 			continue
 		}
+		lit := m.lit
+		if variant != 0 {
+			if r.pathMaterial(m) {
+				lit.Features |= variant
+			} else if only {
+				continue
+			}
+		}
 		if r.decals.surface.count > 0 && (m.lit.Shader == LitShader || r.decals.surface.graphs[m.lit.Shader] != "") && m.lit.Features&LitUnlit == 0 {
-			if err := r.drawSurface(ctx, b, m, msh); err != nil {
+			if err := r.drawSurface(ctx, b, m, msh, lit); err != nil {
 				return err
 			}
 			bound = 0
 			continue
 		}
-		pipe, ok, failed := r.readyFor(r.sceneKey(r.materialShape(msh, m.lit, b), true), b.mirrored)
+		pipe, ok, failed := r.readyFor(r.sceneKey(r.materialShape(msh, lit, b), true), b.mirrored)
+		if failed && only {
+			continue
+		}
 		if failed {
 			if pipe, ok, _ = r.readyFor(r.sceneKey(msh.layout(errorKey(false)), true), b.mirrored); ok {
 				r.stats.Shaders.ErrorDraws++
