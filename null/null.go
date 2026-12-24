@@ -10,6 +10,7 @@ package null
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/trogonengine/core"
@@ -45,7 +46,8 @@ type object struct {
 	format                gfx.TextureFormat
 	usage                 gfx.TextureUsage
 	bufUsage              gfx.BufferUsage
-	compute               bool // a compute pipeline
+	compute               bool                // a compute pipeline
+	arrays                []gfx.BindingLayout // of a bind-group layout: those with a Count
 	tag                   gfx.MemoryTag
 }
 
@@ -81,6 +83,10 @@ func New(cfg Config) *Device {
 	if limits == (gfx.Limits{}) {
 		limits = gfx.BaselineLimits()
 	}
+	bindless := uint32(0)
+	if cfg.Features.Has(gfx.FeatureBindlessTextures) {
+		bindless = 1 << 16
+	}
 	return &Device{cfg: cfg, surfW: cfg.SurfaceWidth, surfH: cfg.SurfaceHeight, caps: gfx.Caps{
 		Backend:    gfx.BackendNull,
 		DeviceType: gfx.DeviceNone,
@@ -88,6 +94,8 @@ func New(cfg Config) *Device {
 		Driver:     "none",
 		Limits:     limits,
 		Features:   cfg.Features,
+
+		MaxBindlessTextures: bindless,
 	}}
 }
 
@@ -233,7 +241,25 @@ func (d *Device) CreateShader(desc *gfx.ShaderDesc) (gfx.ShaderID, error) {
 
 // CreateBindGroupLayout implements [gfx.Device].
 func (d *Device) CreateBindGroupLayout(desc *gfx.BindGroupLayoutDesc) (gfx.BindGroupLayoutID, error) {
-	id, err := d.create(gfx.KindBindGroupLayout, object{label: desc.Label})
+	var arrays []gfx.BindingLayout
+	textures := uint64(0)
+	for _, e := range desc.Entries {
+		if e.Count == 0 {
+			continue
+		}
+		if !d.caps.Features.Has(gfx.FeatureBindlessTextures) {
+			return 0, fmt.Errorf("%w: bind-group layout %q: an array of textures", gfx.ErrUnsupported, desc.Label)
+		}
+		if e.Type != gfx.BindingTexture {
+			return 0, fmt.Errorf("null: bind-group layout %q: array binding %d is not a sampled texture", desc.Label, e.Binding)
+		}
+		arrays = append(arrays, e)
+		textures += uint64(e.Count)
+	}
+	if textures > uint64(d.caps.MaxBindlessTextures) {
+		return 0, fmt.Errorf("null: bind-group layout %q: %d textures in arrays, and the most is %d", desc.Label, textures, d.caps.MaxBindlessTextures)
+	}
+	id, err := d.create(gfx.KindBindGroupLayout, object{label: desc.Label, arrays: arrays})
 	return gfx.BindGroupLayoutID(id), err
 }
 
@@ -278,17 +304,17 @@ func (d *Device) CreateComputePipeline(desc *gfx.ComputePipelineDesc) (gfx.Pipel
 // CreateBindGroup implements [gfx.Device].
 func (d *Device) CreateBindGroup(desc *gfx.BindGroupDesc) (gfx.BindGroupID, error) {
 	d.mu.Lock()
-	_, err := d.get(gfx.KindBindGroupLayout, uint64(desc.Layout))
+	layout, err := d.get(gfx.KindBindGroupLayout, uint64(desc.Layout))
+	if err == nil {
+		err = d.checkArrays(layout.arrays, desc.Arrays)
+	}
 	for _, e := range desc.Entries {
 		if err != nil {
 			break
 		}
 		switch {
 		case e.Texture != 0:
-			var o *object
-			if o, err = d.get(gfx.KindTexture, uint64(e.Texture)); err == nil && o.usage&gfx.TextureSampled == 0 {
-				err = fmt.Errorf("texture %q is not sampled", o.label)
-			}
+			err = d.checkSampled(e.Texture)
 		case e.Sampler != 0:
 			_, err = d.get(gfx.KindSampler, uint64(e.Sampler))
 		default:
@@ -301,6 +327,39 @@ func (d *Device) CreateBindGroup(desc *gfx.BindGroupDesc) (gfx.BindGroupID, erro
 	}
 	id, err := d.create(gfx.KindBindGroup, object{label: desc.Label})
 	return gfx.BindGroupID(id), err
+}
+
+// checkSampled reports why a bind group cannot hold the texture. d.mu is held.
+func (d *Device) checkSampled(id gfx.TextureID) error {
+	o, err := d.get(gfx.KindTexture, uint64(id))
+	if err == nil && o.usage&gfx.TextureSampled == 0 {
+		err = fmt.Errorf("texture %q is not sampled", o.label)
+	}
+	return err
+}
+
+// checkArrays checks that a bind group fills each array of its layout once,
+// with textures it can hold. d.mu is held.
+func (d *Device) checkArrays(layout []gfx.BindingLayout, arrays []gfx.TextureArray) error {
+	if len(arrays) != len(layout) {
+		return fmt.Errorf("%d texture arrays, and the layout has %d", len(arrays), len(layout))
+	}
+	for _, want := range layout {
+		i := slices.IndexFunc(arrays, func(a gfx.TextureArray) bool { return a.Binding == want.Binding })
+		if i < 0 {
+			return fmt.Errorf("nothing for the array at binding %d", want.Binding)
+		}
+		textures := arrays[i].Textures
+		if len(textures) == 0 || uint64(len(textures)) > uint64(want.Count) {
+			return fmt.Errorf("%d textures for the array at binding %d, want 1 to %d", len(textures), want.Binding, want.Count)
+		}
+		for place, id := range textures {
+			if err := d.checkSampled(id); err != nil {
+				return fmt.Errorf("place %d of the array at binding %d: %w", place, want.Binding, err)
+			}
+		}
+	}
+	return nil
 }
 
 // Bytes implements [gfx.Device].
