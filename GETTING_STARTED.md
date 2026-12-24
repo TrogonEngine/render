@@ -425,6 +425,7 @@ along its +Y.
 | `gfx.fog` | Fog that thins out with height, from the entity's height up. It covers the scene and the sky, glows towards the sun with `Sun`, and particles take it at their own distance. The first one in the world counts. |
 | `gfx.decal` | Projects a material onto what lies in the entity's box, along its -Z. It takes the scene's light and shadows and fades on surfaces turned away from it. |
 | `gfx.lens` | On the camera's entity: auto exposure, vignette, film grain, and depth of field by f-stop and focus distance. |
+| `gfx.air`, `gfx.clouds`, `gfx.fog_volume`, `gfx.sky_optics`, `gfx.aurora` | The atmosphere of a planet, painted clouds, patches of fog, rainbows and halos, and northern lights. See [docs/sky.md](docs/sky.md#in-a-scene). |
 
 They are also plain fields of the frame packet: `Fog`, `Decals` and `View.Lens`.
 A scene without them renders the same pixels with the same passes as before.

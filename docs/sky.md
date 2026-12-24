@@ -80,3 +80,17 @@ The rainbow cost 0.28 ms and the halo 0.05 ms at 1920x1080 on an RTX 3070 Ti. Th
 It is behind the clouds and the hills. With an `Air` it comes out at the end of dusk; under an authored sky the game sets `Strength` by its own clock. Water, ambient light and rays that miss the scene see it through the capture of the sky, which is taken again after each 0.2 s of `Time`. Set `SkyRefreshFrames` to take it less often.
 
 The light where a ray meets a curtain is worked out in closed form, not by random steps. So it has no noise and does not shimmer, with or without temporal anti-aliasing. It cost 0.87 ms at 1920x1080 on an RTX 3070 Ti when it filled the sky, and it is drawn at half the size of the view. Orthographic views leave it out.
+
+## In a scene
+
+The [scenerender](../scenerender) plugin draws all of these but lightning from components. Except for fog volumes, a world has one of each, and the first counts.
+
+| Component | What it does |
+| --- | --- |
+| `gfx.air` | `Environment.Air`. The entity's height is the sea level, or with `round` its place is the planet's centre. |
+| `gfx.fog_volume` | One fog volume around the entity, turned and scaled with it. |
+| `gfx.clouds` | A `CloudCover` around the entity, with a texture asset as its map. The entity's height is that of the clouds' bottoms. |
+| `gfx.sky_optics` | `Environment.Optics`. |
+| `gfx.aurora` | `Environment.Aurora`. The entity's local -Z points to the magnetic pole. |
+
+Wind, billows and curtains follow the time of the simulation, so they stop in a paused game and stand still in the editor. Import the map of the clouds as data, not as colour: the plugin uses its numbers as they are. Lightning is an event and not a thing, so a game's own system adds `gfx.Strike` to the packet, with `environment.Storm` if it likes.

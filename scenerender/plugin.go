@@ -216,6 +216,7 @@ type Plugin struct {
 	last        lastFrame
 	snapshot    viewportSnapshot
 	changes     instanceChanges
+	skies       skies
 	extracted   uint64
 	textureID   func(assets.GUID) gfx.TextureID
 	desc        gfx.MaterialDesc // scratch for updateMaterial
@@ -229,6 +230,7 @@ type lastFrame struct {
 	pending        int
 	viewRect       image.Rectangle
 	play, moving   bool
+	skies          bool // Plugin.skies moved
 	alpha          float32
 }
 
@@ -269,7 +271,7 @@ func (*Plugin) Requires() []core.Capability {
 // RegisterComponents installs the scene schema on a world host without
 // requiring a device or renderer. Call it after the world plugin builds.
 func RegisterComponents(app *core.App) error {
-	return world.Register(app,
+	return world.Register(app, append(skyComponents(),
 		world.Define[gfx.MeshInstance](gfx.DefaultMeshInstance()),
 		world.Define[gfx.SceneLight](gfx.DefaultSceneLight()),
 		world.Define[gfx.Camera](gfx.DefaultCamera()),
@@ -280,7 +282,7 @@ func RegisterComponents(app *core.App) error {
 		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()),
 		world.Define[gfx.SceneImpostor](gfx.DefaultSceneImpostor()),
 		world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()),
-	)
+	)...)
 }
 
 // Build registers the components and the extraction system.
@@ -329,6 +331,7 @@ func (p *Plugin) Build(app *core.App) error {
 			Before: []string{"render.publish"},
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
 				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](), core.T[gfx.CapsuleShadow](),
+				core.T[gfx.SceneFogVolume](), core.T[gfx.SceneAir](), core.T[gfx.SceneAurora](), core.T[gfx.SceneSkyOptics](), core.T[gfx.SceneClouds](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -399,7 +402,10 @@ func (p *Plugin) changed(t core.FrameTime) bool {
 	if p.bounds(p.app.Resource[platform.Window]()) != l.viewRect {
 		return true
 	}
-	return l.play && l.moving && (t.Ticks > 0 || t.Alpha != l.alpha)
+	if p.skiesChanged() {
+		return true
+	}
+	return l.play && (l.moving || l.skies) && (t.Ticks > 0 || t.Alpha != l.alpha)
 }
 
 // bounds returns the physical rectangle of the view this frame.
@@ -448,7 +454,7 @@ func (p *Plugin) Shutdown(*core.App) error {
 	clear(p.materials)
 	clear(p.meshes)
 	clear(p.textures)
-	p.shaders = nil
+	p.shaders, p.skies = nil, skies{}
 	if p.reg != nil {
 		return p.reg.ReleaseScope(p.scope)
 	}
@@ -467,6 +473,7 @@ func (p *Plugin) publishViewport(ctx *core.SystemCtx, r gfx.Renderer, s world.St
 		before, first := p.snapshot.reused, len(pk.Back().Instances)
 		rebased := p.snapshot.morphBase != uint32(len(pk.Back().Morphs))
 		p.viewport(ctx, r, s, pk.Back(), w, changes)
+		p.drawSkies(ctx, s, pk.Back())
 		if apply := p.cfg.ViewportLighting; apply != nil {
 			dst := pk.Back()
 			apply(&dst.Sun, &dst.Environment)
@@ -502,6 +509,8 @@ func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
 	p.alpha, p.play = 1, w.Mode() == core.WorldPlay
 	if p.play {
 		p.alpha = ctx.Time().Alpha
+		// Between the last two ticks, as the entities are.
+		p.skies.seconds = max(ctx.Time().Seconds()+(float64(p.alpha)-1)*ctx.Time().TickSeconds(), 0)
 	}
 	p.viewRect = p.bounds(ctx.Resource[platform.Window]())
 	p.publishing = pk.Published() + 1
@@ -513,7 +522,7 @@ func (p *Plugin) extract(ctx *core.SystemCtx, w *core.World, s world.Store) {
 		p.cfg.OnPendingChanged()
 	}
 	p.last = lastFrame{w: w, epoch: w.Epoch(), changes: changes, pending: p.pending,
-		viewRect: p.viewRect, play: p.play, moving: p.moving, alpha: p.alpha}
+		viewRect: p.viewRect, play: p.play, moving: p.moving, alpha: p.alpha, skies: p.skies.moving}
 }
 
 // ExtractWorld implements [gfx.SceneExtractor]. The returned packet borrows
@@ -541,6 +550,7 @@ func (p *Plugin) ExtractWorld(w *core.World, dst *gfx.FramePacket) (int, error) 
 	}
 	p.capture = w
 	p.draw(nil, r, s, dst)
+	p.drawSkies(nil, s, dst)
 	p.capture = nil
 	return p.pending, nil
 }
