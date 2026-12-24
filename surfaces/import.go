@@ -90,6 +90,13 @@ func Import(src fs.FS, label string, m Maps) (Set, error) {
 		}
 	}
 	s := Set{Color: squareTexture(label+".colour", n, base, true), Normal: squareTexture(label+".normal", n, normal, false), Packed: squareTexture(label+".height-rough-metal", n, packed, false)}
+	s.foldSlopes()
+	return s, nil
+}
+
+// foldSlopes moves the detail that the smaller normal maps lose into roughness,
+// so that a bumpy surface does not turn glossy in the distance.
+func (s Set) foldSlopes() {
 	// The length of the average tangent-space normal encodes unresolved
 	// slopes. Fold the variance into GGX roughness before renormalizing.
 	for level := 1; level < len(s.Normal.Mips); level++ {
@@ -107,5 +114,4 @@ func Import(src fs.FS, label string, m Maps) (Set, error) {
 			normals[i], normals[i+1], normals[i+2] = byteOf(.5+.5*x/l), byteOf(.5+.5*y/l), byteOf(.5+.5*z/l)
 		}
 	}
-	return s, nil
 }

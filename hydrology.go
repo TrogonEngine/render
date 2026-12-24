@@ -42,12 +42,13 @@ func (f Forecast) At(x, z float32, storms []Storm) Forecast {
 
 // WaterCell contains a terrain sample and the state of a shallow column.
 // Depth and Snow are liquid-equivalent metres. Flux carries m²/s through
-// the positive X and Z faces. Exposure is the fraction of precipitation
+// the positive X and Z faces, and Velocity the metres per second it had there
+// during the last step. Exposure is the fraction of precipitation
 // reaching the ground. Preserve all fields for deterministic checkpoints.
 type WaterCell struct {
 	Bed, Depth, Snow, Exposure float32
 	Wetness, Foam              float32
-	Flux                       mgl32.Vec2
+	Flux, Velocity             mgl32.Vec2
 	Blocked                    [2]bool // impermeable +X, +Z faces
 }
 
@@ -72,8 +73,8 @@ func NewCatchment(minimum mgl32.Vec2, spacing float32, side int, initial []Water
 		return nil, errors.New("render: invalid catchment grid")
 	}
 	for i, c := range initial {
-		if !(mgl32.Abs(c.Bed) < 1e6 && c.Depth >= 0 && c.Depth <= 1e4 && c.Snow >= 0 && c.Snow <= 1e4 && min(c.Wetness, c.Foam, c.Exposure) >= 0 && max(c.Wetness, c.Foam, c.Exposure) <= 1 && c.Flux.LenSqr() < 1e12) ||
-			(i%side == side-1 || c.Blocked[0]) && c.Flux[0] != 0 || (i >= side*(side-1) || c.Blocked[1]) && c.Flux[1] != 0 {
+		if !(mgl32.Abs(c.Bed) < 1e6 && c.Depth >= 0 && c.Depth <= 1e4 && c.Snow >= 0 && c.Snow <= 1e4 && min(c.Wetness, c.Foam, c.Exposure) >= 0 && max(c.Wetness, c.Foam, c.Exposure) <= 1 && c.Flux.LenSqr() < 1e12 && c.Velocity.LenSqr() < 1e12) ||
+			(i%side == side-1 || c.Blocked[0]) && (c.Flux[0] != 0 || c.Velocity[0] != 0) || (i >= side*(side-1) || c.Blocked[1]) && (c.Flux[1] != 0 || c.Velocity[1] != 0) {
 			return nil, errors.New("render: invalid water column or open boundary")
 		}
 	}
@@ -105,7 +106,7 @@ func (h *Catchment) SetBarrier(x0, z0, x1, z1 int, closed bool) error {
 		c := &h.cells[i]
 		c.Blocked[axis] = closed
 		if closed {
-			c.Flux[axis] = 0
+			c.Flux[axis], c.Velocity[axis] = 0, 0
 		}
 	}
 	return nil
@@ -140,18 +141,21 @@ func (h *Catchment) Step(dt float32, f Forecast, storms []Storm, drying float32)
 	// Limit the gravity wave Courant number. A second limiter below
 	// enforces positivity even at a dry step or a steep waterfall.
 	for dt > 0 {
-		var deepest float32
+		deepest, top := float32(0), float32(math.Inf(-1))
 		for _, c := range h.cells {
 			deepest = max(deepest, c.Depth)
+			if c.Depth > .002 {
+				top = max(top, c.Bed+c.Depth)
+			}
 		}
 		step := min(dt, 1.0/30, .4*h.spacing/float32(math.Sqrt(9.81*float64(deepest+.001))))
-		h.flow(step, max(0, f.Temperature)*.00002, drying)
+		h.flow(step, max(0, f.Temperature)*.00002, drying, top)
 		dt -= step
 	}
 	return nil
 }
 
-func (h *Catchment) flow(dt, meltRate, drying float32) {
+func (h *Catchment) flow(dt, meltRate, drying, top float32) {
 	a, w, n := h.cells, h.work, h.n
 	r := dt / h.spacing
 	for i := range a {
@@ -173,7 +177,7 @@ func (h *Catchment) flow(dt, meltRate, drying float32) {
 			j := i + stride
 			b := a[j]
 			head := flowDepth(c, b)
-			q := float32(0)
+			q, thickness := float32(0), max(.002, head)
 			if head > 0 {
 				slope := c.Bed - b.Bed + (c.Depth - b.Depth)
 				// Dampen grid-scale oscillations behind a sudden release by
@@ -187,7 +191,9 @@ func (h *Catchment) flow(dt, meltRate, drying float32) {
 				momentum := c.Flux[axis] + diffusion*(back+w[j].previous[axis]-2*c.Flux[axis])
 				q = (momentum + 9.81*r*head*slope) / (1 + dt*(.45+.04/max(.001, head)))
 			}
-			a[i].Flux[axis] = q
+			// Divide by the water this step moves: the columns may be almost
+			// empty after it.
+			a[i].Flux[axis], a[i].Velocity[axis] = q, q/thickness
 			w[i].scale += max(0, q) * r
 			w[j].scale += max(0, -q) * r
 		}
@@ -214,6 +220,10 @@ func (h *Catchment) flow(dt, meltRate, drying float32) {
 			}
 			q *= w[from].scale
 			a[i].Flux[axis] = q
+			// The solver keeps momentum when a column drains, so also hold the
+			// speed to that of a fall from the highest water.
+			fastest := float32(math.Sqrt(19.62 * float64(max(0, top-min(a[i].Bed, a[j].Bed)))))
+			a[i].Velocity[axis] = min(fastest, max(-fastest, a[i].Velocity[axis]*w[from].scale))
 			volume := mgl32.Abs(q) * r
 			froth := volume * a[from].Foam
 			w[from].water -= volume
@@ -254,24 +264,17 @@ func (h *Catchment) Current(x, z float32) mgl32.Vec2 {
 	if h.cells[k].Depth <= .002 {
 		return mgl32.Vec2{}
 	}
-	velocity := func(face, axis, stride int) float32 {
-		q := h.cells[face].Flux[axis]
-		if q == 0 {
-			return 0
-		}
-		a, b := h.cells[face], h.cells[face+stride]
-		return q / max(.002, flowDepth(a, b))
-	}
 	var west, north float32
 	if i > 0 {
-		west = velocity(k-1, 0, 1)
+		west = h.cells[k-1].Velocity[0]
 	}
 	if j > 0 {
-		north = velocity(k-h.n, 1, h.n)
+		north = h.cells[k-h.n].Velocity[1]
 	}
+	v := h.cells[k].Velocity
 	return mgl32.Vec2{
-		west + (velocity(k, 0, 1)-west)*(x-float32(i)+.5),
-		north + (velocity(k, 1, h.n)-north)*(z-float32(j)+.5),
+		west + (v[0]-west)*(x-float32(i)+.5),
+		north + (v[1]-north)*(z-float32(j)+.5),
 	}
 }
 

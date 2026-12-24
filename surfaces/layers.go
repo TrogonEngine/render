@@ -95,7 +95,9 @@ func (s Set) Blend(layers ...Layer) (Set, error) {
 			}
 		}
 	}
-	return Set{squareTexture("layers.colour", n, color, true), squareTexture("layers.packed", n, packed, false), squareTexture("layers.normal", n, norm, false)}, nil
+	out := Set{squareTexture("layers.colour", n, color, true), squareTexture("layers.packed", n, packed, false), squareTexture("layers.normal", n, norm, false)}
+	out.foldSlopes()
+	return out, nil
 }
 
 // Displace moves a rigid indexed mesh along its normals by (height-mid)*scale

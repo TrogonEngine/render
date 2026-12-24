@@ -116,3 +116,46 @@ func TestLocalWaterMesh(t *testing.T) {
 		t.Fatal("mesh extends past catchment")
 	}
 }
+
+// A gate breaks above ever steeper beds. No water may be reported faster than
+// a fall down the whole slope makes it, and a restored checkpoint reports the
+// same current.
+func TestCurrentOnSteepBeds(t *testing.T) {
+	const n = 32
+	for _, drop := range []float32{0, .05, .2, 1} {
+		grid := make([]WaterCell, n*n)
+		for i := range grid {
+			grid[i].Bed = -drop * float32(i%n)
+			if i%n < 8 {
+				grid[i].Depth = 1
+			}
+		}
+		h, err := NewCatchment(mgl32.Vec2{}, .5, n, grid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		limit, fastest := float32(math.Sqrt(2*9.81*float64(1+drop*n))), float32(0)
+		for range 300 {
+			if err := h.Step(1./60, Forecast{}, nil, 0); err != nil {
+				t.Fatal(err)
+			}
+			for i := range grid {
+				fastest = max(fastest, h.Current(float32(i%n)*.5, float32(i/n)*.5).Len())
+			}
+		}
+		t.Logf("drop %g: %.1f m/s, limit %.1f", drop, fastest, limit)
+		if fastest > limit || fastest < 1 {
+			t.Errorf("drop %g per cell: %.1f m/s, want 1 to %.1f", drop, fastest, limit)
+		}
+		restored, err := NewCatchment(h.Min, h.spacing, n, h.Snapshot())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range grid {
+			x, z := float32(i%n)*.5, float32(i/n)*.5
+			if a, b := h.Current(x, z), restored.Current(x, z); a != b {
+				t.Fatalf("restored current %v, want %v", b, a)
+			}
+		}
+	}
+}
