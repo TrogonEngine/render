@@ -63,6 +63,11 @@ type Config struct {
 	// off.
 	Blocklist       []gfx.DriverRule
 	IgnoreBlocklist bool
+	// BaselineLimits asks for no more than [gfx.BaselineLimits] on every
+	// backend. Vulkan otherwise grants all the adapter has. Tests use it
+	// to check on a strong card that a scene runs on a weak one: the
+	// device refuses what goes over. Optional features stay on.
+	BaselineLimits bool
 }
 
 type (
@@ -207,12 +212,13 @@ func softwareFallback(cfg Config, err error) (*Device, error) {
 // it did (or the backend was chosen in Config).
 func (d *Device) FellBack() error { return d.fellBack }
 
-// On Vulkan use the baseline as a minimum. Match the limits
-// available to a window on the same adapter. Keep the portable request on
-// other backends until their higher limits have been validated.
-func requestedLimits(backend gfx.Backend, available gfx.Limits) (gfx.Limits, []gfx.LimitChange) {
+// On Vulkan use the baseline as a minimum, unless the caller asked for the
+// baseline alone. Match the limits available to a window on the same
+// adapter. Keep the portable request on other backends until their higher
+// limits have been validated.
+func requestedLimits(backend gfx.Backend, available gfx.Limits, baseline bool) (gfx.Limits, []gfx.LimitChange) {
 	limits, clamped := gfx.ClampLimits(gfx.BaselineLimits(), available)
-	if backend == gfx.BackendVulkan {
+	if backend == gfx.BackendVulkan && !baseline {
 		limits = available
 	}
 	return limits, clamped
@@ -251,7 +257,7 @@ func open(cfg Config) (*Device, error) {
 		return nil, err
 	}
 
-	limits, clamped := requestedLimits(cfg.Backend, gpulimits.FromLimits(ad.Limits()))
+	limits, clamped := requestedLimits(cfg.Backend, gpulimits.FromLimits(ad.Limits()), cfg.BaselineLimits)
 	if err := gpulimits.CheckBaseline(info.Name, limits); err != nil {
 		ad.Release()
 		inst.Release()

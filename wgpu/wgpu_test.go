@@ -57,7 +57,7 @@ func TestLimitsRoundTrip(t *testing.T) {
 func TestClampForMetalAdapter(t *testing.T) {
 	ad := gputypes.DefaultLimits()
 	ad.MaxNonSamplerBindings = 0
-	got, changed := requestedLimits(gfx.BackendMetal, gpulimits.FromLimits(ad))
+	got, changed := requestedLimits(gfx.BackendMetal, gpulimits.FromLimits(ad), false)
 	req := toLimits(got)
 	if req.MaxNonSamplerBindings != 0 || len(changed) != 1 {
 		t.Fatalf("request %+v, changed %v", req, changed)
@@ -364,16 +364,19 @@ func TestVulkanLimitsUseAdapterCapacity(t *testing.T) {
 	high.MaxBindGroups *= 2
 	high.MaxStorageBuffersPerShaderStage *= 2
 	high.MinUniformBufferOffsetAlignment /= 2
-	got, changed := requestedLimits(gfx.BackendVulkan, high)
+	got, changed := requestedLimits(gfx.BackendVulkan, high, false)
 	if got != high || len(changed) != 0 {
 		t.Fatalf("lost Vulkan capacity: %+v, changes %v", got, changed)
 	}
-	if portable, _ := requestedLimits(gfx.BackendSoftware, high); portable != base {
+	if portable, _ := requestedLimits(gfx.BackendSoftware, high, false); portable != base {
 		t.Fatalf("software request changed: %+v", portable)
+	}
+	if portable, _ := requestedLimits(gfx.BackendVulkan, high, true); portable != base {
+		t.Fatalf("a baseline device asked for more: %+v", portable)
 	}
 	low := base
 	low.MaxBindGroups--
-	got, _ = requestedLimits(gfx.BackendVulkan, low)
+	got, _ = requestedLimits(gfx.BackendVulkan, low, false)
 	if !errors.Is(gpulimits.CheckBaseline("limited Vulkan", got), gfx.ErrUnsupported) {
 		t.Fatal("accepted a device below the built-in passes' requirements")
 	}
