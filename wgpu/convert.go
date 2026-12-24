@@ -9,10 +9,30 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
+func grantedFeatures(dev *gw.Device) gfx.Features {
+	out := fromFeatures(dev.Features())
+	if v, ok := any(dev).(interface{ VulkanStorageFeatures() (bool, bool) }); ok {
+		write, read := v.VulkanStorageFeatures()
+		if write {
+			out |= gfx.FeatureNativeStorage
+		}
+		if read {
+			out |= gfx.FeatureNativeStorageRead
+		}
+	}
+	return out
+}
+
 func fromFeatures(f gputypes.Features) gfx.Features {
 	var out gfx.Features
 	if f.Contains(gputypes.FeatureTextureCompressionBC) {
 		out |= gfx.FeatureTextureCompressionBC
+	}
+	if f.Contains(gputypes.FeatureTextureCompressionETC2) {
+		out |= gfx.FeatureTextureCompressionETC2
+	}
+	if f.Contains(gputypes.FeatureTextureCompressionASTC) {
+		out |= gfx.FeatureTextureCompressionASTC
 	}
 	if f.Contains(gputypes.FeatureFloat32Filterable) {
 		out |= gfx.FeatureFloat32Filterable
@@ -30,43 +50,6 @@ func fromFeatures(f gputypes.Features) gfx.Features {
 		out |= gfx.FeatureDepth32FloatStencil8
 	}
 	return out
-}
-
-func fromLimits(l gputypes.Limits) gfx.Limits {
-	return gfx.Limits{
-		MaxTextureDimension1D:                     uint64(l.MaxTextureDimension1D),
-		MaxTextureDimension2D:                     uint64(l.MaxTextureDimension2D),
-		MaxTextureDimension3D:                     uint64(l.MaxTextureDimension3D),
-		MaxTextureArrayLayers:                     uint64(l.MaxTextureArrayLayers),
-		MaxBindGroups:                             uint64(l.MaxBindGroups),
-		MaxBindGroupsPlusVertexBuffers:            uint64(l.MaxBindGroupsPlusVertexBuffers),
-		MaxBindingsPerBindGroup:                   uint64(l.MaxBindingsPerBindGroup),
-		MaxDynamicUniformBuffersPerPipelineLayout: uint64(l.MaxDynamicUniformBuffersPerPipelineLayout),
-		MaxDynamicStorageBuffersPerPipelineLayout: uint64(l.MaxDynamicStorageBuffersPerPipelineLayout),
-		MaxSampledTexturesPerShaderStage:          uint64(l.MaxSampledTexturesPerShaderStage),
-		MaxSamplersPerShaderStage:                 uint64(l.MaxSamplersPerShaderStage),
-		MaxStorageBuffersPerShaderStage:           uint64(l.MaxStorageBuffersPerShaderStage),
-		MaxStorageTexturesPerShaderStage:          uint64(l.MaxStorageTexturesPerShaderStage),
-		MaxUniformBuffersPerShaderStage:           uint64(l.MaxUniformBuffersPerShaderStage),
-		MaxUniformBufferBindingSize:               l.MaxUniformBufferBindingSize,
-		MaxStorageBufferBindingSize:               l.MaxStorageBufferBindingSize,
-		MinUniformBufferOffsetAlignment:           uint64(l.MinUniformBufferOffsetAlignment),
-		MinStorageBufferOffsetAlignment:           uint64(l.MinStorageBufferOffsetAlignment),
-		MaxVertexBuffers:                          uint64(l.MaxVertexBuffers),
-		MaxBufferSize:                             l.MaxBufferSize,
-		MaxVertexAttributes:                       uint64(l.MaxVertexAttributes),
-		MaxVertexBufferArrayStride:                uint64(l.MaxVertexBufferArrayStride),
-		MaxInterStageShaderVariables:              uint64(l.MaxInterStageShaderVariables),
-		MaxColorAttachments:                       uint64(l.MaxColorAttachments),
-		MaxColorAttachmentBytesPerSample:          uint64(l.MaxColorAttachmentBytesPerSample),
-		MaxComputeWorkgroupStorageSize:            uint64(l.MaxComputeWorkgroupStorageSize),
-		MaxComputeInvocationsPerWorkgroup:         uint64(l.MaxComputeInvocationsPerWorkgroup),
-		MaxComputeWorkgroupSizeX:                  uint64(l.MaxComputeWorkgroupSizeX),
-		MaxComputeWorkgroupSizeY:                  uint64(l.MaxComputeWorkgroupSizeY),
-		MaxComputeWorkgroupSizeZ:                  uint64(l.MaxComputeWorkgroupSizeZ),
-		MaxComputeWorkgroupsPerDimension:          uint64(l.MaxComputeWorkgroupsPerDimension),
-		MaxNonSamplerBindings:                     uint64(l.MaxNonSamplerBindings),
-	}
 }
 
 // u32 narrows a limit; clamped limits never exceed what the adapter
@@ -131,6 +114,9 @@ func formatPairs() [gfx.NumTextureFormats]gputypes.TextureFormat {
 	t[gfx.FormatRGBA8UnormSRGB] = gputypes.TextureFormatRGBA8UnormSrgb
 	t[gfx.FormatBGRA8Unorm] = gputypes.TextureFormatBGRA8Unorm
 	t[gfx.FormatBGRA8UnormSRGB] = gputypes.TextureFormatBGRA8UnormSrgb
+	t[gfx.FormatRGB10A2Unorm] = gputypes.TextureFormatRGB10A2Unorm
+	t[gfx.FormatRG16Float] = gputypes.TextureFormatRG16Float
+	t[gfx.FormatR32Float] = gputypes.TextureFormatR32Float
 	t[gfx.FormatRGBA16Float] = gputypes.TextureFormatRGBA16Float
 	t[gfx.FormatDepth32Float] = gputypes.TextureFormatDepth32Float
 	t[gfx.FormatDepth24Plus] = gputypes.TextureFormatDepth24Plus
@@ -143,6 +129,18 @@ func formatPairs() [gfx.NumTextureFormats]gputypes.TextureFormat {
 	t[gfx.FormatBC5RGUnorm] = gputypes.TextureFormatBC5RGUnorm
 	t[gfx.FormatBC7RGBAUnorm] = gputypes.TextureFormatBC7RGBAUnorm
 	t[gfx.FormatBC7RGBAUnormSRGB] = gputypes.TextureFormatBC7RGBAUnormSrgb
+	t[gfx.FormatETC2RGB8Unorm] = gputypes.TextureFormatETC2RGB8Unorm
+	t[gfx.FormatETC2RGB8UnormSRGB] = gputypes.TextureFormatETC2RGB8UnormSrgb
+	t[gfx.FormatETC2RGBA8Unorm] = gputypes.TextureFormatETC2RGBA8Unorm
+	t[gfx.FormatETC2RGBA8UnormSRGB] = gputypes.TextureFormatETC2RGBA8UnormSrgb
+	t[gfx.FormatEACR11Unorm] = gputypes.TextureFormatEACR11Unorm
+	t[gfx.FormatEACRG11Unorm] = gputypes.TextureFormatEACRG11Unorm
+	t[gfx.FormatASTC4x4Unorm] = gputypes.TextureFormatASTC4x4Unorm
+	t[gfx.FormatASTC4x4UnormSRGB] = gputypes.TextureFormatASTC4x4UnormSrgb
+	t[gfx.FormatASTC6x6Unorm] = gputypes.TextureFormatASTC6x6Unorm
+	t[gfx.FormatASTC6x6UnormSRGB] = gputypes.TextureFormatASTC6x6UnormSrgb
+	t[gfx.FormatASTC8x8Unorm] = gputypes.TextureFormatASTC8x8Unorm
+	t[gfx.FormatASTC8x8UnormSRGB] = gputypes.TextureFormatASTC8x8UnormSrgb
 	return t
 }
 
@@ -210,7 +208,7 @@ func layoutEntry(e gfx.BindingLayout) (gputypes.BindGroupLayoutEntry, error) {
 	out := gputypes.BindGroupLayoutEntry{Binding: e.Binding, Visibility: bindingVisibility(e)}
 	switch e.Type {
 	case gfx.BindingTexture:
-		out.Texture = &gputypes.TextureBindingLayout{SampleType: sampleType(e.Sample), ViewDimension: viewDimension(e.View)}
+		out.Texture = &gputypes.TextureBindingLayout{SampleType: sampleType(e.Sample), ViewDimension: viewDimension(e.View), Multisampled: e.Multisampled}
 	case gfx.BindingSampler:
 		out.Sampler = &gputypes.SamplerBindingLayout{Type: gputypes.SamplerBindingTypeFiltering}
 	case gfx.BindingComparisonSampler:
@@ -256,6 +254,9 @@ func textureUsage(u gfx.TextureUsage) gputypes.TextureUsage {
 	}
 	if u&gfx.TextureCopyDst != 0 {
 		out |= gputypes.TextureUsageCopyDst
+	}
+	if u&gfx.TextureStorage != 0 {
+		out |= gputypes.TextureUsageStorageBinding
 	}
 	if u&gfx.TextureSampled != 0 {
 		out |= gputypes.TextureUsageTextureBinding
@@ -309,6 +310,8 @@ func vertexFormat(f gfx.VertexFormat) (gputypes.VertexFormat, error) {
 		return gputypes.VertexFormatFloat32x4, nil
 	case gfx.VertexUint32:
 		return gputypes.VertexFormatUint32, nil
+	case gfx.VertexUint32x4:
+		return gputypes.VertexFormatUint32x4, nil
 	}
 	return 0, fmt.Errorf("%w: vertex format %d", gfx.ErrUnsupported, f)
 }

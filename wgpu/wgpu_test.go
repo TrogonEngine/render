@@ -14,6 +14,7 @@ import (
 	gw "github.com/trogonengine/gpu"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/internal/gpulimits"
 	"github.com/trogonengine/render/internal/gpupolicy"
 )
 
@@ -40,14 +41,14 @@ func openTest(t testing.TB) *Device {
 
 func TestLimitsRoundTrip(t *testing.T) {
 	g := gputypes.DefaultLimits()
-	back := toLimits(fromLimits(g))
+	back := toLimits(gpulimits.FromLimits(g))
 	back.MaxPushConstantSize = g.MaxPushConstantSize // not carried: not a WebGPU limit
 	if !reflect.DeepEqual(back, g) {
 		t.Fatalf("round trip changed limits:\n got %+v\nwant %+v", back, g)
 	}
 	// gfx's baseline is gputypes' default set.
-	if fromLimits(g) != gfx.BaselineLimits() {
-		t.Fatalf("baseline differs from gputypes.DefaultLimits:\n%+v\n%+v", fromLimits(g), gfx.BaselineLimits())
+	if gpulimits.FromLimits(g) != gfx.BaselineLimits() {
+		t.Fatalf("baseline differs from gputypes.DefaultLimits:\n%+v\n%+v", gpulimits.FromLimits(g), gfx.BaselineLimits())
 	}
 }
 
@@ -56,7 +57,7 @@ func TestLimitsRoundTrip(t *testing.T) {
 func TestClampForMetalAdapter(t *testing.T) {
 	ad := gputypes.DefaultLimits()
 	ad.MaxNonSamplerBindings = 0
-	got, changed := requestedLimits(gfx.BackendMetal, fromLimits(ad))
+	got, changed := requestedLimits(gfx.BackendMetal, gpulimits.FromLimits(ad))
 	req := toLimits(got)
 	if req.MaxNonSamplerBindings != 0 || len(changed) != 1 {
 		t.Fatalf("request %+v, changed %v", req, changed)
@@ -340,12 +341,12 @@ func TestCleanCloseUnderValidation(t *testing.T) {
 func TestBelowBaselineMessage(t *testing.T) {
 	l := gfx.BaselineLimits()
 	l.MaxNonSamplerBindings = 0
-	if err := checkBaseline("optional", l); err != nil {
+	if err := gpulimits.CheckBaseline("optional", l); err != nil {
 		t.Fatal(err)
 	}
 	l.MaxBindGroups = 3
 	l.MinUniformBufferOffsetAlignment = 512
-	err := checkBaseline("limited adapter", l)
+	err := gpulimits.CheckBaseline("limited adapter", l)
 	if !errors.Is(err, gfx.ErrUnsupported) {
 		t.Fatal(err)
 	}
@@ -373,7 +374,7 @@ func TestVulkanLimitsUseAdapterCapacity(t *testing.T) {
 	low := base
 	low.MaxBindGroups--
 	got, _ = requestedLimits(gfx.BackendVulkan, low)
-	if !errors.Is(checkBaseline("limited Vulkan", got), gfx.ErrUnsupported) {
+	if !errors.Is(gpulimits.CheckBaseline("limited Vulkan", got), gfx.ErrUnsupported) {
 		t.Fatal("accepted a device below the built-in passes' requirements")
 	}
 }
@@ -382,13 +383,15 @@ func TestGrantedCapabilities(t *testing.T) {
 	d := openTest(t)
 	defer d.Close()
 	caps := d.Caps()
-	if caps.Features != fromFeatures(d.dev.Features()) || caps.Limits != fromLimits(d.dev.Limits()) {
+	if caps.Features != fromFeatures(d.dev.Features()) || caps.Limits != gpulimits.FromLimits(d.dev.Limits()) {
 		t.Fatal("caps differ from the logical device")
 	}
-	if want := d.ad.Features() & gpupolicy.OptionalFeatures; d.devDesc.RequiredFeatures != want {
-		t.Fatalf("requested %#x, want supported features %#x", d.devDesc.RequiredFeatures, want)
+	want := gw.DeviceDescriptor{RequiredFeatures: d.ad.Features() & gpupolicy.OptionalFeatures}
+	requestRayQueries(&want, caps.Backend, d.ad)
+	if d.devDesc.RequiredFeatures != want.RequiredFeatures {
+		t.Fatalf("requested %#x, want supported features %#x", d.devDesc.RequiredFeatures, want.RequiredFeatures)
 	}
-	if caps.Backend == gfx.BackendVulkan && caps.Limits != fromLimits(d.ad.Limits()) {
+	if caps.Backend == gfx.BackendVulkan && caps.Limits != gpulimits.FromLimits(d.ad.Limits()) {
 		t.Fatal("Vulkan device did not receive adapter limits")
 	}
 	t.Logf("enabled=%#x, max bind groups=%d, storage buffers/stage=%d", caps.Features, caps.Limits.MaxBindGroups, caps.Limits.MaxStorageBuffersPerShaderStage)

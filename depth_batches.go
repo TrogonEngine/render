@@ -13,7 +13,18 @@ import (
 // cluster culling. The same list serves every light and camera.
 func (r *Renderer) prepareDepthBatches(p *gfx.FramePacket) {
 	r.depthBatches = r.depthBatches[:0]
+	r.blended = r.blended[:0]
 	for _, b := range r.batches {
+		if mat, ok := r.material(b.material); ok && mat.blend {
+			if !b.shadowOnly {
+				r.blended = append(r.blended, b)
+			}
+			if !mat.noCast {
+				b.shadowOnly = true
+				r.depthBatches = append(r.depthBatches, b)
+			}
+			continue
+		}
 		if n := len(r.depthBatches); n > 0 && r.joinDepth(p, &r.depthBatches[n-1], b) {
 			continue
 		}
@@ -22,7 +33,7 @@ func (r *Renderer) prepareDepthBatches(p *gfx.FramePacket) {
 }
 
 func (r *Renderer) joinDepth(p *gfx.FramePacket, prev *batch, b batch) bool {
-	if prev.mesh != b.mesh || prev.count != b.count || prev.job >= 0 || b.job >= 0 || prev.mirrored != b.mirrored || prev.morphed != b.morphed || prev.submesh == b.submesh {
+	if prev.shadowOnly != b.shadowOnly || prev.fading || b.fading || prev.mesh != b.mesh || prev.count != b.count || prev.job >= 0 || b.job >= 0 || prev.mirrored != b.mirrored || prev.morphed != b.morphed || prev.submesh == b.submesh {
 		return false
 	}
 	for k := range b.count {
@@ -33,7 +44,7 @@ func (r *Renderer) joinDepth(p *gfx.FramePacket, prev *batch, b batch) bool {
 	}
 	mat, m, ok := r.batchObjects(b)
 	other, found := r.material(prev.material)
-	if !ok || !found || mat.mask || other.mask || mat.noCast != other.noCast || len(m.levels) != 0 {
+	if !ok || !found || mat.blend || other.blend || mat.mask || other.mask || mat.lit.Cull != other.lit.Cull || mat.wind != other.wind || mat.noCast != other.noCast || len(m.levels) != 0 {
 		return false
 	}
 	first, next := m.submeshes[prev.submesh], m.submeshes[b.submesh]

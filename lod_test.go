@@ -153,6 +153,7 @@ func testClusterCulling(t *testing.T, occ bool, f gfx.Features) {
 	p.Sun.Shadows = true
 	p.Views[0].View = mgl32.Translate3D(-2.5, 0, -8) // every instance in view
 	for frame := range 2 {
+		before := r.Stats().Instances
 		if err := r.Render(p); err != nil {
 			t.Fatal(err)
 		}
@@ -160,8 +161,11 @@ func testClusterCulling(t *testing.T, occ bool, f gfx.Features) {
 			t.Fatalf("cull active %v with %d jobs, want 3", r.cull.active, r.cull.nJobs)
 		}
 		var dispatches, indirect, direct, records int
+		var instances uint64
 		for _, c := range dev.LastSubmit().Cmds {
 			switch c.Op {
+			case gfx.OpDraw:
+				instances += uint64(c.Instances)
 			case gfx.OpDispatch:
 				dispatches++
 			case gfx.OpDrawIndexedIndirect:
@@ -169,7 +173,13 @@ func testClusterCulling(t *testing.T, occ bool, f gfx.Features) {
 				records += int(max(c.Count, 1))
 			case gfx.OpDrawIndexed:
 				direct++
+				instances += uint64(c.Instances)
 			}
+		}
+		// Each meshlet job draws one instance, including the late prepass.
+		// The GPU only changes the index count.
+		if got, want := r.Stats().Instances-before, instances+uint64(records); got != want {
+			t.Errorf("frame %d counted %d instances, want %d direct and %d indirect", frame, got, instances, records)
 		}
 		// With multi-draw a pass draws a batch's instances in one command;
 		// count its records.
@@ -205,7 +215,11 @@ func testClusterCulling(t *testing.T, occ bool, f gfx.Features) {
 		if dispatches != wantD || indirect != wantI {
 			t.Errorf("frame %d: %d dispatches and %d indirect draws, want %d and %d", frame, dispatches, indirect, wantD, wantI)
 		}
-		if direct < 3 {
+		if frame == 1 {
+			if direct != 2 || r.ShadowCacheStats().Reused != r.cascades() {
+				t.Errorf("unchanged scene: %d direct draws and %+v, want the plain mesh in depth and color only", direct, r.ShadowCacheStats())
+			}
+		} else if direct < 3 {
 			t.Errorf("%d direct draws, want the plain mesh's and the shadow casters'", direct)
 		}
 		// The second frame has last frame's visibility.
@@ -414,6 +428,35 @@ func TestCasterPlaneScale(t *testing.T) {
 			if planes.inside(s) != want {
 				t.Fatalf("sphere %v expected %v for %v", s, want, m)
 			}
+		}
+	}
+}
+
+func TestShadowReach(t *testing.T) {
+	light := mgl32.Vec4{2, -3, 1, 4}
+	for _, tc := range []struct {
+		x    float32
+		want bool
+	}{{6.999999, true}, {7, true}, {7.000001, false}} {
+		if got := reaches(mgl32.Vec4{tc.x, -3, 1, 1}, light); got != tc.want {
+			t.Errorf("caster at x=%g: reaches=%t, want %t", tc.x, got, tc.want)
+		}
+	}
+	for _, r := range []float32{0, -1} {
+		if !reaches(mgl32.Vec4{5000, 0, 0, 1}, mgl32.Vec4{0, 0, 0, r}) {
+			t.Errorf("nonpositive light range %g rejected caster", r)
+		}
+	}
+	rng := rand.New(rand.NewPCG(29, 37))
+	sphere := func() mgl32.Vec4 {
+		return mgl32.Vec4{rng.Float32()*40 - 20, rng.Float32()*40 - 20, rng.Float32()*40 - 20, rng.Float32() * 20}
+	}
+	for range 10000 {
+		s, l := sphere(), sphere()
+		d, r := s.Vec3().Sub(l.Vec3()), s[3]+l[3]
+		want := l[3] <= 0 || d.Dot(d) <= r*r
+		if reaches(s, l) != want {
+			t.Fatalf("caster %v, light %v: want reaches=%t", s, l, want)
 		}
 	}
 }

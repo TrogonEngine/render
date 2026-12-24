@@ -26,12 +26,13 @@ var particleWGSL string
 
 // quadStride is one instance: a clip-space rectangle, an sRGB colour, the
 // rectangle in pixels and its relief.
-const quadStride = 64
+const quadStride = 96
 
 // Quad is a filled rectangle in a view's pixels, origin at the top left.
 // Its colour is sRGB, as an image stores it. Light, Height, Bevel and Shine
 // are the [Sprite]'s, with lengths in pixels.
 type Quad struct {
+	Art                         Art
 	Rect                        image.Rectangle
 	Color                       color.NRGBA
 	Layer                       int32
@@ -50,15 +51,43 @@ type Pass struct {
 	data    []byte
 	outputs []gfx.TextureFormat // prewarmed
 
-	layout  gfx.BindGroupLayoutID
-	group   gfx.BindGroupID
-	uniform gfx.BufferID
-	light   [lightSize]byte
+	layout        gfx.BindGroupLayoutID
+	group         gfx.BindGroupID
+	uniform       gfx.BufferID
+	light         [lightSize]byte
+	records       []byte
+	lightItems    []lightItem
+	lightCapacity int
+
+	// The particles' textures (group 1 of particle2d.wgsl): the white
+	// texel for looks without one, and a group per texture drawn, kept
+	// while the shown effects use it.
+	looks    gfx.BindGroupLayoutID
+	white    gfx.TextureID
+	sampler  gfx.SamplerID
+	plain    gfx.BindGroupID
+	textures map[gfx.TextureID]lookTexture
+	// The textures and atlases of the shown looks, 0 none, shared by the
+	// looks that agree, and each look's of the effect being placed.
+	extras     []lookExtra
+	lookExtras []uint32
 
 	particles []particle
 	partBuf   buffer
 	runs      []run
 	shaders   map[gfx.ParticleShader]shader
+
+	// Tile maps: the draws of the shown maps' layers, each map's tiles,
+	// the tilesets' groups with the nearest sampler, and the instances
+	// written in this frame.
+	draws        []tileDraw
+	tileCaches   map[tileKey]*tileCache
+	tileGroups   map[gfx.TextureID]lookTexture
+	nearest      gfx.SamplerID
+	tileBuf      buffer
+	tileAt       int
+	edgeX, edgeY []float32
+	tileBuilds   int // tile caches built, for tests
 }
 
 // buffer is a vertex buffer that grows.
@@ -74,14 +103,15 @@ type buffer struct {
 func Register(r gfx.Renderer) (*Pass, error) {
 	dev := r.Device()
 	p := &Pass{r: r, buf: buffer{label: "scene2d.quads", stride: quadStride},
-		partBuf: buffer{label: "scene2d.particles", stride: particleStride}, shaders: make(map[gfx.ParticleShader]shader)}
+		partBuf: buffer{label: "scene2d.particles", stride: particleStride}, shaders: make(map[gfx.ParticleShader]shader),
+		tileBuf: buffer{label: "scene2d.tiles", stride: tileStride}}
 	var err error
 	if p.layout, err = dev.CreateBindGroupLayout(&gfx.BindGroupLayoutDesc{Label: "scene2d", Entries: []gfx.BindingLayout{
-		{Binding: 0, Visibility: gfx.StageFragment, Type: gfx.BindingUniformBuffer}}}); err != nil {
+		{Binding: 0, Visibility: gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer}}}); err != nil {
 		return nil, err
 	}
-	if p.uniform, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "scene2d.light", Size: lightSize,
-		Usage: gfx.BufferUniform | gfx.BufferCopyDst}); err != nil {
+	if p.uniform, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "scene2d.light", Size: lightSize + 32,
+		Usage: gfx.BufferStorage | gfx.BufferCopyDst}); err != nil {
 		p.Close()
 		return nil, err
 	}
@@ -90,16 +120,25 @@ func Register(r gfx.Renderer) (*Pass, error) {
 		p.Close()
 		return nil, err
 	}
+	if err = p.createLooks(dev); err != nil {
+		p.Close()
+		return nil, err
+	}
 	err = r.RegisterShader(&gfx.ShaderProgram{
 		Name: ShaderName, WGSL: lightWGSL + quadWGSL, Features: []string{"LINEAR_OUT"},
-		VertexEntry: "vs_main", FragmentEntry: "fs_main", BindGroupLayouts: []gfx.BindGroupLayoutID{p.layout},
+		VertexEntry: "vs_main", FragmentEntry: "fs_main", BindGroupLayouts: []gfx.BindGroupLayoutID{p.layout, p.looks, p.looks},
 		VertexLayouts: [][]gfx.VertexBufferLayout{{{Stride: quadStride, Instance: true, Attributes: []gfx.VertexAttribute{
 			{Format: gfx.VertexFloat32x4, Location: 0},
 			{Format: gfx.VertexFloat32x4, Offset: 16, Location: 1},
 			{Format: gfx.VertexFloat32x4, Offset: 32, Location: 2},
 			{Format: gfx.VertexFloat32x4, Offset: 48, Location: 3},
+			{Format: gfx.VertexFloat32x4, Offset: 64, Location: 4},
+			{Format: gfx.VertexFloat32x4, Offset: 80, Location: 5},
 		}}}},
 	})
+	if err == nil {
+		err = p.registerTiles()
+	}
 	if err == nil {
 		err = p.register("", disc)
 	}
@@ -131,7 +170,7 @@ func (p *Pass) Prewarm(outputs ...gfx.TextureFormat) error {
 		if !slices.Contains(p.outputs, f) {
 			p.outputs = append(p.outputs, f)
 		}
-		keys = append(keys, Key(f))
+		keys = append(keys, Key(f), tileKeyOf(f))
 		for _, s := range p.shaders {
 			keys = append(keys, s.keys(f)...)
 		}
@@ -140,21 +179,28 @@ func (p *Pass) Prewarm(outputs ...gfx.TextureFormat) error {
 }
 
 // Set replaces the quads drawn from the next frame on. The pass keeps its
-// own copy. It clears the light and the particles of [Pass.Show].
+// own copy. It clears the light, the particles and the tile maps of
+// [Pass.Show].
 func (p *Pass) Set(quads []Quad) {
-	p.quads, p.particles = append(p.quads[:0], quads...), p.particles[:0]
+	p.quads, p.particles, p.draws = append(p.quads[:0], quads...), p.particles[:0], p.draws[:0]
+	clear(p.tileCaches)
 	p.light = [lightSize]byte{}
+	p.records = p.records[:0]
 	p.order(nil)
+	p.dropTextures()
 }
 
 // Close releases the pass's resources after the frames that use them.
 func (p *Pass) Close() {
-	for _, b := range []*buffer{&p.buf, &p.partBuf} {
+	for _, b := range []*buffer{&p.buf, &p.partBuf, &p.tileBuf} {
 		if b.id != 0 {
 			p.r.Defer(b.id.Resource())
 			b.id, b.cap = 0, 0
 		}
 	}
+	p.freeLooks()
+	clear(p.tileCaches)
+	p.draws = p.draws[:0]
 	if p.group != 0 {
 		p.r.Defer(p.group.Resource())
 	}
@@ -176,7 +222,7 @@ func (*Pass) OwnTargets() bool { return true }
 // Encode implements [gfx.Pass]. Each view gets its own part of the buffer,
 // so the views of one frame do not overwrite each other's quads.
 func (p *Pass) Encode(ctx *gfx.PassContext) error {
-	if len(p.quads)+len(p.particles) == 0 || ctx.Width == 0 || ctx.Height == 0 {
+	if len(p.quads)+len(p.particles)+len(p.draws) == 0 || ctx.Width == 0 || ctx.Height == 0 {
 		return nil
 	}
 	if p.group == 0 {
@@ -190,9 +236,10 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 		if err := p.grow(&p.partBuf, len(p.particles)*views); err != nil {
 			return err
 		}
-		if err := p.r.Device().WriteBuffer(p.uniform, 0, p.light[:]); err != nil {
+		if err := p.uploadLights(); err != nil {
 			return err
 		}
+		p.tileAt = 0
 	}
 	if (ctx.ViewIndex+1)*len(p.quads) > p.buf.cap || (ctx.ViewIndex+1)*len(p.particles) > p.partBuf.cap {
 		return errors.New("scene2d: the scene changed inside a frame")
@@ -202,11 +249,20 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 	for _, q := range p.quads {
 		r := q.Rect
 		c := q.Color
+		u, v, du, dv := q.Art.region()
+		sn, cs := math.Sincos(float64(q.Art.Angle))
+		normal := float32(0)
+		if q.Art.Normal != 0 && p.live(q.Art.Normal) {
+			normal = 1
+		}
+		if c == (color.NRGBA{}) && q.Art.Texture != 0 {
+			c = color.NRGBA{255, 255, 255, 255}
+		}
 		p.data = appendFloats(p.data,
 			2*float32(r.Min.X)/w-1, 1-2*float32(r.Min.Y)/h, 2*float32(r.Max.X)/w-1, 1-2*float32(r.Max.Y)/h,
 			float32(c.R)/255, float32(c.G)/255, float32(c.B)/255, float32(c.A)/255,
 			float32(r.Min.X), float32(r.Min.Y), float32(r.Max.X), float32(r.Max.Y),
-			q.Light, q.Bevel, q.Height, q.Shine)
+			q.Light, q.Bevel, q.Height, q.Shine, u, v, du, dv, float32(cs), float32(sn), w/h, normal)
 	}
 	quads, err := p.write(&p.buf, ctx.ViewIndex*len(p.quads))
 	if err != nil {
@@ -214,9 +270,13 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 	}
 	p.data = p.data[:0]
 	for i := range p.particles {
-		p.data = p.particles[i].append(p.data, w, h)
+		p.data = p.particles[i].append(p.data, w, h, &p.extras[p.particles[i].look.extra])
 	}
 	particles, err := p.write(&p.partBuf, ctx.ViewIndex*len(p.particles))
+	if err != nil {
+		return err
+	}
+	tiles, err := p.writeTiles(w, h)
 	if err != nil {
 		return err
 	}
@@ -227,6 +287,21 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 	ctx.ColorLoad = gfx.LoadKeep
 	c.SetBindGroup(0, p.group)
 	for _, run := range p.runs {
+		if run.tiles {
+			d := &p.draws[run.first]
+			if d.count == 0 || !p.live(d.texture) {
+				continue
+			}
+			pipe, err := ctx.Pipelines.Get(tileKeyOf(ctx.ColorFormat))
+			if err != nil {
+				return err
+			}
+			c.SetPipeline(pipe)
+			c.SetBindGroup(1, d.group)
+			c.SetVertexBuffer(0, p.tileBuf.id, tiles+uint64(d.first)*tileStride)
+			c.Draw(6, uint32(d.count), 0, 0)
+			continue
+		}
 		key, buf, at := Key(ctx.ColorFormat), p.buf.id, quads+uint64(run.first)*quadStride
 		if run.particles {
 			key, buf, at = particleKey(run.look, ctx.ColorFormat), p.partBuf.id, particles+uint64(run.first)*particleStride
@@ -236,10 +311,48 @@ func (p *Pass) Encode(ctx *gfx.PassContext) error {
 			return err
 		}
 		c.SetPipeline(pipe)
+		if run.particles {
+			// A texture destroyed since Show draws as the white texel.
+			group := p.plain
+			if x := &p.extras[run.look.extra]; x.group != 0 && p.live(x.texture) {
+				group = x.group
+			}
+			c.SetBindGroup(1, group)
+		} else {
+			a := p.quads[run.first].Art
+			for i, id := range [...]gfx.TextureID{a.Texture, a.Normal} {
+				group := p.plain
+				if entry := p.textures[id]; entry.group != 0 && p.live(id) {
+					group = entry.group
+				}
+				c.SetBindGroup(uint32(i+1), group)
+			}
+		}
 		c.SetVertexBuffer(0, buf, at)
 		c.Draw(6, uint32(run.count), 0, 0)
 	}
 	return nil
+}
+
+// writeTiles uploads the tiles a w by h view shows after those of the
+// frame's earlier views, and returns their offset. The views of a frame
+// cull differently, so the buffer fills as they come; when it is full, a
+// larger one takes over and the old one stays until its frames are done.
+func (p *Pass) writeTiles(w, h float32) (uint64, error) {
+	p.tileInstances(w, h)
+	n := len(p.data) / tileStride
+	if n == 0 {
+		return 0, nil
+	}
+	if p.tileAt+n > p.tileBuf.cap {
+		if err := p.replace(&p.tileBuf, max(p.tileAt+n, 2*p.tileBuf.cap, 64)); err != nil {
+			return 0, err
+		}
+		p.tileAt = 0
+	}
+	at, err := p.write(&p.tileBuf, p.tileAt)
+	p.tileAt += n
+	return at, err
 }
 
 // write uploads p.data at instance first of b and returns its offset.
@@ -256,7 +369,11 @@ func (p *Pass) grow(b *buffer, n int) error {
 	if n <= b.cap {
 		return nil
 	}
-	size := max(n, 2*b.cap, 64)
+	return p.replace(b, max(n, 2*b.cap, 64))
+}
+
+// replace gives b a new buffer of size instances.
+func (p *Pass) replace(b *buffer, size int) error {
 	id, err := p.r.Device().CreateBuffer(&gfx.BufferDesc{Label: b.label, Size: uint64(size * b.stride),
 		Usage: gfx.BufferVertex | gfx.BufferCopyDst, Tag: gfx.MemInstance})
 	if err != nil {
@@ -274,4 +391,40 @@ func appendFloats(b []byte, f ...float32) []byte {
 		b = binary.LittleEndian.AppendUint32(b, math.Float32bits(v))
 	}
 	return b
+}
+
+// Grow on demand. Leave the last complete group alive if the device refuses
+// the requested storage size. One dummy record satisfies runtime-array minima.
+func (p *Pass) uploadLights() error {
+	dev := p.r.Device()
+	n := len(p.records)
+	if n > max(32, p.lightCapacity) {
+		limit := dev.Caps().Limits.MaxStorageBufferBindingSize
+		if limit != 0 && uint64(n+lightSize) > limit {
+			return errors.New("scene2d: lighting exceeds device storage limit")
+		}
+		capacity := max(n, p.lightCapacity*2)
+		if uint64(capacity+lightSize) > limit {
+			capacity = n
+		}
+		id, err := dev.CreateBuffer(&gfx.BufferDesc{Label: "scene2d.light", Size: uint64(capacity + lightSize), Usage: gfx.BufferStorage | gfx.BufferCopyDst})
+		if err != nil {
+			return err
+		}
+		group, err := dev.CreateBindGroup(&gfx.BindGroupDesc{Label: "scene2d", Layout: p.layout, Entries: []gfx.BindGroupEntry{{Binding: 0, Buffer: id}}})
+		if err != nil {
+			p.r.Defer(id.Resource())
+			return err
+		}
+		p.r.Defer(p.group.Resource())
+		p.r.Defer(p.uniform.Resource())
+		p.group, p.uniform, p.lightCapacity = group, id, capacity
+	}
+	if err := dev.WriteBuffer(p.uniform, 0, p.light[:]); err != nil {
+		return err
+	}
+	if n > 0 {
+		return dev.WriteBuffer(p.uniform, lightSize, p.records)
+	}
+	return nil
 }

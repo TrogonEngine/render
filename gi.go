@@ -16,6 +16,7 @@ type giState struct {
 	vol      *gfx.IrradianceVolume
 	version  uint64
 	data     []byte
+	filtered bool
 }
 
 // giBuffer returns the probe buffer, made (empty) on first use.
@@ -45,12 +46,20 @@ func (r *Renderer) prepareIrradiance(p *gfx.FramePacket) error {
 		return fmt.Errorf("irradiance volume of %v probes (at most %d) with %d coefficient sets", v.Res, gfx.MaxIrradianceProbes, len(v.SH))
 	}
 	g.data = g.data[:0]
+	filtered := r.autoGI.scene != nil && r.autoGI.scene.Volume() == v
 	for i := range v.SH {
+		sh := v.SH[i]
+		if filtered {
+			sh = seedProbe(v, r.autoGI.seed, i)
+		}
 		for channel := range 3 {
 			for k := range 4 {
-				g.data = binary.LittleEndian.AppendUint32(g.data, math.Float32bits(v.SH[i][k][channel]))
+				g.data = binary.LittleEndian.AppendUint32(g.data, math.Float32bits(sh[k][channel]))
 			}
 		}
+	}
+	if filtered {
+		g.data = append(g.data, make([]byte, 48*n)...)
 	}
 	if _, err := r.giBuffer(); err != nil {
 		return err
@@ -71,7 +80,7 @@ func (r *Renderer) prepareIrradiance(p *gfx.FramePacket) error {
 	if err := r.dev.WriteBuffer(g.buf, 0, g.data); err != nil {
 		return err
 	}
-	g.vol, g.version = v, v.Version
+	g.vol, g.version, g.filtered = v, v.Version, filtered
 	return nil
 }
 
@@ -84,6 +93,10 @@ func (r *Renderer) remakeLitGroups() error {
 			continue
 		}
 		r.Defer(t.litGroup.Resource())
+		r.Defer(t.refractGroup.Resource())
+		r.Defer(t.waterGroup.Resource())
+		t.waterGroup = 0
+		t.refractGroup, t.transparentGroup = 0, 0
 		var err error
 		if t.litGroup, err = r.litGroup("view", t.ao, &t.lb, t.rtRefl); err != nil {
 			t.litGroup = 0
@@ -111,6 +124,9 @@ func (r *Renderer) fillIrradiance(p *gfx.FramePacket, f *gpuFrame) {
 	f.GiMin = v.Min.Vec4(1)
 	f.GiMax = v.Max.Vec4(0)
 	f.GiRes = [4]uint32{uint32(v.Res[0]), uint32(v.Res[1]), uint32(v.Res[2]), 0}
+	if r.gi.filtered {
+		f.GiRes[3] = 1
+	}
 }
 
 func (g *giState) free(r *Renderer) {

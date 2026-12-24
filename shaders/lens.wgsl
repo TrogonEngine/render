@@ -29,10 +29,15 @@ fn fs_tiles(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 @fragment
 fn fs_measure(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var sum = 0.0;
+    var total=0.0;
     for (var i = 0; i < TILES * TILES; i = i + 1) {
-        sum = sum + textureLoad(lens_src, vec2<i32>(i % TILES, i / TILES), 0).r;
+        let pixel=vec2<i32>(i%TILES,i/TILES);
+        let offset=(vec2<f32>(pixel)+0.5)/f32(TILES)-0.5;
+        let weight=mix(1.0,exp(-18.0*dot(offset,offset)),frame.optics.z);
+        sum+=weight*textureLoad(lens_src,pixel,0).r;
+        total+=weight;
     }
-    let goal = clamp(log2(0.18) - sum / f32(TILES * TILES), frame.exposure.x, frame.exposure.y);
+    let goal = clamp(log2(0.18) - sum / total, frame.exposure.x, frame.exposure.y);
     let last = textureLoad(lens_last, vec2<i32>(0), 0).r;
     let share = select(frame.exposure.w, frame.exposure.z, goal < last);
     return vec4<f32>(mix(last, goal, share), 0.0, 0.0, 1.0);
@@ -58,6 +63,8 @@ fn blur_radius(dist: f32) -> f32 {
     return min(frame.focus.y * abs(1.0 - frame.focus.x / dist), frame.focus.z);
 }
 
+#include "pupil.wgsl"
+
 const BLUR_TAPS: i32 = 48;
 
 // fs_gather (god3.dof_gather) blurs the image at half its size: every tap on a
@@ -74,7 +81,9 @@ fn fs_gather(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     for (var i = 1; i <= BLUR_TAPS; i = i + 1) {
         let r = sqrt(f32(i) / f32(BLUR_TAPS)) * frame.focus.z;
         let a = f32(i) * 2.3999632;
-        let q = p + vec2<f32>(cos(a), sin(a)) * r;
+        var axis = vec2<f32>(cos(a),sin(a));
+        if frame.iris.w>0.0 {axis=pupil(p,axis,a);}
+        let q = p + axis * r;
         let d = distance_at(q);
         var reach = blur_radius(d);
         let behind = d > dist * 1.02;

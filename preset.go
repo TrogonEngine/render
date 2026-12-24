@@ -14,6 +14,14 @@ const (
 	AAOff    AntiAliasing = "off"
 	AAFXAA   AntiAliasing = "fxaa"
 	AAMSAA4x AntiAliasing = "msaa4x"
+	// AASpatial reconstructs edges after lens effects, atmosphere and grading.
+	AASpatial AntiAliasing = "spatial"
+	// AAQuality adds four-sample geometry coverage where supported.
+	AAQuality AntiAliasing = "quality"
+	// AATemporal accumulates subpixel samples across frames before HUD composition.
+	AATemporal AntiAliasing = "taa"
+	// AATemporal4x combines temporal accumulation with four-sample geometry.
+	AATemporal4x AntiAliasing = "taa4x"
 )
 
 func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAliasing, error) {
@@ -31,7 +39,17 @@ func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAlias
 			return AAFXAA, nil
 		}
 		return AAMSAA4x, nil
-	case AAOff, AAFXAA:
+	case AATemporal4x:
+		if backend == gfx.BackendSoftware {
+			return AATemporal, nil
+		}
+		return mode, nil
+	case AAQuality:
+		if backend == gfx.BackendSoftware {
+			return AASpatial, nil
+		}
+		return mode, nil
+	case AAOff, AAFXAA, AASpatial, AATemporal:
 		return mode, nil
 	case AAMSAA4x:
 		if backend == gfx.BackendSoftware {
@@ -39,7 +57,7 @@ func resolveAA(mode AntiAliasing, preset string, backend gfx.Backend) (AntiAlias
 		}
 		return mode, nil
 	default:
-		return "", fmt.Errorf("render: invalid anti-aliasing %q (auto, off, fxaa, msaa4x)", mode)
+		return "", fmt.Errorf("render: invalid anti-aliasing %q (auto, off, fxaa, msaa4x, spatial, quality, taa, taa4x)", mode)
 	}
 }
 
@@ -89,14 +107,37 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 	if err != nil {
 		return err
 	}
+	if r.fidelity != nil && aa != AATemporal {
+		return fmt.Errorf("render: detach %s before changing temporal AA: %w", r.adapter.Name, gfx.ErrUnsupported)
+	}
 	r.cfg.AntiAliasing = mode
 	if aa == r.aa && name == r.stats.Preset {
 		return nil
 	}
+	wasLow := r.low()
 	wasMS := r.msaa()
-	wasFX := r.aa == AAFXAA
-	r.aa = aa
-	if wasFX != (aa == AAFXAA) {
+	wasSpatial := r.spatial()
+	wasTemporal := r.temporal()
+	wasPost := r.tonemapKey(r.cfg.ColorFormat)
+	wasInput := r.edgeInputKey()
+	r.aa, r.stats.Preset = aa, name
+	if r.temporal() && !wasTemporal {
+		r.cache.Request(temporalKey(), motionKey())
+	}
+	if wasTemporal != r.temporal() {
+		r.motion.release(r)
+		for i := range r.views {
+			t := &r.views[i]
+			t.taa.release(r)
+			if h := t.volume.filter; h != nil {
+				h.last = airHistory{}
+			}
+		}
+	}
+	if wasPost != r.tonemapKey(r.cfg.ColorFormat) || (r.spatial() && wasInput != r.edgeInputKey()) {
+		if r.spatial() {
+			r.cache.Request(r.edgeInputKey())
+		}
 		r.cache.Request(r.tonemapKey(r.cfg.ColorFormat))
 		for i := range r.views {
 			if f := r.views[i].outFormat; f != gfx.FormatUndefined {
@@ -111,14 +152,18 @@ func (r *Renderer) setQuality(name string, mode AntiAliasing) error {
 			r.requestSamples(m.lit)
 		}
 	}
-	if (name == "Low") != r.low() || four != wasMS {
+	if wasSpatial && !r.spatial() && four == wasMS {
+		for i := range r.views {
+			r.views[i].edges.release(r)
+		}
+	}
+	if wasLow != r.low() || four != wasMS {
 		// Both the size buckets and the first bloom level may change.
 		for i := range r.views {
 			r.freeTargets(&r.views[i], true)
 		}
 	}
 	r.invalidate()
-	r.stats.Preset = name
 	return nil
 }
 
@@ -127,10 +172,16 @@ func (r *Renderer) Preset() string { return r.stats.Preset }
 
 func (r *Renderer) low() bool { return r.stats.Preset == "Low" }
 func (r *Renderer) sceneScale() float32 {
-	if r.low() && r.autoScale {
-		return .75
+	if r.autoScale {
+		return r.presetScale()
 	}
 	return r.cfg.ResolutionScale
+}
+func (r *Renderer) presetScale() float32 {
+	if r.low() {
+		return .75
+	}
+	return 1
 }
 func (r *Renderer) cascades() int {
 	if r.low() {
@@ -140,9 +191,9 @@ func (r *Renderer) cascades() int {
 }
 func (r *Renderer) shadowSlots() int {
 	if r.low() {
-		return 4
+		return min(4, r.cfg.LocalShadowLayers)
 	}
-	return MaxShadowSlots
+	return r.cfg.LocalShadowLayers
 }
 func (r *Renderer) bloomLevels(w, h uint32, dst *[maxBloomLevels][2]uint32) int {
 	if r.low() {
@@ -152,7 +203,13 @@ func (r *Renderer) bloomLevels(w, h uint32, dst *[maxBloomLevels][2]uint32) int 
 }
 
 func (r *Renderer) msaa() bool {
-	return r.aa == AAMSAA4x
+	return r.aa == AAMSAA4x || r.aa == AAQuality || r.aa == AATemporal4x
+}
+
+func (r *Renderer) temporal() bool { return r.aa == AATemporal || r.aa == AATemporal4x }
+
+func (r *Renderer) spatial() bool {
+	return r.aa == AASpatial || r.aa == AAQuality || r.temporal() || r.fsr()
 }
 
 // PrewarmSettings makes the renderer build the pipelines every value of
@@ -180,7 +237,7 @@ func (r *Renderer) anyMSAA() bool {
 
 func multisampled(k gfx.PipelineKey, write bool) gfx.PipelineKey {
 	k.SampleCount = 4
-	k.Depth.Write = write
+	k.Depth.Write = write && k.Blend == gfx.BlendOpaque
 	return k
 }
 func (r *Renderer) sceneKey(k gfx.PipelineKey, write bool) gfx.PipelineKey {
@@ -191,14 +248,15 @@ func (r *Renderer) sceneKey(k gfx.PipelineKey, write bool) gfx.PipelineKey {
 }
 func (r *Renderer) msKeys() []gfx.PipelineKey {
 	return []gfx.PipelineKey{
-		multisampled(r.defMat.lit, true), multisampled(skinKey(r.defMat.lit), true),
+		multisampled(r.defMat.lit, true), multisampled(r.skinKey(r.defMat.lit), true),
 		multisampled(errorKey(false), true), multisampled(skyKey(), false), multisampled(quadKey(), false),
 	}
 }
 func (r *Renderer) requestSamples(k gfx.PipelineKey) {
 	r.cache.Request(multisampled(k, true))
 	if k.Shader == LitShader {
-		r.cache.Request(multisampled(skinKey(k), true))
+		r.cache.Request(multisampled(r.skinKey(k), true))
 		r.cache.Request(r.morphKeys(multisampled(k, true))...)
 	}
+	r.cache.Request(r.extraKeys(multisampled(k, true))...)
 }

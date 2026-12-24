@@ -4,10 +4,14 @@
 
 // A point or spot light. Its colour already includes the intensity.
 struct Light {
-    position_range: vec4<f32>, // xyz position, w range in metres
-    direction_type: vec4<f32>, // xyz spot direction, w 0 point / 1 spot
-    color_shadow: vec4<f32>,   // rgb colour, w shadow slot (-1: none)
-    cone: vec4<f32>,           // x cos(outer), y 1/(cos(inner)-cos(outer))
+    position_range: vec4<f32>, // xyz position (an area light's centre), w range in metres
+    // xyz spot direction or an area light's front, w the type: 0 point,
+    // 1 spot, 2 rectangle, 4 disc, plus 1 for a two-sided area light
+    direction_type: vec4<f32>,
+    color_shadow: vec4<f32>,   // rgb colour (an area light's radiance), w shadow slot (-1: none)
+    // spot: x cos(outer), y 1/(cos(inner)-cos(outer)); area: xyz the right
+    // half side (the disc's radius along it), w the up half side's length
+    cone: vec4<f32>,
 };
 
 // A room probe placed for this frame. Layer is its cube in the
@@ -31,8 +35,8 @@ struct Frame {
     cascade_splits: vec4<f32>,  // view distance where each cascade ends
     cascade_texel: vec4<f32>,   // world size of one shadow texel, per cascade
     counts: vec4<u32>,          // lights, cascades, probes, first light-shadow layer
-    cluster: vec4<f32>,         // light cluster grid: tiles x, tiles y, depth slices
-    cluster_z: vec4<f32>,       // a view distance d is in slice log(d) * x + y, z enables game normal filtering
+    cluster: vec4<f32>,         // light cluster grid: tiles x, tiles y, depth slices, local shadow page side (0 for fixed)
+    cluster_z: vec4<f32>,       // a view distance d is in slice log(d) * x + y, z enables game lighting filters, w cascade overlap fraction
     env: vec4<f32>,             // intensity, exposure, specular mip count - 1, AO map drawn
     viewport: vec4<f32>,        // width, height, 1/width, 1/height
     target_size: vec4<f32>,     // the view's render targets (size buckets, at least the viewport): width, height, 1/width, 1/height
@@ -46,25 +50,94 @@ struct Frame {
     lens: vec4<f32>,            // vignette, grain, grain seed, auto exposure on
     exposure: vec4<f32>,        // least and most EV, this frame's share of the way to a brighter and to a darker scene
     focus: vec4<f32>,           // x focus distance, y blur radius at infinity and z the most, in pixels
-    soft: vec4<f32>,            // x sun penumbra per metre (0: hard), y contact shadow length (0: off), z AO on, w ray tracing on
+    soft: vec4<f32>,            // x sun penumbra per metre (0: hard), y contact shadow length (0: off), z AO on, w ray tracing on (2: with per-pixel indirect light)
     cascade_depth: vec4<f32>,   // metres per shadow-depth unit, per cascade
     gi_min: vec4<f32>,          // irradiance volume: xyz box min, w 1 when there is one
     gi_max: vec4<f32>,          // xyz box max
     gi_res: vec4<u32>,          // probes along x, y, z
     cascades: array<mat4x4<f32>, 4>,
-    // Shadow slots of point and spot lights: a spot takes one, a point
-    // light six (cube faces +X, -X, +Y, -Y, +Z, -Z).
+    // Spots use one slot or five local faces (+X, -X, +Y, -Y, +Z)
+    // for wide cones. Point lights use six world faces, ending with -Z.
     slots: array<mat4x4<f32>, 12>,
     slot_params: array<vec4<f32>, 12>, // x a, y b (distance = b / (depth + a)), z uv per unit of x/d, w light radius
     probes: array<Probe, 8>,
+    balance: vec4<f32>,         // RGB balance (zero when off), fringe radius in output pixels
+    dark_grade: vec4<f32>,      // shadow gain offsets, contrast
+    mid_grade: vec4<f32>,       // midtone gain offsets, saturation
+    bright_grade: vec4<f32>,    // highlight gain offsets, sharpening
+    ao_settings: vec4<f32>, // world radius, strength, depth bias
+    air_color: vec4<f32>, // ambient colour and density
+    fog_layer: vec4<f32>, // base height, falloff, start and end distance
+    fog_light: vec4<f32>, // sunlight strength, anisotropy, variation, steps
+    wind: vec4<f32>, // XZ velocity, gust, active corridor count
+    wind_phase: vec4<f32>, // XZ origin, seconds, active
+    wind_paths: array<vec4<f32>, 4>, // segment endpoints
+    wind_flows: array<vec4<f32>, 4>, // velocity, inverse length squared, inverse radius squared
+    cloud_layer: vec4<f32>, // base, thickness, extinction, coverage
+    cloud_flow: vec4<f32>, // XZ offset, inverse scale, maximum distance
+    cloud_steps: vec4<f32>, // x cloud steps, yz reduced atmosphere size (0 for inline), w shadow strength
+    sun_shafts: vec4<f32>, // RGB additional scattering and shadow range
+    fog_bounce: vec4<f32>, // RGB ground reflectance
+    fog_noise: vec4<f32>, // world offset and frequency
+    daylight: vec4<f32>, // haze density, clear start, fade distance, sun radius
+    horizon: vec4<f32>, // linear horizon colour
+    zenith: vec4<f32>, // linear zenith colour
+    previous_clip: mat4x4<f32>, // current clip to previous clip, including world origin changes
+    shutter: vec4<f32>, // open fraction, max streak pixels, protected depth, sample pairs
+    defocus: vec4<f32>, // focal depth, radius at infinity in output pixels
+    grade: vec4<f32>, // tone curve (0 ACES, 1 AgX), contrast, vibrance, skin diffusion
+    air_filter: vec4<f32>,
+    temporal_clip: mat4x4<f32>, // current stable clip space to prior stable clip space
+    temporal_jitter: vec4<f32>, // XY current, ZW previous raster shift in NDC
+    motion_previous: mat4x4<f32>, // prior stable view-projection in the prior local origin
+    prior_view: mat4x4<f32>, // previous billboard orientation
+    prior_wind: vec4<f32>,
+    prior_wind_phase: vec4<f32>,
+    prior_wind_paths: array<vec4<f32>, 4>,
+    prior_wind_flows: array<vec4<f32>, 4>,
+    temporal_upscale: u32, // reconstruct internal samples at the output grid
+    motion_active: u32,
+    temporal_weight: f32, // zero for a new sequence or camera cut
+    ray_history: u32, // one when the previous ray targets match this viewport
+    pixel_lights: u32,
+    optical_blend: u32,
+    fog_lamp_count: u32,
+    fog_lamps: array<Light,16>,
+    ray_light_count: u32, // includes the off-camera tail of the light buffer
+    reservoir_bank: u32, // 0 disabled, 1 or 2 current write bank
+    reservoir_seed: u32,
+    climate: vec4<f32>, // wetness, snow, puddles, seconds
+    immersion: vec4<f32>, // extinction and submerged fraction
+    water_tint: vec4<f32>, // inscatter and water level
+    display: vec4<f32>, // white / peak, peak / 80, UI / 80
+    optics: vec4<f32>, // distortion, glare, metering, curves enabled
+    tone_curve: array<vec4<f32>,17>,
+    fog_slots: array<vec4<u32>,4>, // four one-based shadow addresses per uniform row
+    iris: vec4<f32>, // blade count, rotation, roundness, horizontal squeeze
+    smoke_box: vec4<f32>,
+    smoke_side: u32,
+    ground_offset: u32, // end of the projector table in vec4s
+    ground_patch: vec4<f32>,
+    storms: array<vec4<f32>,4>,
+    precipitation: array<vec4<f32>,4>,
+    water_light: vec4<f32>, // caustic gain, rain intensity, puddle reflection gain
 };
 
 // A material's parameters: bind group 2.
 struct Material {
+    wind_bend: vec4<f32>, // constant sway, height bend, UV flutter, maximum displacement
     base_color: vec4<f32>,
-    emissive: vec4<f32>,       // rgb, w unused
+    emissive: vec4<f32>,       // rgb, w clearcoat
     params: vec4<f32>,         // metallic, roughness, normal scale, occlusion strength
-    alpha: vec4<f32>,          // x alpha cutoff, y XY normal (1 in game presets, 2 in all views)
+    alpha: vec4<f32>,          // x alpha cutoff, y XY normal (1 in game presets, 2 in all views), z mask 1 / blend -1, w glass IOR
+    scatter: vec4<f32>,        // wrapped diffuse strengths RGB, w maximum
+    transmission: vec4<f32>, // RGB absorption per metre, w slab thickness
+    surface: vec4<f32>,      // wetness, anisotropy, sheen, coating
+    subsurface: vec4<f32>,   // RGB diffusion distances, w maximum
+    uv_sets: vec4<u32>,        // x: UV1, y: virtual root, z: two-sided, w: packed coat (1), glass (2), strand (4), R8 coverage (8), iris recess in upper 16 bits
+    dielectric: vec4<f32>,     // RGB normal-incidence reflectance, transmission fraction
+    fibre: vec4<f32>,          // normalized sheen tint and roughness
+    coating: vec4<f32>,        // tangent rotation cos/sin, coat roughness, custom dielectric flag
 };
 
 // A BVH node of the ray-traced scene: a box, and either two children
@@ -85,6 +158,7 @@ struct RtInstance {
     inv2: vec4<f32>,
     offsets: vec4<u32>, // x first node, y first triangle
     albedo: vec4<f32>,
+    emission: vec4<f32>, // rgb emitted radiance, w metallic
 };
 
 // A meshlet of the cluster-culling pass, in its mesh's object space.
@@ -129,8 +203,17 @@ struct BloomPass {
 };
 
 // One shadow-map layer: bind group 1 of the shadow pass.
+struct CasterBlock {
+    // First input, lane count, batch output base, indirect record number.
+    span: vec4<u32>,
+    // Index count and first index, followed by padding.
+    draw: vec4<u32>,
+};
+
 struct ShadowPass {
     view_proj: mat4x4<f32>,
+    reach: vec4<f32>,
+    tile: vec4<f32>, // origin in pixels, page side (zero for a full map), atlas side
 };
 
 // Environment capture and filtering: bind group 0 of the env passes.
@@ -145,4 +228,34 @@ struct EnvPass {
 // Position of the first pixel copied to the surface.
 struct BlitPass {
     origin: vec4<f32>,
+};
+
+#ifdef SURFACE_DECALS
+// World-to-box rows, linear tint, angle ramp, receiver flag and channel bits.
+struct SurfaceBox {
+    region: vec4<f32>,
+    factors: vec4<f32>,
+    glow: vec4<f32>,
+    inv0: vec4<f32>,
+    inv1: vec4<f32>,
+    inv2: vec4<f32>,
+    tint: vec4<f32>,
+    params: vec4<f32>,
+};
+
+struct SurfaceDecals {
+    boxes: array<SurfaceBox, 8>,
+    count: u32,
+};
+#endif
+
+// A point light owns six consecutive virtual faces. Nonresident quadrants
+// have page zero. A repeated page number means a coarse full-face mapping.
+struct ShadowFace {
+    matrix: mat4x4<f32>,
+    params: vec4<f32>,
+    pages: vec4<u32>,
+};
+struct ShadowTable {
+    faces: array<ShadowFace,96>,
 };

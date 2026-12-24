@@ -24,12 +24,17 @@ const (
 
 // shared are the GPU objects every view and material uses.
 type shared struct {
+	smoke                                               smokeField
+	ground                                              groundField
+	airNoise                                            gfx.TextureID
 	joints                                              gfx.BufferID
 	skinGroup                                           gfx.BindGroupID
+	jointCap                                            uint32 // matrices that joints holds
 	matSampler, clampSampler, shadowSampler, envSampler gfx.SamplerID
 
 	white, whiteLinear, flatNormal gfx.TextureID // 1x1 material defaults
 	brdf                           gfx.TextureID // split-sum BRDF table
+	ltc                            gfx.BufferID  // LTC entries, projector maps, optional ground grid
 	shadowMap                      gfx.TextureID // 2D array: cascades, then spots
 
 	// Environment: cube arrays, cube 0 the sky and cube 1+i probe slot i.
@@ -51,17 +56,29 @@ type shared struct {
 	envIBL      *ibl.Map // immutable baked map in cube zero, or nil for procedural
 	envReady    bool     // cube zero and BRDF agree with the cached environment
 	envSky      gfx.Sky  // the sky captured
+	envFrame    uint64   // last submitted procedural cube
 }
 
 func (r *Renderer) createShared() error {
 	s := &r.shared
 	dev := r.dev
 	var err error
+	if err = s.smoke.init(r); err != nil {
+		return err
+	}
+	if r.cfg.TemporalAtmosphere {
+		if s.airNoise, err = dev.CreateTexture(&gfx.TextureDesc{Label: "atmosphere.noise", Width: noiseSize, Height: noiseSize, Format: gfx.FormatR8Unorm, Usage: gfx.TextureSampled | gfx.TextureCopyDst, Tag: gfx.MemTexture}); err != nil {
+			return err
+		}
+		if err = dev.WriteTexture(s.airNoise, 0, 0, blueNoise()); err != nil {
+			return err
+		}
+	}
 	for _, e := range []struct {
 		dst  *gfx.SamplerID
 		desc gfx.SamplerDesc
 	}{
-		{&s.matSampler, gfx.SamplerDesc{Label: "material", Filter: gfx.FilterLinear, MipFilter: gfx.FilterLinear, Address: gfx.AddressRepeat}},
+		{&s.matSampler, gfx.SamplerDesc{Label: "material", Anisotropy: r.cfg.MaterialAnisotropy, Filter: gfx.FilterLinear, MipFilter: gfx.FilterLinear, Address: gfx.AddressRepeat}},
 		{&s.clampSampler, gfx.SamplerDesc{Label: "clamp", Filter: gfx.FilterLinear, MipFilter: gfx.FilterLinear, Address: gfx.AddressClamp}},
 		// Reverse-Z: a receiver is lit when its depth is at least the
 		// caster's (see pbr.wgsl).
@@ -97,6 +114,20 @@ func (r *Renderer) createShared() error {
 	}
 	s.defaultBRDF = ibl.BRDFTable(ibl.BRDFSize)
 	if err = dev.WriteTexture(s.brdf, 0, 0, s.defaultBRDF); err != nil {
+		return err
+	}
+	ltc, err := appendProjectors(ltcCells(), r.cfg.Projectors)
+	if err != nil {
+		return err
+	}
+	if err = s.ground.init(r, len(ltc)); err != nil {
+		return err
+	}
+	if s.ltc, err = dev.CreateBuffer(&gfx.BufferDesc{Label: "ltc", Size: uint64(len(ltc) + len(s.ground.data)),
+		Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemProbe}); err != nil {
+		return err
+	}
+	if err = dev.WriteBuffer(s.ltc, 0, ltc); err != nil {
 		return err
 	}
 	if s.shadowMap, err = dev.CreateTexture(&gfx.TextureDesc{Label: "shadows", Width: r.cfg.ShadowSize, Height: r.cfg.ShadowSize,
@@ -160,7 +191,7 @@ func (r *Renderer) createShared() error {
 	if s.capShadowU, s.capShadowG, err = r.shadowUniform("capture.shadow"); err != nil {
 		return err
 	}
-	if err = s.capLights.create(dev, "capture"); err != nil {
+	if err = s.capLights.create(dev, "capture", r.cfg.LocalLights); err != nil {
 		return err
 	}
 	if s.capLitG, err = r.litGroup("capture", s.whiteLinear, &s.capLights, s.whiteLinear); err != nil {
@@ -194,6 +225,7 @@ func (r *Renderer) writeEnvUniforms(sky gfx.Sky) error {
 }
 
 func (s *shared) free(r *Renderer) {
+	s.smoke.free(r)
 	for _, id := range []gfx.SamplerID{s.matSampler, s.clampSampler, s.shadowSampler, s.envSampler} {
 		r.Defer(id.Resource())
 	}
@@ -205,10 +237,10 @@ func (s *shared) free(r *Renderer) {
 		r.Defer(s.capFrameG[f].Resource())
 		r.Defer(s.capFrameU[f].Resource())
 	}
-	for _, b := range []gfx.BufferID{s.joints, s.envSpecU, s.envIrrU, s.capShadowU} {
+	for _, b := range []gfx.BufferID{s.joints, s.ltc, s.envSpecU, s.envIrrU, s.capShadowU} {
 		r.Defer(b.Resource())
 	}
-	for _, t := range []gfx.TextureID{s.white, s.whiteLinear, s.flatNormal, s.brdf, s.shadowMap, s.envSpec, s.envIrr,
+	for _, t := range []gfx.TextureID{s.airNoise, s.white, s.whiteLinear, s.flatNormal, s.brdf, s.shadowMap, s.envSpec, s.envIrr,
 		s.capCube, s.capDepth, s.dummyCube} {
 		r.Defer(t.Resource())
 	}

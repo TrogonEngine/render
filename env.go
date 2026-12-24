@@ -14,10 +14,12 @@ import (
 // point in a room, prefiltered like the sky into its own cube of the
 // environment arrays, and box-projected when shading (§6 indoor lighting).
 type probe struct {
-	slot     uint32 // cube index in the environment arrays, 1..MaxProbes
-	pending  bool   // to be captured at the next frame that places it
-	captured bool
-	label    string
+	slot        uint32 // cube index in the environment arrays, 1..MaxProbes
+	pending     bool   // to be captured at the next frame that places it
+	captured    bool
+	lastCapture uint64  // successful submission number
+	sky         gfx.Sky // procedural lighting used by this capture
+	label       string
 }
 
 func probeHandle(id gfx.ProbeID) core.Handle[probe] { return core.Handle[probe](id) }
@@ -49,6 +51,7 @@ func (r *Renderer) CaptureProbe(id gfx.ProbeID) error {
 // DestroyProbe implements [gfx.Renderer]. Its cube is reused by the next
 // probe made.
 func (r *Renderer) DestroyProbe(id gfx.ProbeID) error {
+	r.invalidateResident()
 	if !r.probes.Remove(probeHandle(id)) {
 		return fmt.Errorf("%w: probe %x", gfx.ErrInvalidHandle, uint64(id))
 	}
@@ -90,6 +93,7 @@ type environmentCaptures struct {
 func (c environmentCaptures) finish(r *Renderer, err error) {
 	if c.sky {
 		if err == nil {
+			r.shared.envFrame = r.stats.Frames
 			r.stats.ProbeCaptures++
 		} else {
 			r.shared.envReady = false
@@ -97,6 +101,10 @@ func (c environmentCaptures) finish(r *Renderer, err error) {
 	}
 	if c.room != 0 {
 		if err == nil {
+			if pr, ok := r.probes.Get(probeHandle(c.room)); ok {
+				pr.lastCapture = r.stats.Frames
+				pr.sky = r.shared.envSky
+			}
 			r.stats.ProbeCaptures++
 		} else if pr, ok := r.probes.Get(probeHandle(c.room)); ok {
 			pr.pending, pr.captured = true, false
@@ -118,7 +126,10 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 	if asset == nil {
 		sky = skyOf(p)
 	}
-	if !s.envReady || asset != s.envIBL || sky != s.envSky {
+	period := uint64(p.Environment.SkyRefreshFrames)
+	animated := asset == nil && period > 1 && p.Environment.Daylight.SunRadius > 0
+	due := !animated || r.stats.Frames+1-s.envFrame >= period
+	if !s.envReady || asset != s.envIBL || sky != s.envSky && due {
 		switchingIBL := asset != nil || s.envIBL != nil
 		if asset != nil {
 			if err := r.uploadIBL(asset); err != nil {
@@ -142,7 +153,7 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 			captures.sky = true
 		}
 		for _, pr := range r.probes.All() {
-			if pr.captured {
+			if pr.captured && (switchingIBL || !animated) {
 				pr.pending = true
 				// Until each probe is recaptured use the new sky, not
 				// a reflection from a different HDR environment.
@@ -153,23 +164,58 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 		}
 		s.envReady, s.envSky, s.envIBL = true, sky, asset
 	}
+	// Explicit requests have priority. Otherwise refresh the most overdue
+	// room so that a fast probe cannot starve later placements.
+	selected, stale, live := -1, -1, -1
+	var overdue uint64
 	for i := range min(len(p.Probes), MaxProbes) {
 		pl := &p.Probes[i]
 		pr, ok := r.probes.Get(probeHandle(pl.Probe))
-		if !ok || !pr.pending {
+		if !ok {
 			continue
 		}
+		if pr.pending {
+			if selected < 0 {
+				selected = i
+			}
+			continue
+		}
+		// Mark every stale manual probe, including those beyond this
+		// frame's capture budget. Existing requests get first choice.
+		if pr.captured && pr.sky != s.envSky && (!animated || pl.RefreshFrames == 0) {
+			pr.pending = true
+			if stale < 0 {
+				stale = i
+			}
+			continue
+		}
+		elapsed := r.stats.Frames + 1 - pr.lastCapture
+		interval := uint64(pl.RefreshFrames)
+		if interval != 0 && elapsed >= interval && (live < 0 || elapsed-interval > overdue) {
+			live, overdue = i, elapsed-interval
+		}
+	}
+	if selected < 0 {
+		selected = stale
+	}
+	// A scheduled room can slip one frame to avoid filtering two cubes
+	// together. Never delay initial captures or explicit requests.
+	if selected < 0 && (!animated || !captures.sky || overdue > 0) {
+		selected = live
+	}
+	if selected >= 0 {
+		pl := &p.Probes[selected]
+		pr, _ := r.probes.Get(probeHandle(pl.Probe))
 		ok, err := r.captureProbe(p, pl, pr.slot)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			r.incomplete = true
-			continue
+			return nil
 		}
 		pr.pending, pr.captured = false, true
 		captures.room = pl.Probe
-		break // one probe a frame
 	}
 	return nil
 }
@@ -222,7 +268,7 @@ func (r *Renderer) ready(key gfx.PipelineKey) (id gfx.PipelineID, ok, failed boo
 	case pipeFailed:
 		return 0, false, true
 	}
-	if waitsForMorph(key) {
+	if waitsForMorph(key) || key.Features&(r.morphs.custom[key.Shader]<<1) != 0 {
 		r.cache.Request(key)
 		r.incomplete = true
 		return 0, false, false
@@ -354,16 +400,21 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		return false, nil
 	}
 	// Every pipeline the capture draws with must be ready first.
+	shadows := r.sunShadows(p)
 	for _, b := range r.batches {
 		m, msh, okm := r.batchObjects(b)
 		if !okm {
 			continue
 		}
-		if _, ok, failed := r.readyFor(msh.key(m.capture, b), b.mirrored); !ok && !failed {
-			return false, nil
+		if !m.blend {
+			if _, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored); !ok && !failed {
+				return false, nil
+			}
 		}
-		if _, ok, _ := r.ready(msh.key(shadowKey(m.mask), b)); !ok {
-			return false, nil
+		if shadows && !m.noCast {
+			if _, ok, failed := r.ready(r.meshKey(msh, m.casterKey(b.fading || r.cfg.VirtualSunShadows), b)); !ok && !failed {
+				return false, nil
+			}
 		}
 	}
 	errPipe, ok, _ := r.ready(errorKey(true))
@@ -373,11 +424,11 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 
 	s := &r.shared
 	c := &r.cmds
-	shadows := r.sunShadows(p)
 	var sunVP mgl32.Mat4
+	var radius float32
 	if shadows {
 		center := pl.BoxMin.Add(pl.BoxMax).Mul(0.5)
-		radius := pl.BoxMax.Sub(pl.BoxMin).Len()/2 + 1
+		radius = pl.BoxMax.Sub(pl.BoxMin).Len()/2 + 1
 		sunVP = sunMatrix(center, p.Sun.Direction.Normalize(), radius, float32(r.cfg.ShadowSize))
 		var sp gpuShadowPass
 		sp.ViewProj = sunVP
@@ -385,10 +436,13 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		if err := r.dev.WriteBuffer(s.capShadowU, 0, r.smallData[:gpuShadowPassSize]); err != nil {
 			return false, err
 		}
+		// The capture borrows the first sun cascade of the shared atlas.
+		r.shadowCache.layers[0].valid = false
+		clear(r.shadowCache.layers[sunPageStart : sunPageStart+4])
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: gfx.DepthAttachment{Target: s.shadowMap, Layer: 0}})
 		c.SetBindGroup(0, s.capFrameG[0])
 		c.SetBindGroup(1, s.capShadowG)
-		r.drawCasters(sunVP, mgl32.Vec4{})
+		r.drawCasters(sunVP, mgl32.Vec4{}, false)
 		c.EndPass()
 	}
 	// Every face shades the lights that reach the probe's box, brightest
@@ -403,7 +457,10 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			min(max(l.Position[1], pl.BoxMin[1]), pl.BoxMax[1]),
 			min(max(l.Position[2], pl.BoxMin[2]), pl.BoxMax[2]),
 		}
-		if n == MaxLights || near.Sub(l.Position).Len() > effectiveRange(l) {
+		if n == r.cfg.LocalLights {
+			break
+		}
+		if near.Sub(l.Position).Len() > effectiveRange(l) {
 			continue
 		}
 		lb.add(l, -1, clusterSpan{})
@@ -419,12 +476,14 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		f := &r.frame
 		*f = gpuFrame{}
 		r.fillCamera(p, cubeFace(pl.Position, face), proj, size, size, size, size)
+		frustum := cameraFrustum(f.ViewProj, false)
 		f.CameraPos[3] = 1 // capturing: shade with the sky, not probes
 		f.Counts[3] = uint32(r.cascades())
 		if shadows {
 			f.Cascades[0] = sunVP
 			f.CascadeSplits[0] = 1e9
-			f.CascadeTexel[0] = 2 * (pl.BoxMax.Sub(pl.BoxMin).Len()/2 + 1) / float32(r.cfg.ShadowSize)
+			f.CascadeTexel[0] = 2 * radius / float32(r.cfg.ShadowSize)
+			f.CascadeDepth[0] = 2*radius + shadowBackoff
 			f.Counts[1] = 1
 			f.SunDir[3] = 1
 		}
@@ -451,18 +510,21 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		c.Draw(3, 1, 0, 0)
 		for _, b := range r.batches {
 			m, msh, ok := r.batchObjects(b)
-			if !ok {
+			if !ok || m.blend || m.rigid && !r.batchIntersects(b, &frustum) {
 				continue
 			}
-			pipe, ok, failed := r.readyFor(msh.key(m.capture, b), b.mirrored)
+			pipe, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored)
 			if failed {
 				pipe, ok = errPipe, true // its winding may be wrong; it marks a failure
+				if msh.extra {
+					pipe, ok, _ = r.ready(msh.layout(errorKey(true)))
+				}
 			}
 			if !ok {
 				continue
 			}
 			c.SetPipeline(pipe)
-			c.SetBindGroup(2, m.group)
+			c.SetBindGroup(2, m.colorGroup(failed))
 			r.drawBatch(b, msh, drawDirect)
 		}
 		c.EndPass()

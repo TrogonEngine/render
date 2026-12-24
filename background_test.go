@@ -139,7 +139,7 @@ func TestBVHBuildsInBackground(t *testing.T) {
 		t.Errorf("settled at the first frame: the BVH did not wait")
 	}
 	t0 = time.Now()
-	newRTMesh(big, nil)
+	bvhJob{m: big}.build(nil)
 	build := time.Since(t0)
 	t.Logf("CreateMesh took %v; the BVH takes %v to build; settled after %d frames", took, build, frames)
 	if took > build/2 {
@@ -260,5 +260,25 @@ func TestCloseDuringPipelineBuild(t *testing.T) {
 	}
 	if stats := cache.Stats(); stats.Failed != 0 || stats.Pending != 0 || stats.Pipelines != 0 {
 		t.Fatalf("shutdown counted a build failure or left work: %+v %v", stats, cache.failed)
+	}
+}
+
+func TestDisableRayTracingSkipsMeshBuild(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{DisableRayTracing: true})
+	defer closeAll(t, r, dev)
+	if err := r.PrewarmBuiltins(); err != nil {
+		t.Fatal(err)
+	}
+	m, err := r.CreateMesh(cube())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := packet([]gfx.MeshID{m}, 2)
+	p.Environment.RayTracing = true
+	if err := r.Render(p); err != nil {
+		t.Fatal(err)
+	}
+	if r.rt.on || r.rt.bvh.pending() != 0 || len(r.rt.meshes) != 0 {
+		t.Fatal("ray tracing or mesh construction active on raster-only renderer")
 	}
 }

@@ -233,6 +233,13 @@ func bindingKind(m *Module, bd *Binding) (layout, handle string, err error) {
 		return "Type: gfx.BindingSampler", "gfx.SamplerID", nil
 	case t.Name == "sampler_comparison":
 		return "Type: gfx.BindingComparisonSampler", "gfx.SamplerID", nil
+	case t.Name == "texture_depth_multisampled_2d":
+		return "Type: gfx.BindingTexture, Sample: gfx.SampleDepth, View: gfx.TextureDim2D, Multisampled: true", "gfx.TextureID", nil
+	case t.Name == "texture_multisampled_2d":
+		if t.Elem == nil || t.Elem.Name != "f32" {
+			return "", "", fmt.Errorf("%s: only f32 textures are supported", t)
+		}
+		return "Type: gfx.BindingTexture, Sample: gfx.SampleUnfilterableFloat, View: gfx.TextureDim2D, Multisampled: true", "gfx.TextureID", nil
 	case views[t.Name] != "":
 		sample := "gfx.SampleFloat"
 		if strings.HasPrefix(t.Name, "texture_depth") {

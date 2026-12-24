@@ -3,6 +3,7 @@ package window
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,9 @@ func TestBeforeRun(t *testing.T) {
 	p := New(Config{Width: 320, Height: 200})
 	if !slices.Contains(p.Provides(), platform.CapWindow) || !slices.Contains(p.Provides(), gfx.CapSurface) {
 		t.Fatalf("Provides = %v", p.Provides())
+	}
+	if p.IsMaximized() {
+		t.Fatal("maximized before a window exists")
 	}
 	if h := p.Host(); h != nil {
 		t.Fatalf("Host before Run = %v, want nil", h)
@@ -157,10 +161,13 @@ func TestWindowBlocklist(t *testing.T) {
 }
 
 func TestWindowRequestsRendererFeatures(t *testing.T) {
-	want := gputypes.Features(gputypes.FeatureTextureCompressionBC) |
+	want := gputypes.Features(gputypes.FeatureTimestampQuery) |
+		gputypes.Features(gputypes.FeatureTextureCompressionBC) |
+		gputypes.Features(gputypes.FeatureTextureCompressionETC2) |
+		gputypes.Features(gputypes.FeatureTextureCompressionASTC) |
 		gputypes.Features(gputypes.FeatureFloat32Filterable) |
 		gputypes.Features(gputypes.FeatureIndirectFirstInstance) |
-		gputypes.Features(gputypes.FeatureMultiDrawIndirect)
+		gputypes.Features(gputypes.FeatureMultiDrawIndirect) | optionalRayQueries
 	if got := New(Config{}).gc.OptionalFeatures; got != want {
 		t.Fatalf("window request = %#x, want %#x", got, want)
 	}
@@ -171,5 +178,62 @@ func TestNoFocus(t *testing.T) {
 		if got := New(Config{NoFocus: no}).gc.NoFocus; got != no {
 			t.Errorf("NoFocus %v reached the window as %v", no, got)
 		}
+	}
+}
+
+func TestWindowDevicePreflight(t *testing.T) {
+	info := gputypes.AdapterInfo{Name: "test GPU", Backend: gputypes.BackendVulkan}
+	limits := gputypes.DefaultLimits()
+	limits.MaxNonSamplerBindings = 0 // extension, absent on some devices
+	p := New(Config{})
+	if err := p.preflight(info, limits); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.checkAdapter(); !errors.Is(err, gfx.ErrNoAdapter) {
+		t.Fatalf("missing window device: %v", err)
+	}
+
+	limits.MaxBindGroups = 3
+	limits.MinUniformBufferOffsetAlignment = 512
+	for _, tc := range []struct {
+		name              string
+		api               gpuapi.GraphicsAPI
+		disable, fallback bool
+	}{
+		{"auto", gpuapi.GraphicsAPIAuto, false, true},
+		{"explicit", gpuapi.GraphicsAPIVulkan, false, false},
+		{"strict", gpuapi.GraphicsAPIAuto, true, false},
+		{"software", gpuapi.GraphicsAPISoftware, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(Config{NoFallback: tc.disable})
+			p.gc.GraphicsAPI = tc.api
+			err := p.preflight(info, limits)
+			if !errors.Is(err, gfx.ErrUnsupported) || !strings.Contains(err.Error(), info.Name) ||
+				!strings.Contains(err.Error(), "MaxBindGroups") || !strings.Contains(err.Error(), "MinUniformBufferOffsetAlignment") {
+				t.Fatalf("missing device limit diagnostic: %v", err)
+			}
+			if p.canFallBack() != tc.fallback {
+				t.Fatalf("canFallBack = %t", p.canFallBack())
+			}
+		})
+	}
+	p.cfg.Blocklist = []gfx.DriverRule{{Adapter: info.Name, Reason: "test"}}
+	if err := p.preflight(info, limits); !errors.Is(err, gfx.ErrBlocked) {
+		t.Fatalf("expected driver diagnostic first: %v", err)
+	}
+	p.cfg.IgnoreBlocklist = true
+	if err := p.preflight(info, limits); !errors.Is(err, gfx.ErrUnsupported) {
+		t.Fatalf("ignoring driver rule hid limit failure: %v", err)
+	}
+}
+
+func TestFrameLimitDoesNotOcclude(t *testing.T) {
+	p := New(Config{})
+	p.maxFPS.Store(2)
+	now := time.Now()
+	p.noteDraw(now, true)
+	if p.drawStale(now.Add(time.Second/2)) || !p.drawStale(now.Add(time.Second)) {
+		t.Fatal("expected one frame period in addition to the stale draw timeout")
 	}
 }

@@ -10,7 +10,9 @@ import (
 
 // shadowLayers is the number of layers of the shadow atlas: the sun's
 // cascades, then the shadowed spot lights.
-func (r *Renderer) shadowLayers() uint32 { return uint32(r.cfg.Cascades) + MaxShadowSlots }
+func (r *Renderer) shadowLayers() uint32 {
+	return uint32(r.cfg.Cascades + r.cfg.LocalShadowLayers)
+}
 
 // Render targets are sized in buckets (§15.11, edge case 129: a resize
 // storm or a dock splitter dragged). A view's targets (its output, HDR
@@ -49,8 +51,13 @@ const DefaultTargetBucket = 64
 // its targets shrink to a smaller bucket: half a second at 60 Hz.
 const shrinkFrames = 30
 
-// roundUp returns v rounded up to a multiple of step.
-func roundUp(v, step uint32) uint32 { return (v + step - 1) / step * step }
+// Round up without wrapping, stopping at the device's last usable pixel.
+// An oversized request is left intact for checkViewLimits to diagnose.
+func (r *Renderer) bucketSize(v uint32) uint32 {
+	step := uint64(r.cfg.TargetBucket)
+	n := (uint64(v) + step - 1) / step * step
+	return uint32(max(uint64(v), min(n, r.limits.MaxTextureDimension2D, 1<<32-1)))
+}
 
 // bucketFor returns the size to allocate the targets of t at for a view
 // of w by h pixels this frame, and whether they must be reallocated (see
@@ -61,12 +68,12 @@ func (r *Renderer) bucketFor(t *viewTargets, w, h uint32) (bw, bh uint32, reallo
 	} else {
 		t.held = 0
 	}
-	step := r.cfg.TargetBucket
-	bw, bh = roundUp(w, step), roundUp(h, step)
+	step := uint64(r.cfg.TargetBucket)
+	bw, bh = r.bucketSize(w), r.bucketSize(h)
 	switch {
 	case t.nativeBW == 0 || w > t.nativeBW || h > t.nativeBH:
 		return bw, bh, true // nothing yet, or growing: now
-	case t.nativeBW > bw+step || t.nativeBH > bh+step:
+	case uint64(t.nativeBW) > uint64(bw)+step || uint64(t.nativeBH) > uint64(bh)+step:
 		// More than a bucket too large: shrink once the size settles.
 		if t.held >= shrinkFrames {
 			return bw, bh, true
@@ -78,7 +85,15 @@ func (r *Renderer) bucketFor(t *viewTargets, w, h uint32) (bw, bh uint32, reallo
 // viewTargets are the GPU objects of one view slot. A surface slot borrows
 // its output from the window for one frame.
 type viewTargets struct {
+	effects            effectBuffers
+	feedbackFrame      uint64
+	feedbackKey        feedbackKey
+	taa                temporalTargets
+	edges              edgeTargets
+	volume             volumeTargets
+	history            lensHistory
 	msColor, msDepth   gfx.TextureID
+	airSamples         gfx.BindGroupID
 	nativeW, nativeH   uint32 // output viewport
 	nativeBW, nativeBH uint32 // output allocation bucket
 	w, h               uint32 // the view's size: the part of the targets drawn
@@ -118,14 +133,22 @@ type viewTargets struct {
 	bloomN     int
 	bloomOn    bool
 
-	uniform    gfx.BufferID
-	frameGroup gfx.BindGroupID
-	litGroup   gfx.BindGroupID // shadow map, environment, BRDF, AO
-	aoGroup    gfx.BindGroupID // scene depth
-	hudGroup   gfx.BindGroupID
-	postGroup  gfx.BindGroupID // HDR colour
-	decalGroup gfx.BindGroupID // scene depth
-	lens       lensTargets
+	uniform          gfx.BufferID
+	frameGroup       gfx.BindGroupID
+	optical          gfx.TextureID
+	opticalGroup     gfx.BindGroupID
+	refraction       gfx.TextureID
+	refractGroup     gfx.BindGroupID
+	transparentGroup gfx.BindGroupID // borrowed from litGroup or refractGroup
+	waterLights      *lightBuffers
+	waterGroup       gfx.BindGroupID
+	litGroup         gfx.BindGroupID // shadow map, environment, BRDF, AO
+	aoGroup          gfx.BindGroupID // scene depth
+	hudGroup         gfx.BindGroupID
+	postGroup        gfx.BindGroupID // HDR colour
+	decalGroup       gfx.BindGroupID // scene depth
+	receivers        receiverTargets
+	lens             lensTargets
 
 	// The lights and their clusters.
 	lb lightBuffers
@@ -134,34 +157,61 @@ type viewTargets struct {
 	// resolve into, and the groups.
 	rtOut     gfx.BufferID
 	rtRefl    gfx.TextureID
-	rtTrace   gfx.BindGroupID
+	rtTrace   [2]rayTraceGroup
 	rtResolve gfx.BindGroupID
-	rtGen     uint64
-	rtOn      bool
+
+	rtOn     bool
+	indirect pixelGITargets
 
 	occ occlusionTargets // the depth pyramid and last frame's visible meshlets
 
 	// Shadow maps: one uniform and group per atlas layer.
-	shadowU []gfx.BufferID
-	shadowG []gfx.BindGroupID
+	instanceGroup gfx.BindGroupID
+	mixed         mixedBuffers
+	casterGroups  []gfx.BindGroupID
+	shadowU       []gfx.BufferID
+	shadowG       []gfx.BindGroupID
 
 	// This frame's shadow casters.
 	cascades int
-	slots    int // shadow slots of point and spot lights
-	shadowVP [maxCascades + MaxShadowSlots]mgl32.Mat4
+	slots    int                 // local layers used in this view
+	pages    [maxShadowPages]int // physical layer per request in virtual mode
+	shadowVP [maxShadowProjections]mgl32.Mat4
 	// shadowReach is each light layer's light position and range (zero
 	// for a cascade): a caster beyond it cannot shade what the light lights.
-	shadowReach [maxCascades + MaxShadowSlots]mgl32.Vec4
-	// viewPlanes are the view's side (and finite far) planes: a batch with
-	// no instance inside them is not drawn in the view's own passes.
-	viewPlanes casterFrustum
-	viewNear   mgl32.Vec4 // and its near plane
-	aoOn       bool
+	shadowReach [maxShadowProjections]mgl32.Vec4
+	// Shared by the depth, opaque and decal passes for this view.
+	frustum instanceCamera
+	aoOn    bool
+
+	// Soft particles: the opaque scene's view distance (particle_depth.wgsl),
+	// copied this frame when softOK, and its group 3 of the particle
+	// pipelines, made for the looks buffer of generation softGen.
+	softDist  gfx.TextureID
+	softGroup gfx.BindGroupID
+	softGen   uint32
+	softOK    bool
 
 	// Light selection history, for hysteresis: the frame each packet
 	// light index was last shaded in this view.
-	picked []uint64
-	frames uint64
+	picked, favored []uint64
+	frames          uint64
+}
+
+// Check the destination even if tracing or culling was just enabled
+// inside an existing bucket. Never discard a good target on a limit error.
+func (r *Renderer) planTargets(i int, t *viewTargets, w, h uint32, surface bool) (uint32, uint32, bool, error) {
+	bw, bh, realloc := r.bucketFor(t, w, h)
+	if t.surface != surface {
+		bw, bh, realloc = r.bucketSize(w), r.bucketSize(h), true
+	}
+	err := r.checkViewLimits(i, bw, bh)
+	if err != nil && (bw != w || bh != h) {
+		// The requested pixels may fit even when the bucket does not.
+		// This includes a large raster view shrinking as tracing starts.
+		return w, h, true, r.checkViewLimits(i, w, h)
+	}
+	return bw, bh, realloc, err
 }
 
 // viewTargets returns view slot i's targets for an offscreen view of w by
@@ -172,20 +222,21 @@ func (r *Renderer) viewTargets(i int, w, h uint32) (*viewTargets, error) {
 		return nil, fmt.Errorf("render: view %d has size %dx%d", i, w, h)
 	}
 	t := r.slot(i)
-	if t.surface {
-		r.freeTargets(t, true)
+	bw, bh, realloc, err := r.planTargets(i, t, w, h, false)
+	if err != nil {
+		return nil, err
 	}
-	if bw, bh, realloc := r.bucketFor(t, w, h); realloc {
+	if realloc {
 		r.freeTargets(t, true)
-		var err error
 		label := fmt.Sprintf("view%d", i)
-		usage := gfx.TextureRenderTarget | gfx.TextureCopySrc
+		usage := gfx.TextureRenderTarget | gfx.TextureCopySrc | gfx.TextureSampled // passes after tone mapping may read it
 		if t.out, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".color", Width: bw, Height: bh,
 			Format: r.cfg.ColorFormat, Usage: usage, Tag: gfx.MemRenderTarget}); err != nil {
 			return nil, err
 		}
 		t.outFormat = r.cfg.ColorFormat
 		if err := r.ensureTargets(t, label, bw, bh); err != nil {
+			r.freeTargets(t, false)
 			return nil, err
 		}
 	}
@@ -209,15 +260,22 @@ func (r *Renderer) surfaceTargets(i int, st gfx.SurfaceTexture, v *gfx.View) (*v
 		w, h = v.Width, v.Height
 	}
 	t := r.slot(i)
-	if !t.surface {
-		r.freeTargets(t, true)
+	bw, bh, realloc, err := r.planTargets(i, t, w, h, true)
+	if err != nil {
+		return nil, err
 	}
 	label := func() string { return fmt.Sprintf("view%d.surface", i) } // only when creating
-	if bw, bh, realloc := r.bucketFor(t, w, h); realloc {
+	if realloc {
 		r.freeTargets(t, true)
 		t.surface = true
 		if err := r.ensureTargets(t, label(), bw, bh); err != nil {
+			r.freeTargets(t, false)
 			return nil, err
+		}
+	}
+	if st.Format == gfx.FormatRGB10A2Unorm {
+		if hdr, ok := r.dev.(interface{ SetHDR10Peak(float32) }); ok {
+			hdr.SetHDR10Peak(r.cfg.Display.Peak)
 		}
 	}
 	t.out, t.outFormat, t.swap = st.Texture, st.Format, 0 // borrowed for this frame
@@ -253,7 +311,7 @@ func (r *Renderer) surfaceTargets(i int, st gfx.SurfaceTexture, v *gfx.View) (*v
 		r.freeCopy(t)
 	}
 	if r.hud.scale > 0 && t.hudGroup == 0 {
-		pb := postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: r.hud.texture, AutoExposure: r.shared.white}
+		pb := r.postBindings(t, r.hud.texture)
 		group, err := r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label() + ".hud", Layout: r.lay.postPass, Entries: pb.entries()})
 		if err != nil {
 			return nil, err
@@ -329,10 +387,12 @@ func (r *Renderer) useSize(t *viewTargets, w, h uint32) error {
 	if t.sized == [2]uint32{w, h} {
 		return nil
 	}
-	t.sized = [2]uint32{w, h}
 	if !r.builtins || len(t.bloom) == 0 {
 		return nil
 	}
+	// A failed uniform upload must be retried, including a resize back
+	// to the previous size when only some steps were written.
+	t.sized = [2]uint32{}
 	t.bloomN = r.bloomLevels(w, h, &t.bloomUsed)
 	step := func(u gfx.BufferID, src, srcTex, out [2]uint32) error {
 		g := gpuBloomPass{
@@ -357,6 +417,7 @@ func (r *Renderer) useSize(t *viewTargets, w, h uint32) error {
 			}
 		}
 	}
+	t.sized = [2]uint32{w, h}
 	return nil
 }
 
@@ -365,6 +426,11 @@ func (r *Renderer) useSize(t *viewTargets, w, h uint32) error {
 func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) error {
 	if w == 0 || h == 0 {
 		return fmt.Errorf("render: %s has size %dx%d", label, w, h)
+	}
+	if r.sceneScale() == 2 {
+		if limit := r.dev.Caps().Limits.MaxTextureDimension2D; limit > 0 && uint64(max(w, h))*2 > limit {
+			return fmt.Errorf("render: supersampled %s bucket %dx%d exceeds texture limit %d", label, uint64(w)*2, uint64(h)*2, limit)
+		}
 	}
 	t.nativeBW, t.nativeBH = w, h
 	w, h = r.internalSize(w, h)
@@ -394,6 +460,10 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	}
 	rt := gfx.TextureRenderTarget | gfx.TextureSampled
 	if r.msaa() {
+		usage := gfx.TextureRenderTarget
+		if r.sampleAtmosphere() {
+			usage |= gfx.TextureSampled
+		}
 		for _, att := range [...]struct {
 			target *gfx.TextureID
 			format gfx.TextureFormat
@@ -401,14 +471,21 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		}{
 			{&t.msColor, hdrFormat, ".msColor"}, {&t.msDepth, gfx.DepthFormatDefault, ".msDepth"},
 		} {
-			*att.target, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + att.name, Width: w, Height: h, Format: att.format, Usage: gfx.TextureRenderTarget, SampleCount: 4, Tag: gfx.MemRenderTarget})
+			*att.target, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + att.name, Width: w, Height: h, Format: att.format, Usage: usage, SampleCount: 4, Tag: gfx.MemRenderTarget})
+			if err != nil {
+				return err
+			}
+		}
+		if r.sampleAtmosphere() {
+			samples := airSamplesBindings{AirDepth: t.msDepth, AirColor: t.msColor}
+			t.airSamples, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".airSamples", Layout: r.lay.airSamples, Entries: samples.entries()})
 			if err != nil {
 				return err
 			}
 		}
 	}
 	if t.hdr, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".hdr", Width: w, Height: h,
-		Format: hdrFormat, Usage: rt, Tag: gfx.MemRenderTarget}); err != nil {
+		Format: hdrFormat, Usage: rt | gfx.TextureCopySrc, Tag: gfx.MemRenderTarget}); err != nil {
 		return err
 	}
 	if t.ao, err = r.dev.CreateTexture(&gfx.TextureDesc{Label: label + ".ao", Width: w, Height: h,
@@ -419,11 +496,11 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		Format: hdrFormat, Usage: rt, Tag: gfx.MemRenderTarget}); err != nil {
 		return err
 	}
-	if err := r.rtTargets(t, label); err != nil {
-		return err
-	}
 	if t.lb.lights == 0 {
-		if err := t.lb.create(r.dev, label); err != nil {
+		if err := t.lb.create(r.dev, label, r.cfg.LocalLights); err != nil {
+			return err
+		}
+		if err := t.lb.enableGPU(r); err != nil {
 			return err
 		}
 	}
@@ -435,7 +512,7 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 		Entries: ab.entries()}); err != nil {
 		return err
 	}
-	db := decalPassBindings{DecalDepth: t.depth}
+	db := decalPassBindings{DecalDepth: t.depth, ReceiverDepth: t.depth}
 	if t.decalGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".decals", Layout: r.lay.decalPass,
 		Entries: db.entries()}); err != nil {
 		return err
@@ -443,13 +520,22 @@ func (r *Renderer) ensureTargets(t *viewTargets, label string, w, h uint32) erro
 	if err := r.bloomTargets(t, label, w, h); err != nil {
 		return err
 	}
-	pb := postPassBindings{Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: r.shared.white, AutoExposure: r.shared.white}
+	pb := r.postBindings(t, r.shared.white)
+	if r.shared.airNoise != 0 {
+		pb.AirBuffer = r.shared.airNoise
+	}
 	if t.postGroup, err = r.dev.CreateBindGroup(&gfx.BindGroupDesc{Label: label + ".post", Layout: r.lay.postPass,
 		Entries: pb.entries()}); err != nil {
 		return err
 	}
 	if len(t.shadowU) == 0 {
 		n := r.shadowLayers()
+		if r.cfg.VirtualShadows {
+			n = uint32(r.cfg.Cascades + 4*r.cfg.LocalShadowLayers)
+		}
+		if r.cfg.VirtualSunShadows {
+			n = uint32(sunPageStart + 4*r.cfg.Cascades)
+		}
 		t.shadowU = make([]gfx.BufferID, n)
 		t.shadowG = make([]gfx.BindGroupID, n)
 		for k := range n {
@@ -482,11 +568,12 @@ func (r *Renderer) shadowUniform(label string) (gfx.BufferID, gfx.BindGroupID, e
 func (r *Renderer) litGroup(label string, ao gfx.TextureID, lights *lightBuffers, refl gfx.TextureID) (gfx.BindGroupID, error) {
 	s := &r.shared
 	lb := litPassBindings{
-		ShadowMap: s.shadowMap, ShadowSampler: s.shadowSampler,
+		ShadowTable: lights.shadowTable,
+		ShadowMap:   s.shadowMap, ShadowSampler: s.shadowSampler,
 		EnvSpecular: s.envSpec, EnvIrradiance: s.envIrr, BrdfLut: s.brdf,
 		AoMap: ao, ClampSampler: s.clampSampler,
 		Lights: lights.lights, Clusters: lights.clusters, LightIndex: lights.indices,
-		RtReflections: refl,
+		RtReflections: refl, LtcTable: s.ltc,
 	}
 	var err error
 	if lb.GiProbes, err = r.giBuffer(); err != nil {
@@ -501,12 +588,26 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	if t.out != 0 && !t.surface {
 		r.Defer(t.out.Resource())
 	}
+	t.effects.free(r)
+	t.receivers.release(r)
+	r.Defer(t.waterGroup.Resource())
+	t.waterGroup = 0
+	if t.waterLights != nil {
+		t.waterLights.free(r)
+		t.waterLights = nil
+	}
+	t.taa.release(r)
+	t.edges.release(r)
+	t.volume.release(r)
+	r.Defer(t.airSamples.Resource())
+	t.airSamples = 0
 	t.surface = false
-	for _, id := range []*gfx.TextureID{&t.msColor, &t.msDepth, &t.hdr, &t.depth, &t.ao, &t.rtRefl} {
+	for _, id := range []*gfx.TextureID{&t.msColor, &t.msDepth, &t.hdr, &t.depth, &t.ao, &t.rtRefl, &t.refraction, &t.optical, &t.softDist} {
 		r.Defer(id.Resource())
 		*id = 0
 	}
-	for _, g := range []*gfx.BindGroupID{&t.litGroup, &t.aoGroup, &t.postGroup, &t.hudGroup, &t.decalGroup, &t.rtTrace, &t.rtResolve} {
+	t.softOK = false
+	for _, g := range []*gfx.BindGroupID{&t.litGroup, &t.refractGroup, &t.opticalGroup, &t.aoGroup, &t.postGroup, &t.hudGroup, &t.decalGroup, &t.rtTrace[0].id, &t.rtTrace[1].id, &t.rtResolve, &t.softGroup} {
 		r.Defer(g.Resource())
 		*g = 0
 	}
@@ -521,6 +622,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	}
 	t.bloom, t.bloomDownU, t.bloomUpU = t.bloom[:0], t.bloomDownU[:0], t.bloomUpU[:0]
 	t.bloomDown, t.bloomUp, t.bloomN = t.bloomDown[:0], t.bloomUp[:0], 0
+	t.indirect.free(r)
 	if t.rtOut != 0 {
 		r.Defer(t.rtOut.Resource())
 		t.rtOut = 0
@@ -538,6 +640,9 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	r.Defer(t.frameGroup.Resource())
 	r.Defer(t.uniform.Resource())
 	t.frameGroup, t.uniform = 0, 0
+	t.freeInstanceGroup(r)
+	t.mixed.free(r)
+	t.freeCasterGroups(r)
 	for k := range t.shadowU {
 		r.Defer(t.shadowG[k].Resource())
 		r.Defer(t.shadowU[k].Resource())
@@ -615,6 +720,19 @@ func (r *Renderer) bloomTargets(t *viewTargets, label string, w, h uint32) error
 }
 
 func (r *Renderer) internalSize(w, h uint32) (uint32, uint32) {
-	quarters := uint32(r.sceneScale() * 4)
-	return (w*quarters + 3) / 4, (h*quarters + 3) / 4
+	return internalSizeAtScale(w, h, r.sceneScale())
+}
+
+func internalSizeAtScale(w, h uint32, scale float32) (uint32, uint32) {
+	quarters := uint64(scale * 4)
+	return uint32((uint64(w)*quarters + 3) / 4), uint32((uint64(h)*quarters + 3) / 4)
+}
+
+func (r *Renderer) postBindings(t *viewTargets, prompt gfx.TextureID) postPassBindings {
+	smoke := r.shared.smoke.buffer[0]
+	if smoke == 0 {
+		smoke = r.shared.ltc
+	}
+	return postPassBindings{SmokeVolume: smoke, Hdr: t.hdr, Bloom: t.bloom[0], PostSampler: r.shared.clampSampler, Prompt: prompt,
+		AutoExposure: r.shared.white, AirBuffer: r.shared.white, FogDepth: t.depth, FogShadows: r.shared.shadowMap, FogCompare: r.shared.shadowSampler}
 }

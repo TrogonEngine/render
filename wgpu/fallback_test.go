@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/internal/gpulimits"
 )
 
 // TestOpenFallsBackToSoftware: with no backend chosen, a primary backend
@@ -96,5 +97,31 @@ func TestBlockedDriverFallsBack(t *testing.T) {
 	defer ok.Close()
 	if got := ok.Caps().Backend; got != primary {
 		t.Fatalf("IgnoreBlocklist opened %s, want %s", got, primary)
+	}
+}
+
+func TestGrantedLimitsFallback(t *testing.T) {
+	limits := gfx.BaselineLimits()
+	limits.MaxStorageBuffersPerShaderStage--
+	reason := gpulimits.CheckBaseline("limited GPU", limits)
+	if !errors.Is(reason, gfx.ErrUnsupported) {
+		t.Fatal(reason)
+	}
+	for _, cfg := range []Config{{Backend: gfx.BackendVulkan, NoFallback: true}, {Backend: gfx.BackendSoftware}} {
+		if d, err := softwareFallback(cfg, reason); d != nil || err != reason {
+			t.Fatalf("unexpected retry for %+v: %v", cfg, err)
+		}
+	}
+	cfg := Config{Backend: gfx.BackendVulkan}
+	if d, err := softwareFallback(cfg, gfx.ErrDeviceLost); d != nil || err != gfx.ErrDeviceLost {
+		t.Fatal("masked unrelated error", err)
+	}
+	d, err := softwareFallback(cfg, reason)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if d.Caps().Backend != gfx.BackendSoftware || d.FellBack() != reason {
+		t.Fatal("missing fallback reason", d.FellBack())
 	}
 }

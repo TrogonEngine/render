@@ -58,6 +58,14 @@ func (r *Renderer) SetResolutionScale(scale float32) error {
 	if err := r.optionAllowed("resolution scale"); err != nil {
 		return err
 	}
+	if r.fsr() {
+		cfg := r.cfg
+		cfg.ResolutionScale = scale
+		if err := cfg.validateUpscaler(); err != nil {
+			return err
+		}
+		scale = cfg.ResolutionScale
+	}
 	auto := scale == 0
 	switch scale {
 	case 0:
@@ -103,6 +111,7 @@ func (r *Renderer) setOptions(o playerOptions) {
 
 // invalidate makes the next frame draw from scratch.
 func (r *Renderer) invalidate() {
+	r.invalidateResident()
 	r.ctx.Packet = nil
 	r.drawn = false
 }
@@ -120,4 +129,84 @@ func (r *Renderer) scalable() error {
 
 func (r *Renderer) exposure(p *gfx.FramePacket) float32 {
 	return orOne(p.Environment.Exposure) * orOne(r.opts.gain)
+}
+
+// SceneOptions are the live viewport and player controls for scene reuse.
+type SceneOptions struct {
+	OrderIndependentTransparency                   bool
+	PixelLights                                    int
+	GPUInstances, AdaptiveInstances                bool
+	GPUClusters, VirtualShadows, VirtualSunShadows bool
+	GPUShadowCulling, GPUShadowInvalidation        bool
+	RedrawOnChange                                 bool
+}
+
+// SceneOptions extracts the settings that can change between frames.
+func (c Config) SceneOptions() SceneOptions {
+	return SceneOptions{OrderIndependentTransparency: c.OrderIndependentTransparency, PixelLights: c.PixelLights,
+		GPUInstances: c.GPUInstances, AdaptiveInstances: c.AdaptiveInstances,
+		GPUClusters: c.GPUClusters, VirtualShadows: c.VirtualShadows, VirtualSunShadows: c.VirtualSunShadows,
+		GPUShadowCulling: c.GPUShadowCulling, GPUShadowInvalidation: c.GPUShadowInvalidation,
+		RedrawOnChange: c.RedrawOnChange,
+	}
+}
+
+func (r *Renderer) SceneOptions() SceneOptions { return r.cfg.SceneOptions() }
+
+// SetSceneOptions replaces only resources whose binding or usage changes.
+// Existing meshes, materials and the device remain live.
+func (r *Renderer) SetSceneOptions(o SceneOptions) error {
+	if err := r.optionAllowed("scene settings"); err != nil {
+		return err
+	}
+	if r.cfg.ShadowSize < 2 {
+		o.VirtualShadows = false
+	}
+	if r.cfg.ShadowSize%2 != 0 {
+		o.VirtualSunShadows = false
+	}
+	if o.PixelLights < 0 || o.PixelLights > MaxLights {
+		return fmt.Errorf("render: invalid PixelLights %d", o.PixelLights)
+	}
+	old := r.SceneOptions()
+	if old == o {
+		return nil
+	}
+	if old.OrderIndependentTransparency != o.OrderIndependentTransparency || old.PixelLights != o.PixelLights || old.VirtualSunShadows != o.VirtualSunShadows || old.VirtualShadows != o.VirtualShadows || old.GPUClusters != o.GPUClusters {
+		for i := range r.views {
+			r.freeTargets(&r.views[i], false)
+		}
+		r.views = r.views[:0]
+		r.virtual = virtualShadow{}
+	}
+	if old.GPUInstances != o.GPUInstances || old.AdaptiveInstances != o.AdaptiveInstances || old.GPUShadowCulling != o.GPUShadowCulling {
+		r.resident.free(r)
+		r.gpuCasters.free(r)
+		r.resident = residentInstances{}
+		// A vertex-only buffer cannot be rebound as a storage buffer.
+		r.Defer(r.instBuf.Resource())
+		r.instBuf, r.instCap, r.instValid = 0, 0, 0
+	} else if old.GPUShadowInvalidation != o.GPUShadowInvalidation {
+		r.gpuCasters.pages.free(r)
+	}
+	r.cfg.GPUInstances, r.cfg.AdaptiveInstances = o.GPUInstances, o.AdaptiveInstances
+	r.cfg.PixelLights = o.PixelLights
+	r.cfg.OrderIndependentTransparency = o.OrderIndependentTransparency
+	if o.OrderIndependentTransparency {
+		r.cache.Request(r.sceneKey(opticalKey(), false))
+	}
+	r.cfg.VirtualSunShadows = o.VirtualSunShadows
+	r.cfg.GPUClusters, r.cfg.VirtualShadows = o.GPUClusters, o.VirtualShadows
+	r.cfg.GPUShadowCulling, r.cfg.GPUShadowInvalidation = o.GPUShadowCulling, o.GPUShadowInvalidation
+	r.cfg.RedrawOnChange = o.RedrawOnChange
+	if o.VirtualShadows || o.VirtualSunShadows || o.GPUShadowInvalidation {
+		r.cache.Request(shadowClearKey())
+	}
+	if !o.RedrawOnChange {
+		r.scenes = sceneState{}
+	}
+	r.shadowCache.invalidate()
+	r.shadowCache.enabled = false
+	r.invalidate()
+	return nil
 }

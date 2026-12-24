@@ -1,10 +1,12 @@
+#include "reflection_direction.wgsl"
 // Real-time ray tracing (god3.rt_trace, decision 0017): a compute shader
 // traces each pixel's rays through a two-level BVH of the scene (a BVH per
 // mesh in object space, and one over the frame's instances) and writes
-// three words per cell of a half-resolution grid to rt_out:
+// three resolve words per half-resolution cell, followed optionally by two
+// reservoir banks in rt_out:
 //
-//	0: pack4x8unorm(ambient occlusion, sun visibility, 0, 1)
-//	1, 2: the mirror reflection's radiance (rgb) and 1 if it hit, as
+//	0: pack4x8unorm(ambient occlusion, sun visibility, encoded normal.xy)
+//	1, 2: premultiplied reflected radiance and coverage, as
 //	      pack2x16float pairs; 0 alpha means the sky (use the IBL)
 //
 // The resolve passes filter the noisy AO and shadow words over 5x5 pixels
@@ -13,11 +15,14 @@
 // Positions and normals come from the depth prepass, like SSAO.
 #include "frame.wgsl"
 #include "rt_compute.wgsl"
+#include "irradiance.wgsl"
+#include "cloud_shadow.wgsl"
 
 const RT_STACK: u32 = 32u;
 const BOX_MISS: f32 = 3.0e38;
 const RT_FAR: f32 = 1e4;
 const AO_REACH: f32 = 1.0;
+const AO_RAYS: u32 = 2u;
 
 struct Hit {
     t: f32,
@@ -27,6 +32,24 @@ struct Hit {
     uv: vec2<f32>, // barycentrics of corners 1 and 2
 };
 
+#ifdef NATIVE_RAYS
+// All geometry is opaque triangles. The native scene keeps the same
+// primitive order and instance records as the portable traversal.
+fn raw_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32, any: bool) -> Hit {
+    if (tmax <= 0.00001) { return Hit(tmax, 0u, 0u, false, vec2<f32>(0.0)); }
+    var query: ray_query;
+    // Terminate on the first hit for shadow and visibility rays.
+    let flags = select(0u, 4u, any);
+    rayQueryInitialize(&query, ray_scene, RayDesc(flags, 255u, 0.00001, tmax, o, d));
+    while (rayQueryProceed(&query)) {}
+    let result = rayQueryGetCommittedIntersection(&query);
+    if (result.kind != 1u) {
+        return Hit(tmax, 0u, 0u, false, vec2<f32>(0.0));
+    }
+    let id = result.instance_custom_data;
+    return Hit(result.t, id, rt_instances[id].offsets.y + result.primitive_index, true, result.barycentrics);
+}
+#else
 // The distance at which o + t d enters the box, or BOX_MISS.
 fn box_t(bmin: vec3<f32>, bmax: vec3<f32>, o: vec3<f32>, inv: vec3<f32>, tmax: f32) -> f32 {
     let a = (bmin - o) * inv;
@@ -74,7 +97,7 @@ fn tlas_or_blas(blas: bool, i: u32) -> BvhNode {
 // instance, whose BVH is walked in its object space (t is the same there)
 // until the stack drops back to where it was entered. Children are tested
 // at their parent and the nearer is visited first.
-fn trace(o: vec3<f32>, d: vec3<f32>, tmax: f32, any: bool) -> Hit {
+fn raw_trace(o: vec3<f32>, d: vec3<f32>, tmax: f32, any: bool) -> Hit {
     var best = Hit(tmax, 0u, 0u, false, vec2<f32>(0.0));
     let inv_d = 1.0 / d;
     if (arrayLength(&tlas_nodes) == 0u || box_t(tlas_nodes[0].bmin, tlas_nodes[0].bmax, o, inv_d, tmax) == BOX_MISS) {
@@ -168,6 +191,81 @@ fn trace(o: vec3<f32>, d: vec3<f32>, tmax: f32, any: bool) -> Hit {
     return best;
 }
 
+#endif
+
+// Nearest geometric hits use the same primitive order in both backends.
+// Resolve the material after traversal, advancing through rejected layers.
+fn alpha_texel(start: u32, size: vec2<i32>, p: vec2<i32>) -> f32 {
+    let q = (p + size) % size;
+    let i = u32(q.y * size.x + q.x);
+    let word = rt_coverage[start + i / 4u];
+    return f32((word >> ((i & 3u) * 8u)) & 255u) / 255.0;
+}
+
+fn corner_uv(index: u32) -> vec2<f32> {
+    return vec2<f32>(bitcast<f32>(rt_coverage[index]), bitcast<f32>(rt_coverage[index + 1u]));
+}
+
+#include "rt_surface.wgsl"
+
+// x is opacity, y is negative for a forward-blended surface.
+fn hit_coverage(h: Hit) -> vec2<f32> {
+    let offsets = rt_instances[h.inst].offsets;
+    let header = offsets.w;
+    if (header == 0u) { return vec2<f32>(1.0, 0.0); }
+    let cutoff = bitcast<f32>(rt_coverage[header]);
+    let start = rt_coverage[header + 2u];
+    var a = bitcast<f32>(offsets.z) * surface_color(h).a;
+    if (start != 0u) {
+        let uv = surface_uv(h, header, 1u);
+        let size = vec2<i32>(i32(rt_coverage[header + 3u]), i32(rt_coverage[header + 4u]));
+        let st = fract(uv) * vec2<f32>(size) - vec2<f32>(0.5);
+        let p = vec2<i32>(floor(st));
+        let f = fract(st);
+        a *= mix(mix(alpha_texel(start, size, p), alpha_texel(start, size, p + vec2<i32>(1, 0)), f.x),
+                 mix(alpha_texel(start, size, p + vec2<i32>(0, 1)), alpha_texel(start, size, p + vec2<i32>(1, 1)), f.x), f.y);
+    }
+    if (cutoff < 0.0) { return vec2<f32>(clamp(a, 0.0, 1.0), cutoff); }
+    return vec2<f32>(select(0.0, 1.0, a >= cutoff), cutoff);
+}
+
+fn past_hit(t: f32) -> f32 {
+    return t + max(0.00002, t * 0.000002);
+}
+
+fn visibility(origin: vec3<f32>, dir: vec3<f32>, reach: f32, ao: bool) -> f32 {
+    var distance = 0.0;
+    var transmitted = 1.0;
+    var result = 0.0;
+    let fast = !ao && rt_coverage[0] == 0u;
+    for (var layer = 0u; layer < 24u && distance < reach; layer++) {
+        let h = raw_trace(origin + dir * distance, dir, reach - distance, fast);
+        if (!h.hit) { break; }
+        let opacity = hit_coverage(h).x;
+        if (ao) { result += transmitted * opacity * (distance + h.t) / reach; }
+        transmitted *= 1.0 - opacity;
+        if (transmitted < 0.001) { break; }
+        distance = past_hit(distance + h.t);
+    }
+    return result + transmitted;
+}
+
+#include "rt_lighting.wgsl"
+
+// Forward-blended geometry did not write the opaque depth prepass.
+fn primary_hit(origin: vec3<f32>, dir: vec3<f32>, reach: f32) -> Hit {
+    var distance = 0.0;
+    for (var layer = 0u; layer < 24u && distance < reach; layer++) {
+        var h = raw_trace(origin + dir * distance, dir, reach - distance, false);
+        if (!h.hit) { break; }
+        h.t += distance;
+        let mask = hit_coverage(h);
+        if (mask.y >= 0.0 && mask.x > 0.0) { return h; }
+        distance = past_hit(h.t);
+    }
+    return Hit(reach, 0u, 0u, false, vec2<f32>(0.0));
+}
+
 // A corner's normal, octahedron-encoded in its w.
 fn corner_normal(w: f32) -> vec3<f32> {
     let e = unpack2x16snorm(bitcast<u32>(w));
@@ -219,6 +317,80 @@ fn cone_dir(axis: vec3<f32>, tan_half: f32, r: vec2<f32>) -> vec3<f32> {
     return normalize(axis + (t * cos(a) + b * sin(a)) * rad);
 }
 
+// A cosine-weighted direction around n.
+fn cosine_dir(n: vec3<f32>, r: vec2<f32>) -> vec3<f32> {
+    let t = normalize(select(cross(n, vec3<f32>(0.0, 1.0, 0.0)), cross(n, vec3<f32>(1.0, 0.0, 0.0)), abs(n.y) > 0.9));
+    let b = cross(n, t);
+    let a = r.y * 6.2831853;
+    return normalize((t * cos(a) + b * sin(a)) * sqrt(r.x) + n * sqrt(max(0.0001, 1.0 - r.x)));
+}
+
+// Sample k of count at a cell. The 4x4 cells around any point share out one
+// evenly spread set, which the resolve averages in full: no noise remains.
+// Temporal anti-aliasing also turns the set from frame to frame.
+fn tile_sample(cell: vec2<u32>, k: u32, count: u32) -> vec2<f32> {
+    let x = cell.x & 3u;
+    let y = cell.y & 3u;
+    let q = x ^ y;
+    let order = ((q & 1u) << 3u) | ((y & 1u) << 2u) | (q & 2u) | (y >> 1u);
+    let i = order + 16u * k;
+    let turn = fract(8.0 * frame.temporal_jitter.x * min(frame.viewport.x, frame.output_size.x) * 0.618033989);
+    return vec2<f32>((f32(i) + 0.5) / f32(16u * count), fract(f32(i) * 0.618033989 + turn));
+}
+
+#include "rt_hybrid.wgsl"
+
+// Stretch the visible hemisphere to sample GGX microfacet normals. A
+// disk projected along the stretched view avoids a grazing-angle bias.
+fn visible_gloss(v:vec3<f32>, n:vec3<f32>, alpha:f32, u:vec2<f32>)->vec3<f32> {
+    let eye = -v;
+    let nv = max(0.0,dot(n,eye));
+    let stretched = normalize((eye-n*nv)*alpha+n*nv);
+    let side = cross(n,stretched);
+    var t = cross(n,select(vec3<f32>(0.0,1.0,0.0),vec3<f32>(1.0,0.0,0.0),abs(n.y)>0.9));
+    if (dot(side,side)>0.000001) { t=side; }
+    t=normalize(t);
+    let angle = 6.2831853*u.y;
+    let x = sqrt(u.x)*cos(angle);
+    let y = mix(sqrt(max(0.0,1.0-x*x)),sqrt(u.x)*sin(angle),0.5+0.5*dot(stretched,n));
+    let m = x*t+y*cross(stretched,t)+sqrt(max(0.0,1.0-x*x-y*y))*stretched;
+    let h = normalize(m*alpha+n*((1.0-alpha)*max(0.0,dot(m,n))));
+    return reflected_direction(v,h);
+}
+
+fn trace_gloss(ro:vec3<f32>,rd:vec3<f32>,cell:vec2<u32>,world:vec3<f32>,can_reuse:bool)->vec4<f32> {
+    var refl = vec4<f32>(0.0);
+    var distance = 0.0;
+    for (var layer = 0u; layer < 24u && distance < RT_FAR; layer++) {
+        let hit = raw_trace(ro + rd * distance, rd, RT_FAR - distance, false);
+        if (!hit.hit) { break; }
+        let hp = ro + rd * (distance + hit.t);
+        distance = past_hit(distance + hit.t);
+        let opacity = hit_coverage(hit).x;
+        if (opacity <= 0.0) { continue; }
+        let surface = shade_ray(hit,hp,rd,cell,world,can_reuse && refl.a==0.0);
+        var color = surface.color;
+        // Only one additional specular segment, even for two facing
+        // mirrors. Never feed the second hit back into screen history.
+        if (any(surface.mirror>vec3<f32>(0.02))) {
+            let start = hp+surface.normal*0.002;
+            let dir = reflected_direction(rd,surface.normal);
+            let next = primary_hit(start,dir,RT_FAR);
+            if (next.hit) {
+                let second = shade_ray(next,start+dir*next.t,dir,cell,world,false);
+                color += surface.mirror*second.color;
+            } else {
+                color += surface.mirror*reflected_ambient(hp,dir);
+            }
+        } else if (frame.ray_history!=0u && opacity>=0.999) {
+            color = ray_screen_color(hp,color);
+        }
+        refl += (1.0 - refl.a) * opacity * vec4<f32>(color, 1.0);
+        if (refl.a >= 0.999) { break; }
+    }
+    return refl;
+}
+
 // Each invocation traces one cell of a half-resolution grid, for the
 // top-left pixel of its 2x2 block; the resolve filters them back up.
 @compute @workgroup_size(8, 8)
@@ -230,6 +402,10 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let i = (id.y * cw + id.x) * 3u;
+    if (frame.reservoir_bank != 0u) {
+        // A miss, a cutout or a change to a short light list retires history.
+        rt_out[reservoir_address(id.xy,frame.reservoir_bank)] = 0u;
+    }
     let px = vec2<i32>(id.xy * 2u);
     let depth = textureLoad(rt_depth, px, 0);
     if (depth <= 0.0) {
@@ -267,51 +443,60 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     var sun = 1.0;
     let to_sun = -frame.sun_dir.xyz;
     if (dot(to_sun, to_sun) > 0.0 && dot(n, to_sun) > 0.0) {
-        let dir = cone_dir(normalize(to_sun), frame.soft.x * 0.5, hash2(id.xy, 1u));
-        if (trace(o, dir, RT_FAR, true).hit) {
-            sun = 0.0;
-        }
+        let dir = cone_dir(normalize(to_sun), frame.soft.x * 0.5, tile_sample(id.xy, 0u, 1u));
+        sun = visibility(o, dir, RT_FAR, false);
     }
-    // Ambient occlusion: a cosine-weighted ray a metre long (the resolve
-    // averages neighbours).
-    let ao_dir = cone_dir(n, 1e3, hash2(id.xy, 2u)); // a very wide cone: close to cosine-weighted
-    let ao_hit = trace(o, ao_dir, AO_REACH, false);
-    let ao = select(1.0, ao_hit.t / AO_REACH, ao_hit.hit);
-    rt_out[i] = pack4x8unorm(vec4<f32>(ao * ao, sun, 0.0, 1.0));
+    // Ambient occlusion: cosine-weighted rays a metre long.
+    var ao = 0.0;
+    for (var k = 0u; k < AO_RAYS; k++) {
+        let open = visibility(o, cosine_dir(n, tile_sample(id.xy, k, AO_RAYS)), AO_REACH, true);
+        ao += open * open;
+    }
+    rt_out[i] = pack4x8unorm(vec4<f32>(ao / f32(AO_RAYS), sun, nv.xy*0.5+0.5));
 
     // The mirror reflection, for glossy surfaces only: a ray from the eye
     // finds the surface (its roughness and smooth normal), and the
-    // reflection is lit by the sun (with its shadow) and the sky.
+    // reflection uses direct light, indirect irradiance and emission.
     var refl = vec4<f32>(0.0);
     let eye = frame.camera_pos.xyz;
     let to_p = world - eye;
-    let primary = trace(eye, normalize(to_p), length(to_p) * 1.02 + 0.05, false);
-    if (primary.hit && rt_instances[primary.inst].albedo.w < 0.5) {
+    let primary = primary_hit(eye, normalize(to_p), length(to_p) * 1.02 + 0.05);
+    var rough = 1.0;
+    if (primary.hit) { rough = rt_instances[primary.inst].albedo.w * ray_map(primary,9u,2u).g; }
+    if (rough < 0.75) {
         let v = normalize(to_p);
-        var sn = hit_normal(primary);
+        var sn = mapped_hit_normal(primary);
         if (dot(sn, v) > 0.0) {
             sn = -sn;
         }
-        let rd = reflect(v, sn);
         let ro = eye + v * primary.t + sn * (0.002 * dist + 0.01);
-        let hit = trace(ro, rd, RT_FAR, false);
-        if (hit.hit) {
-            let hp = ro + rd * hit.t;
-            var hn = hit_normal(hit);
-            if (dot(hn, rd) > 0.0) {
-                hn = -hn;
+        // Stratify the visible GGX lobe. Keep a single call site for
+        // traversal because the direct DXIL compiler inlines all calls.
+        let phase = u32(8.0+8.0*frame.temporal_jitter.x*min(frame.viewport.x,frame.output_size.x));
+        let seed = hash2(id.xy,3u+phase);
+        let count = select(select(2u,4u,rough>=0.25),1u,rough<=0.05);
+        let alpha = rough*rough;
+        var total = 0.0;
+        for (var k=0u; k<count; k++) {
+            var rd = reflected_direction(v,sn);
+            var weight = 1.0;
+            if (count>1u) {
+                let u = vec2<f32>((f32(k)+seed.x)/f32(count),fract(seed.y+f32(k)*0.618033989));
+                rd = visible_gloss(v,sn,alpha,u);
+                let cosine = dot(sn,rd);
+                if (cosine<=0.0) { continue; }
+                // Smith G1 on the outgoing leg. The split-sum BRDF in the
+                // surface pass supplies Fresnel and total specular energy.
+                weight = 2.0*cosine/(cosine+sqrt(alpha*alpha+(1.0-alpha*alpha)*cosine*cosine));
             }
-            let albedo = rt_instances[hit.inst].albedo.rgb;
-            var lit = 0.0;
-            let nl = dot(hn, to_sun);
-            if (nl > 0.0 && !trace(hp + hn * 0.01, normalize(to_sun), RT_FAR, true).hit) {
-                lit = nl;
-            }
-            // Lit as the opaque pass lights a rough surface: the sun, and the
-            // environment's irradiance (no point lights or probes).
-            let irr = textureSampleLevel(rt_irradiance, rt_sampler, hn, 0, 0.0).rgb * frame.env.x;
-            refl = vec4<f32>(albedo * (frame.sun_color.rgb * lit + irr), 1.0);
+            refl += trace_gloss(ro,rd,id.xy,world,total==0.0)*weight;
+            total += weight;
         }
+        // Uncovered samples retain their share of the prefiltered sky.
+        refl /= max(0.00001,total);
+    }
+    if (frame.ray_history!=0u && rough>0.05 && refl.a>0.0) {
+        refl = ray_filter(world,refl,rough);
     }
     rt_out[i + 1u] = pack2x16float(refl.rg);
     rt_out[i + 2u] = pack2x16float(refl.ba);

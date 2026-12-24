@@ -3,17 +3,20 @@ package render
 import (
 	"encoding/binary"
 	"math"
+	"math/bits"
+	"slices"
 
 	"github.com/go-gl/mathgl/mgl32"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/photometry"
 )
 
 // Clustered lighting (decision 0006, option A). The view's frustum is cut
 // into a grid of clusters: clusterTilesX by clusterTilesY screen tiles,
 // each cut into clusterSlices depth slices spaced evenly in log depth
 // from clusterNear to clusterFar (lights past it fall in the last slice).
-// The CPU bins each selected light into every cluster its sphere, and a
+// The CPU or GPU bins each light into every cluster its sphere, and a
 // spot's cone, may touch, and the opaque shader shades a pixel with only
 // its cluster's lights, so a view can have many lights at the cost of the
 // few that reach each pixel.
@@ -27,29 +30,60 @@ const (
 	// clusterLogRange is ln(clusterFar/clusterNear), checked by
 	// TestClusterLogRange (math.Log is not a constant).
 	clusterLogRange = 8.517193191416238
-	// maxClusterIndices bounds the light indices of a view's clusters.
-	// Past it, the dimmest lights are left out of the clusters that
-	// overflow (counted in LightStats.ClusterOverflow).
-	maxClusterIndices = 64 << 10
 )
+
+// Each word holds 32 lights. A power-of-two stride keeps a cell in a
+// single 64-lane compute group, even for a nonstandard light budget.
+func clusterWords(budget int) int {
+	return 1 << bits.Len(uint((budget-1)/32))
+}
 
 // lightBuffers are the lights of a view or of the probe captures and
 // their clusters: storage buffers of the lit pass's bind group, and the
 // CPU-side arrays that fill them, reused every frame.
 type lightBuffers struct {
+	shadowTable               gfx.BufferID
+	shadowData                []byte // table contents resident in this view
+	words                     int    // u32 masks per cluster
+	gpu                       *viewClusterGPU
+	onGPU                     bool
 	lights, clusters, indices gfx.BufferID
 
-	lightData   []byte                 // gpuLight per light
-	counts      []uint32               // lights per cluster, then the write cursor
-	clusterData [clusterCount * 8]byte // offset and count per cluster
-	indexData   []byte                 // light indices, by cluster
-	hits        []uint16               // the clusters of every light, light by light
-	ends        []int                  // where each light's clusters end in hits
+	// Mirrors contain only records successfully written to these buffers.
+	residentLights, residentClusters, residentIndices []byte
+
+	lightData   []byte // visible lights followed by unclustered ray lights
+	rayOnly     int
+	clusterData [clusterCount * 8]byte // word offset and occupancy per cluster
+	indexData   []byte                 // light masks, by cluster
+	bins        []lightBin             // intersections by selected light slot
+	filled      int                    // number of lights in the packed clusters
+	dirty       bool                   // packed offsets and indices need rebuilding
+	pending     bool                   // a cluster buffer write is still needed
 
 	// The clusters' bounds in view space, for the view set by setView.
 	bounded    bool
 	view, proj mgl32.Mat4
 	bounds     []clusterBounds
+}
+
+// The shader indexes lights by slot. A slot's intersections depend only
+// on its volume in view space, tile span and the current cluster bounds.
+type lightBin struct {
+	span           clusterSpan
+	reach          volume
+	hits           [(clusterCount + 63) / 64]uint64
+	occupied       uint64 // one bit per nonempty word
+	valid, bounded bool
+}
+
+// Hits use 54 words for the 16 × 9 × 24 grid. Remember the nonempty
+// words so that tiny lights visit only the regions they affect. The
+// storage stays put as lights cross tiles and their spans grow or shrink.
+func (bin *lightBin) hit(c int32) {
+	word := c >> 6
+	bin.hits[word] |= 1 << uint(c&63)
+	bin.occupied |= 1 << uint(word)
 }
 
 // clusterBounds is a cluster's box in view space. The last slice has no
@@ -70,27 +104,43 @@ func noClusters() clusterSpan { return clusterSpan{x0: 1} }
 
 func (s clusterSpan) empty() bool { return s.x1 < s.x0 || s.y1 < s.y0 || s.z1 < s.z0 }
 
-func (lb *lightBuffers) create(dev gfx.Device, label string) error {
+func (lb *lightBuffers) create(dev gfx.Device, label string, budget int) error {
+	lb.words = clusterWords(budget)
+	// Reserve the first block of records and visibility masks together.
+	// A changing number of visible lamps then only changes the used length.
+	slots := min(budget, 128)
+	lb.bins = slices.Grow(lb.bins, max(0, slots-len(lb.bins)))
+	lb.lightData = slices.Grow(lb.lightData, max(0, slots*gpuLightSize-len(lb.lightData)))
+	lb.residentLights = slices.Grow(lb.residentLights[:0], slots*gpuLightSize)
+	lb.residentClusters = lb.residentClusters[:0]
+	lb.residentIndices = lb.residentIndices[:0]
+	lb.pending = true
 	var err error
 	for _, b := range []struct {
 		dst  *gfx.BufferID
 		name string
 		size uint64
 	}{
-		{&lb.lights, ".lights", MaxLights * gpuLightSize},
+		{&lb.lights, ".lights", uint64(budget) * gpuLightSize},
 		{&lb.clusters, ".clusters", clusterCount * 8},
-		{&lb.indices, ".light_index", maxClusterIndices * 4},
+		{&lb.indices, ".light_index", uint64(clusterCount * lb.words * 4)},
 	} {
 		if *b.dst, err = dev.CreateBuffer(&gfx.BufferDesc{Label: label + b.name, Size: b.size,
 			Usage: gfx.BufferStorage | gfx.BufferCopyDst, Tag: gfx.MemUniform}); err != nil {
 			return err
 		}
 	}
-	return nil
+	lb.shadowData = lb.shadowData[:0]
+	lb.shadowTable, err = dev.CreateBuffer(&gfx.BufferDesc{Label: label + ".shadow_table", Size: gpuShadowTableSize, Usage: gfx.BufferUniform | gfx.BufferCopyDst, Tag: gfx.MemUniform})
+	return err
 }
 
 func (lb *lightBuffers) free(r *Renderer) {
-	for _, id := range []*gfx.BufferID{&lb.lights, &lb.clusters, &lb.indices} {
+	if lb.gpu != nil {
+		lb.gpu.free(r)
+		lb.gpu = nil
+	}
+	for _, id := range []*gfx.BufferID{&lb.lights, &lb.clusters, &lb.indices, &lb.shadowTable} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -101,7 +151,7 @@ func (lb *lightBuffers) free(r *Renderer) {
 // reset empties the lights.
 func (lb *lightBuffers) reset() {
 	lb.lightData = lb.lightData[:0]
-	lb.hits, lb.ends = lb.hits[:0], lb.ends[:0]
+	lb.rayOnly = 0
 	lb.bounded = false
 }
 
@@ -121,6 +171,9 @@ func (lb *lightBuffers) setView(view, proj mgl32.Mat4) {
 		lb.bounds = make([]clusterBounds, clusterCount)
 	}
 	lb.proj = proj
+	for i := range lb.bins {
+		lb.bins[i].valid = false
+	}
 	// A little wider than the cluster, for the rounding of the shader's
 	// own choice of cluster.
 	const slack = 1e-3
@@ -161,7 +214,7 @@ func sides(scale, offset, a, b, d0, d1 float32) (lo, hi float32) {
 }
 
 // volume is the space a light reaches, in view space: a sphere, and for a
-// spot the cone in it.
+// spot or a one-sided area light the cone in it.
 type volume struct {
 	pos, dir mgl32.Vec3
 	reach    float32
@@ -170,13 +223,19 @@ type volume struct {
 }
 
 func lightVolume(l *gfx.Light, view mgl32.Mat4) volume {
-	v := volume{pos: view.Mul4x1(l.Position.Vec4(1)).Vec3(), reach: effectiveRange(l) * 1.001}
-	if l.Type == gfx.LightSpot {
+	v := volume{pos: view.Mul4x1(l.Position.Vec4(1)).Vec3(), reach: lightReach(l) * 1.001}
+	if isArea(l) && !l.TwoSided {
+		// A one-sided area light lights the half-space in front of it: a
+		// cone of 90 degrees around its front.
+		front, _, _ := areaFrame(l)
+		v.dir = view.Mul4x1(front.Vec4(0)).Vec3().Normalize()
+		v.sin, v.cos, v.spot = 1, 0, true
+	} else if l.Type == gfx.LightSpot {
 		dir := l.Direction
 		if dir.Len() == 0 {
 			dir = mgl32.Vec3{0, -1, 0}
 		}
-		_, outer := spotCone(l)
+		_, outer := photometry.SpotCone(l)
 		sin, cos := math.Sincos(float64(outer) + 1e-3)
 		v.dir = view.Mul4x1(dir.Vec4(0)).Vec3().Normalize()
 		v.sin, v.cos, v.spot = float32(sin), float32(cos), true
@@ -184,25 +243,67 @@ func lightVolume(l *gfx.Light, view mgl32.Mat4) volume {
 	return v
 }
 
-// touches is false only when the light reaches no point of the cluster.
-func (v *volume) touches(b *clusterBounds) bool {
-	var d2 float32
-	for i := range 3 {
-		if d := max(b.lo[i]-v.pos[i], v.pos[i]-b.hi[i]); d > 0 {
-			d2 += d * d
-		}
+func axisDistance2(b *clusterBounds, pos float32, axis int) float32 {
+	if d := max(b.lo[axis]-pos, pos-b.hi[axis]); d > 0 {
+		return d * d
 	}
-	if d2 > v.reach*v.reach {
-		return false
-	}
-	if !v.spot || b.unbounded {
-		return true
-	}
+	return 0
+}
+
+func (v *volume) coneTouches(b *clusterBounds) bool {
 	// The cone against the cluster's bounding sphere.
 	to := b.center.Sub(v.pos)
 	along := to.Dot(v.dir)
 	side := float32(math.Sqrt(float64(max(to.Dot(to)-along*along, 0))))
 	return v.cos*side-v.sin*along <= b.radius && along >= -b.radius && along <= v.reach+b.radius
+}
+
+func (bin *lightBin) intersect(bounds []clusterBounds) {
+	s, v := bin.span, &bin.reach
+	clear(bin.hits[:])
+	bin.occupied = 0
+	r2 := v.reach * v.reach
+	for z := s.z0; z <= s.z1; z++ {
+		start := z * clusterTilesY * clusterTilesX
+		// Within one depth slice each axis interval depends only on
+		// the tile along that axis. Reuse its distance across rows.
+		var x2 [clusterTilesX]float32
+		var z2 float32
+		if bin.bounded {
+			z2 = axisDistance2(&bounds[start], v.pos[2], 2)
+			if z2 > r2 {
+				continue
+			}
+			for x := s.x0; x <= s.x1; x++ {
+				x2[x] = axisDistance2(&bounds[start+x], v.pos[0], 0)
+			}
+		}
+		for y := s.y0; y <= s.y1; y++ {
+			row := start + y*clusterTilesX
+			if !bin.bounded {
+				for x := s.x0; x <= s.x1; x++ {
+					bin.hit(row + x)
+				}
+				continue
+			}
+			y2 := axisDistance2(&bounds[row], v.pos[1], 1)
+			if y2+z2 > r2 {
+				continue
+			}
+			for x := s.x0; x <= s.x1; x++ {
+				// Match the original x, y, z sum at grazing contacts.
+				if x2[x]+y2+z2 > r2 {
+					continue
+				}
+				c := row + x
+				if v.spot && !bounds[c].unbounded && !v.coneTouches(&bounds[c]) {
+					continue
+				}
+				bin.hit(c)
+			}
+		}
+	}
+
 }
 
 // add appends a light and the clusters of span it may touch.
@@ -211,17 +312,25 @@ func (lb *lightBuffers) add(l *gfx.Light, slot float32, s clusterSpan) {
 	if lb.bounded {
 		reach = lightVolume(l, lb.view)
 	}
-	for z := s.z0; z <= s.z1; z++ {
-		for y := s.y0; y <= s.y1; y++ {
-			row := (z*clusterTilesY + y) * clusterTilesX
-			for c := row + s.x0; c <= row+s.x1; c++ {
-				if !lb.bounded || reach.touches(&lb.bounds[c]) {
-					lb.hits = append(lb.hits, uint16(c))
-				}
-			}
-		}
+	i := lb.len()
+	if i == len(lb.bins) {
+		lb.bins = append(lb.bins, lightBin{})
 	}
-	lb.ends = append(lb.ends, len(lb.hits))
+	bin := &lb.bins[i]
+	if !bin.valid || bin.span != s || bin.bounded != lb.bounded || bin.reach != reach {
+		bin.span, bin.reach, bin.bounded, bin.valid = s, reach, lb.bounded, true
+		if !lb.onGPU && !s.empty() {
+			bin.intersect(lb.bounds)
+		} else {
+			bin.occupied = 0
+		}
+		lb.dirty = true
+	}
+	lb.appendRecord(l, slot)
+}
+
+// Color, intensity and shadow slot can change without moving a light.
+func (lb *lightBuffers) appendRecord(l *gfx.Light, slot float32) {
 	var g gpuLight
 	encodeLight(&g, l, slot)
 	n := len(lb.lightData)
@@ -229,8 +338,8 @@ func (lb *lightBuffers) add(l *gfx.Light, slot float32, s clusterSpan) {
 	g.Encode(lb.lightData[n:])
 }
 
-// len is the number of lights.
-func (lb *lightBuffers) len() int { return len(lb.lightData) / gpuLightSize }
+// len counts clustered lights. Reflections may also see lights outside the camera.
+func (lb *lightBuffers) len() int { return len(lb.lightData)/gpuLightSize - lb.rayOnly }
 
 // clusterGrid returns the frame's cluster fields for a view: the grid,
 // and the slice of a view distance d as log(d) * scale + bias.
@@ -240,60 +349,77 @@ func clusterGrid() (grid, z mgl32.Vec4) {
 		mgl32.Vec4{scale, -float32(math.Log(clusterNear)) * scale, 0, 0}
 }
 
-// fill turns the lights' clusters into per-cluster offsets and light indices, in
-// light order (brightest first), so an overflow drops the dimmest.
-func (lb *lightBuffers) fill() int {
-	if cap(lb.counts) < clusterCount {
-		lb.counts = make([]uint32, clusterCount)
+// fill packs the selected lights into the same bitsets as the compute
+// shader. Scanning occupied words and then set bits, low to high, keeps
+// brightest-first order even when every light reaches every cluster.
+func (lb *lightBuffers) fill() {
+	n := lb.len()
+	if lb.indexData == nil {
+		if lb.words == 0 {
+			lb.words = clusterWords(DefaultLocalLights)
+		}
+		lb.indexData = []byte{} // headers initialized, no light storage yet
+		for c := range clusterCount {
+			binary.LittleEndian.PutUint32(lb.clusterData[c*8:], uint32(c*lb.words))
+		}
+	} else if !lb.dirty && lb.filled == n {
+		return
 	}
-	counts := lb.counts[:clusterCount]
-	clear(counts)
-	for _, c := range lb.hits {
-		counts[c]++
+	// The tail after the previous upload already contains zeros.
+	clear(lb.indexData)
+	if n > 0 && cap(lb.indexData) == 0 {
+		lb.indexData = make([]byte, clusterCount*lb.words*4)
 	}
-	// Offsets, capped; counts becomes each cluster's write cursor and
-	// ends[c] where its kept entries end.
-	overflow := 0
-	off := uint32(0)
-	for c, n := range counts {
-		kept := min(n, maxClusterIndices-off)
-		overflow += int(n - kept)
-		binary.LittleEndian.PutUint32(lb.clusterData[c*8:], off)
-		binary.LittleEndian.PutUint32(lb.clusterData[c*8+4:], kept)
-		counts[c] = off
-		off += kept
+	lb.indexData = lb.indexData[:cap(lb.indexData)]
+	for c := range clusterCount {
+		binary.LittleEndian.PutUint32(lb.clusterData[c*8+4:], 0)
 	}
-	if cap(lb.indexData) < maxClusterIndices*4 {
-		lb.indexData = make([]byte, 0, maxClusterIndices*4)
-	}
-	lb.indexData = lb.indexData[:off*4]
-	first := 0
-	for k, last := range lb.ends {
-		for _, c := range lb.hits[first:last] {
-			end := binary.LittleEndian.Uint32(lb.clusterData[int(c)*8:]) + binary.LittleEndian.Uint32(lb.clusterData[int(c)*8+4:])
-			if counts[c] < end {
-				binary.LittleEndian.PutUint32(lb.indexData[counts[c]*4:], uint32(k))
-				counts[c]++
+	for k := range lb.bins[:n] {
+		// The buffers are little-endian. Set the bit in its byte directly.
+		light, word := byte(1<<(k%8)), byte(1<<((k/32)%8))
+		bin := &lb.bins[k]
+		for words := bin.occupied; words != 0; words &= words - 1 {
+			index := bits.TrailingZeros64(words)
+			for hits := bin.hits[index]; hits != 0; hits &= hits - 1 {
+				c := index*64 + bits.TrailingZeros64(hits)
+				lb.indexData[c*lb.words*4+k/8] |= light
+				lb.clusterData[c*8+4+k/256] |= word
 			}
 		}
-		first = last
 	}
-	return overflow
+	// The shader never reads words absent from the header mask. A probe
+	// capture, for instance, uses only cell zero.
+	end := 0
+	for c := clusterCount - 1; c >= 0; c-- {
+		if mask := binary.LittleEndian.Uint32(lb.clusterData[c*8+4:]); mask != 0 {
+			end = (c*lb.words + bits.Len32(mask)) * 4
+			break
+		}
+	}
+	lb.indexData = lb.indexData[:end]
+	lb.filled = n
+	lb.dirty, lb.pending = false, true
 }
 
 // upload writes the arrays to the buffers.
 func (lb *lightBuffers) upload(dev gfx.Device) error {
-	if len(lb.lightData) > 0 {
-		if err := dev.WriteBuffer(lb.lights, 0, lb.lightData); err != nil {
-			return err
-		}
+	if lb.gpu != nil && lb.gpu.rank.active {
+		return nil
 	}
-	if len(lb.indexData) > 0 {
-		if err := dev.WriteBuffer(lb.indices, 0, lb.indexData); err != nil {
-			return err
-		}
+	if err := writeResidentRecords(dev, lb.lights, &lb.residentLights, lb.lightData, gpuLightSize); err != nil {
+		return err
 	}
-	return dev.WriteBuffer(lb.clusters, 0, lb.clusterData[:])
+	if lb.onGPU || !lb.pending {
+		return nil
+	}
+	if err := writeResidentRecords(dev, lb.indices, &lb.residentIndices, lb.indexData, 4); err != nil {
+		return err
+	}
+	if err := writeResidentRecords(dev, lb.clusters, &lb.residentClusters, lb.clusterData[:], 8); err != nil {
+		return err
+	}
+	lb.pending = false
+	return nil
 }
 
 // projNear returns a reverse-Z perspective projection's near plane, or
@@ -322,7 +448,7 @@ const clusterScale = clusterSlices / clusterLogRange
 // slices, and the screen tiles of its view-space bounding box's corners
 // (all tiles if the box crosses the near plane).
 func lightSpan(l *gfx.Light, view, proj mgl32.Mat4, near float32) clusterSpan {
-	r := effectiveRange(l)
+	r := lightReach(l)
 	c := view.Mul4x1(l.Position.Vec4(1)).Vec3()
 	d := -c[2]
 	if d+r <= 0 {

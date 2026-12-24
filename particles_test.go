@@ -15,6 +15,20 @@ import (
 
 const plainSurface = "fn surface(p: Particle) -> Surface {\n    return painted(p.color);\n}\n"
 
+func TestPrewarmParticleLooks(t *testing.T) {
+	r, dev := newRenderer(t, null.Config{}, Config{})
+	defer closeAll(t, r, dev)
+	looks := []gfx.ParticleLook{{Light: .7}, {Light: .3}, {Blend: gfx.ParticleAdditive}}
+	if err := r.PrewarmParticleLooks(looks...); err != nil {
+		t.Fatal(err)
+	}
+	for i := range looks {
+		if _, ok := r.cache.peek(r.lookKey(&looks[i])); !ok {
+			t.Fatalf("missing pipeline for look %d", i)
+		}
+	}
+}
+
 // Billboards are drawn in depth order, with one draw for each run that
 // shares a pipeline, whatever their parameters.
 func TestParticleRuns(t *testing.T) {
@@ -25,25 +39,25 @@ func TestParticleRuns(t *testing.T) {
 	}
 	p := packet(nil, 0)
 	p.Looks = []gfx.ParticleLook{
-		{Shader: gfx.ParticleShaderOf("mine"), Params: mgl32.Vec4{1, 2, 3, 4}}, {Shader: gfx.ParticleShaderOf("mine")}, {Shader: gfx.ParticleShaderOf("mine"), Additive: true},
+		{Shader: gfx.ParticleShaderOf("mine"), Params: mgl32.Vec4{1, 2, 3, 4}}, {Shader: gfx.ParticleShaderOf("mine")}, {Shader: gfx.ParticleShaderOf("mine"), Blend: gfx.ParticleAdditive},
 		{Light: .5, Scatter: 1, Round: 0}, {Shader: gfx.ParticleShaderOf("never added")},
 	}
 	for i, look := range []uint32{1, 2, 3, 4, 5, 0, 99} { // back to front
-		p.Billboards = append(p.Billboards, gfx.Billboard{Look: look, Center: mgl32.Vec3{0, 0, float32(i)}, Age: .25, Seconds: 2, Seed: .5, Spin: 1})
+		p.Billboards = append(p.Billboards, gfx.Billboard{Position: mgl32.Vec3{0, 0, -2}, Look: look, Center: mgl32.Vec3{0, 0, float32(i)}, Age: .25, Seconds: 2, Seed: .5, Spin: 1})
 	}
 	r.instData = make([]byte, len(p.Billboards)*instanceStride)
 	r.order = r.order[:0]
-	r.packQuads(p)
+	r.packQuads(p, &instanceUploads{}, 0)
 	mine := particlePrefix + "mine"
 	want := []quadRun{
-		{particleKey(mine, false, false), 0, 0, 2}, {particleKey(mine, false, true), 0, 2, 1},
-		{particleKey(quadShader, true, false), 0, 3, 1}, {particleKey(quadShader, false, false), 0, 4, 3},
+		{key: particleKey(mine, false, gfx.ParticleAlpha), first: 0, size: 2}, {key: particleKey(mine, false, gfx.ParticleAdditive), first: 2, size: 1},
+		{key: particleKey(quadShader, true, gfx.ParticleAlpha), first: 3, size: 1}, {key: particleKey(quadShader, false, gfx.ParticleAlpha), first: 4, size: 3},
 	}
 	if len(r.quadRuns) != len(want) {
 		t.Fatalf("runs %+v", r.quadRuns)
 	}
 	for i, run := range r.quadRuns {
-		if run != want[i] {
+		if want[i].look = r.looks.white; run != want[i] {
 			t.Errorf("run %d: %+v, want %+v", i, run, want[i])
 		}
 	}

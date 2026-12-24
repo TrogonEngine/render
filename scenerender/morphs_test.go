@@ -146,3 +146,38 @@ func TestExtractMorphsAllocs(t *testing.T) {
 		t.Errorf("%v allocations", n)
 	}
 }
+
+func TestMorphMotionAcrossRestFrames(t *testing.T) {
+	reg, draw, s := morphScene(t, face(t, []string{"smile"}, []float32{0}))
+	mi := gfx.DefaultMeshInstance()
+	mi.Mesh = uuid.UUID{15: 1}
+	w := morphWeights(t, "smile")
+	for range 2 {
+		s.at(mgl32.Vec3{}, gfx.MeshInstanceComponentID, &mi)[gfx.MorphWeightsComponentID] = w
+	}
+	rest := slices.Clone(draw().Instances)
+	if len(rest) != 4 {
+		t.Fatalf("expected four parts, got %d", len(rest))
+	}
+	seen := make(map[uint64]bool)
+	for _, in := range rest {
+		if in.Morphs.Count != 0 || in.MotionID == 0 || seen[in.MotionID] {
+			t.Fatalf("missing or duplicate rest pose: %+v", in)
+		}
+		seen[in.MotionID] = true
+	}
+	for _, weight := range []float32{1, 0} {
+		w.Set("smile", weight)
+		for i, in := range draw().Instances {
+			if in.MotionID != rest[i].MotionID || in.Morphs.Count != uint32(weight) {
+				t.Fatalf("part %d changed identity at weight %v: %+v", i, weight, in)
+			}
+		}
+	}
+	reg.mesh, reg.rev = face(t, nil, nil), 2
+	for _, in := range draw().Instances {
+		if in.MotionID != 0 {
+			t.Fatal("rigid scenery enrolled in animation motion")
+		}
+	}
+}

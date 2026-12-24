@@ -167,16 +167,27 @@ func TestMorphedMeshLooksMoved(t *testing.T) {
 				mirror := material(gfx.MaterialDesc{Params: gfx.MaterialParams{BaseColor: mgl32.Vec4{1, 1, 1, 1}, Metallic: 1, Roughness: .05}})
 				white := mgl32.Vec4{1, 1, 1, 1}
 				base, ref, still := s.mesh(shape()), s.mesh(moved(shape(), weights...)), s.mesh(moved(shape()))
+				// Creating the first morph mesh queues all its shader variants.
+				// Finish their compilation before timing a settled draw.
+				if err := s.r.PrewarmBuiltins(); err != nil {
+					t.Fatal(err)
+				}
+				for _, m := range s.r.materials.All() {
+					keys := append(m.keys(), s.r.sceneKey(m.lit, true))
+					if err := s.r.cache.Prewarm(s.r.morphKeys(keys...)...); err != nil {
+						t.Fatal(err)
+					}
+				}
 				s.p.Instances = []gfx.Instance{
 					{Color: white, Transform: mgl32.Translate3D(0, 1, 0).Mul4(mgl32.HomogRotate3DY(.3))},
 					{Mesh: s.mesh(solid()), Color: white, Transform: mgl32.Translate3D(-4, -1, -4).Mul4(mgl32.Scale3D(8, 1, 8))},
 					{Mesh: s.mesh(testscene.SphereMesh(8, 12)), Material: mirror, Color: white, Transform: mgl32.Translate3D(1.6, .6, 1.2).Mul4(mgl32.Scale3D(.6, .6, .6))},
 				}
 				if skinned {
-					s.p.Palettes = []gfx.Palette{{Count: 2}}
-					s.p.Palettes[0].Matrices[0] = mgl32.Ident4()
-					s.p.Palettes[0].Matrices[1] = mgl32.Translate3D(.1, .2, 0).Mul4(mgl32.HomogRotate3DZ(.4))
-					s.p.Instances[0].Palette = 1
+					n, joints := s.p.AddPalette(2)
+					joints[0] = mgl32.Ident4()
+					joints[1] = mgl32.Translate3D(.1, .2, 0).Mul4(mgl32.HomogRotate3DZ(.4))
+					s.p.Instances[0].Palette = n
 				}
 				s.p.Morphs = []gfx.MorphWeight{{Target: 3, Weight: -.25}, {Target: 1, Weight: .6}, {Target: 0, Weight: .8}}
 				s.p.Sun = gfx.DirectionalLight{Direction: mgl32.Vec3{.5, -1, -.3}, Color: mgl32.Vec3{1.5, 1.4, 1.2}, Ambient: .2, Shadows: true}
@@ -294,6 +305,11 @@ func TestUnmorphedIsUntouched(t *testing.T) {
 		ops = append(ops, c.Op)
 	}
 	s.p.Instances[0].Mesh = s.mesh(ball())
+	// A new handle redraws the atlas once. Compare like-for-like warm
+	// frames below, and require identical pixels on the cold draw too.
+	if img := s.draw(); !bytes.Equal(img.Pix, want.Pix) || s.r.ShadowCacheStats().Rendered != s.r.cascades() {
+		t.Fatal("replacement mesh did not rebuild identical shadows")
+	}
 	for name, weights := range map[string][]gfx.MorphWeight{
 		"none": nil, "zero": {{Target: 0}}, "no such target": {{Target: 4, Weight: 1}, {Target: math.MaxUint32, Weight: 1}},
 		"not finite": {{Target: 0, Weight: nan}, {Target: 1, Weight: float32(math.Inf(1))}},
@@ -408,8 +424,8 @@ func TestMorphBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := packet([]gfx.MeshID{rigid, skinned}, 2)
-	p.Palettes = []gfx.Palette{{Count: 2}}
-	p.Instances[1].Palette = 1
+	var joints []mgl32.Mat4
+	p.Instances[1].Palette, joints = p.AddPalette(2)
 	rng := rand.New(rand.NewPCG(3, 4))
 	for range 50 {
 		weights := []float32{rng.Float32()*6 - 3, rng.Float32()*6 - 3, 1, rng.Float32()*6 - 3}
@@ -419,7 +435,6 @@ func TestMorphBounds(t *testing.T) {
 			p.Instances[i].Morphs = at
 			p.Instances[i].Transform = mgl32.Translate3D(rng.Float32(), 2, -3).Mul4(mgl32.HomogRotate3DY(rng.Float32())).Mul4(mgl32.Scale3D(1, 2, .5))
 		}
-		joints := &p.Palettes[0].Matrices
 		joints[0] = mgl32.Translate3D(rng.Float32()*3, 0, 0)
 		joints[1] = mgl32.HomogRotate3DX(rng.Float32() * 3).Mul4(mgl32.Scale3D(1, 1, 2))
 		if err := r.Render(p); err != nil {
@@ -549,7 +564,7 @@ func TestMorphedPartsJoin(t *testing.T) {
 }
 
 // A material with a shader of its own draws the base shape in every pass, and
-// the ray-traced scene leaves morphed instances out.
+// the ray-traced scene includes both the base and morphed shapes.
 func TestMorphsThatCannotShow(t *testing.T) {
 	r, dev := newRenderer(t, null.Config{}, Config{})
 	defer closeAll(t, r, dev)
@@ -584,8 +599,8 @@ func TestMorphsThatCannotShow(t *testing.T) {
 	}
 	p.Environment.RayTracing = true
 	settle(t, r, p)
-	if got := r.rt.instOrder; !slices.Equal(got, []int32{0, 2}) {
-		t.Errorf("rays see instances %v, want 0 and 2", got)
+	if got := r.rt.instOrder; !slices.Equal(got, []int32{0, 1, 2}) {
+		t.Errorf("rays see instances %v, want 0, 1 and 2", got)
 	}
 }
 

@@ -35,6 +35,11 @@ func newStage(t testing.TB, w, h int, cfg Config) *stage {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newStageOnDevice(t, dev, w, h, cfg)
+}
+
+func newStageOnDevice(t testing.TB, dev gfx.Device, w, h int, cfg Config) *stage {
+	t.Helper()
 	cfg.Logger, cfg.ShadowSize, cfg.ProbeSize = quietLogger(), 256, 16
 	r, err := New(dev, cfg)
 	if err != nil {
@@ -144,7 +149,7 @@ func TestFog(t *testing.T) {
 	if err := s.r.AddParticleShader("plain", plainSurface); err != nil {
 		t.Fatal(err)
 	}
-	s.p.Looks = []gfx.ParticleLook{{Shader: gfx.ParticleShaderOf("plain")}, {Shader: gfx.ParticleShaderOf("plain"), Additive: true}}
+	s.p.Looks = []gfx.ParticleLook{{Shader: gfx.ParticleShaderOf("plain")}, {Shader: gfx.ParticleShaderOf("plain"), Blend: gfx.ParticleAdditive}}
 	fogs := map[string]gfx.Fog{
 		"even":    {Density: .05},
 		"height":  {Density: .08, Falloff: .3, Height: 1},

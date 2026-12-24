@@ -30,6 +30,18 @@ func (s *stateCache) reset() { *s = stateCache{} }
 // and submits it. Handles are resolved under the device lock, which is held
 // for the whole translation.
 func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
+	return d.submit(l, nil)
+}
+
+// The native profiler supplies these hooks only for explicit captures.
+type passQueries interface {
+	compute() *gw.ComputePassDescriptor
+	beginRender(*gw.RenderPassDescriptor)
+	endRender(*gw.RenderPassDescriptor)
+	resolve(*gw.CommandEncoder)
+}
+
+func (d *Device) submit(l *gfx.CommandList, queries passQueries) (gfx.SubmissionIndex, error) {
 	d.freeCommandBuffers()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -40,6 +52,7 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: command encoder: %w", err)
 	}
+	var surface bool
 	var pass *gw.RenderPassEncoder
 	var cpass *gw.ComputePassEncoder
 	fail := func(i int, err error) (gfx.SubmissionIndex, error) {
@@ -56,6 +69,32 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 	st := &d.state
 	for i := range l.Cmds {
 		c := &l.Cmds[i]
+		if c.Op == gfx.OpNativeCompute {
+			if pass != nil || cpass != nil || uint64(c.Index) >= uint64(len(l.NativePasses)) {
+				return fail(i, fmt.Errorf("invalid native pass"))
+			}
+			job := l.NativePasses[c.Index]
+			if (job.Backend != gfx.BackendVulkan && job.Backend != gfx.BackendMetal) || d.caps.Backend != job.Backend || job.Record == nil {
+				return fail(i, gfx.ErrUnsupported)
+			}
+			images := make([]*gw.Texture, len(job.Storage))
+			for j, id := range job.Storage {
+				tex, ok := d.textures.Get(core.Handle[textureObj](id))
+				if !ok || tex.t == nil || tex.borrowed {
+					return fail(i, d.invalid(id.Resource()))
+				}
+				images[j] = tex.t
+			}
+			encode := enc.VulkanStoragePass
+			if job.Backend == gfx.BackendMetal {
+				encode = enc.MetalStoragePass
+			}
+			if err := encode(images, job.Record); err != nil {
+				return fail(i, err)
+			}
+			calls++
+			continue
+		}
 		begin := c.Op == gfx.OpBeginPass || c.Op == gfx.OpBeginCompute
 		if !begin && pass == nil && cpass == nil {
 			if c.Op == gfx.OpEndPass {
@@ -94,6 +133,9 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 				cpass.SetBindGroup(c.Slot, g.g, nil)
 				calls++
 			case gfx.OpDispatch:
+				if n := uint64(max(c.Count, c.Instances, c.First)); n > d.caps.Limits.MaxComputeWorkgroupsPerDimension {
+					return fail(i, over("dispatch", "MaxComputeWorkgroupsPerDimension", n, d.caps.Limits.MaxComputeWorkgroupsPerDimension))
+				}
 				cpass.Dispatch(c.Count, c.Instances, c.First)
 				calls++
 			case gfx.OpDispatchIndirect:
@@ -110,7 +152,11 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 		}
 		switch c.Op {
 		case gfx.OpBeginCompute:
-			if cpass, err = enc.BeginComputePass(nil); err != nil {
+			var desc *gw.ComputePassDescriptor
+			if queries != nil {
+				desc = queries.compute()
+			}
+			if cpass, err = enc.BeginComputePass(desc); err != nil {
 				cpass = nil
 				return fail(i, err)
 			}
@@ -119,10 +165,18 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 			if int(c.Index) >= len(l.Passes) {
 				return fail(i, fmt.Errorf("pass index %d out of range", c.Index))
 			}
+			surface = surface || d.usesSurface(l.Passes[c.Index].Color)
 			if err := d.fillPassDesc(&l.Passes[c.Index]); err != nil {
 				return fail(i, err)
 			}
-			if pass, err = enc.BeginRenderPass(&d.passDesc); err != nil {
+			if queries != nil {
+				queries.beginRender(&d.passDesc)
+			}
+			pass, err = enc.BeginRenderPass(&d.passDesc)
+			if queries != nil {
+				queries.endRender(&d.passDesc)
+			}
+			if err != nil {
 				pass = nil
 				return fail(i, err)
 			}
@@ -242,11 +296,14 @@ func (d *Device) Submit(l *gfx.CommandList) (gfx.SubmissionIndex, error) {
 		enc.DiscardEncoding()
 		return 0, fmt.Errorf("wgpu: command list ends inside a pass")
 	}
+	if queries != nil {
+		queries.resolve(enc)
+	}
 	cb, err := enc.Finish()
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: finish: %w", err)
 	}
-	idx, err := d.queue.Submit(cb)
+	idx, err := d.submitBuffer(cb, surface)
 	if err != nil {
 		d.dev.FreeCommandBuffer(cb)
 		return 0, fmt.Errorf("wgpu: submit: %w", err)
@@ -354,6 +411,16 @@ func (d *Device) ReadTexture(id gfx.TextureID, dst []byte) error {
 // ReadTextureRegion implements [gfx.Device]; a w and h of 0 read the whole
 // texture.
 func (d *Device) ReadTextureRegion(id gfx.TextureID, w, h uint32, dst []byte) error {
+	return d.readMipRegion(id, 0, w, h, dst)
+}
+
+// ReadTextureMip reads one complete colour mip with tightly packed rows.
+// As with ReadTexture, the texture needs TextureCopySrc.
+func (d *Device) ReadTextureMip(id gfx.TextureID, mip uint32, dst []byte) error {
+	return d.readMipRegion(id, mip, 0, 0, dst)
+}
+
+func (d *Device) readMipRegion(id gfx.TextureID, mip, w, h uint32, dst []byte) error {
 	d.mu.Lock()
 	o, ok := d.textures.Get(core.Handle[textureObj](id))
 	var t textureObj
@@ -372,11 +439,16 @@ func (d *Device) ReadTextureRegion(id gfx.TextureID, w, h uint32, dst []byte) er
 	if bpp == 0 || t.format.IsDepth() || t.layers > 1 {
 		return fmt.Errorf("%w: readback of format %d", gfx.ErrUnsupported, t.format)
 	}
-	if w == 0 && h == 0 {
-		w, h = t.w, t.h
+	// A zero mip count denotes a single level, including adopted images.
+	if levels := max(1, t.mips); mip >= levels {
+		return fmt.Errorf("wgpu: read mip %d of %q with %d levels", mip, t.label, levels)
 	}
-	if w == 0 || h == 0 || w > t.w || h > t.h {
-		return fmt.Errorf("wgpu: read %dx%d of %q, which is %dx%d", w, h, t.label, t.w, t.h)
+	mw, mh := gfx.MipSize(t.w, t.h, mip)
+	if w == 0 && h == 0 {
+		w, h = mw, mh
+	}
+	if w == 0 || h == 0 || w > mw || h > mh {
+		return fmt.Errorf("wgpu: read %dx%d of %q, which is %dx%d", w, h, t.label, mw, mh)
 	}
 	rowBytes := w * bpp
 	if len(dst) != int(rowBytes*h) {
@@ -397,14 +469,14 @@ func (d *Device) ReadTextureRegion(id gfx.TextureID, w, h uint32, dst []byte) er
 	}
 	enc.CopyTextureToBuffer(t.t, staging, []gw.BufferTextureCopy{{
 		BufferLayout: gw.ImageDataLayout{BytesPerRow: pitch, RowsPerImage: h},
-		TextureBase:  gw.ImageCopyTexture{Texture: t.t},
+		TextureBase:  gw.ImageCopyTexture{Texture: t.t, MipLevel: mip},
 		Size:         gw.Extent3D{Width: w, Height: h, DepthOrArrayLayers: 1},
 	}})
 	cb, err := enc.Finish()
 	if err != nil {
 		return fmt.Errorf("wgpu: finish: %w", err)
 	}
-	idx, err := d.queue.Submit(cb)
+	idx, err := d.submitBuffer(cb, false)
 	if err != nil {
 		d.dev.FreeCommandBuffer(cb)
 		return fmt.Errorf("wgpu: submit: %w", err)
@@ -461,6 +533,15 @@ func (d *Device) ReadBuffer(id gfx.BufferID, offset uint64, dst []byte) error {
 	if offset%4 != 0 || n%4 != 0 || offset+n > size {
 		return fmt.Errorf("wgpu: read %d bytes at %d of %q, which has %d", n, offset, label, size)
 	}
+	// Finish the producer before recording a synchronous Vulkan readback.
+	// Mapping the copy alone can return mixed probe generations on Intel
+	// after a burst of compute submissions. Async feedback stays in its
+	// producer's command buffer and does not use this path.
+	if d.caps.Backend == gfx.BackendVulkan && len(d.cbs) > 0 {
+		if err := d.Wait(d.cbs[len(d.cbs)-1].idx); err != nil {
+			return fmt.Errorf("wgpu: wait before reading %q: %w", label, err)
+		}
+	}
 	staging, err := d.dev.CreateBuffer(&gw.BufferDescriptor{Label: "readback", Size: n,
 		Usage: gw.BufferUsageCopyDst | gw.BufferUsageMapRead})
 	if err != nil {
@@ -476,7 +557,7 @@ func (d *Device) ReadBuffer(id gfx.BufferID, offset uint64, dst []byte) error {
 	if err != nil {
 		return fmt.Errorf("wgpu: finish: %w", err)
 	}
-	idx, err := d.queue.Submit(cb)
+	idx, err := d.submitBuffer(cb, false)
 	if err != nil {
 		d.dev.FreeCommandBuffer(cb)
 		return fmt.Errorf("wgpu: submit: %w", err)

@@ -1,10 +1,11 @@
 // Projected decals (god3.decal): draws a decal's box, finds the surface
 // each of its pixels shows in the prepass depth, and shades the decal's
-// material there with the scene's light. Feature keys: UNLIT, NORMAL_MAP.
+// material there with the scene's light. Feature keys: UNLIT, NORMAL_MAP, FILTER_RECEIVERS.
 #include "frame.wgsl"
 #include "lit_pass.wgsl"
 #include "material.wgsl"
 #include "pbr.wgsl"
+#include "pixel_gi_sample.wgsl"
 #include "decal_pass.wgsl"
 
 struct DecalOut {
@@ -13,7 +14,7 @@ struct DecalOut {
     @location(1) @interpolate(flat) inv1: vec4<f32>,
     @location(2) @interpolate(flat) inv2: vec4<f32>,
     @location(3) @interpolate(flat) color: vec4<f32>,
-    @location(4) @interpolate(flat) params: vec4<f32>, // x cosine of the widest angle, y 1/fade, z room probe
+    @location(4) @interpolate(flat) params: vec4<f32>, // x cosine of the widest angle, y 1/fade, z room probe, w DecalChannels
 };
 
 @vertex
@@ -75,6 +76,14 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     if (here.w <= 0.0) {
         discard;
     }
+#ifdef FILTER_RECEIVERS
+    // Both passes use the same invariant clip positions and depth format.
+    // Testing the nearest receiver against the original prepass keeps
+    // excluded geometry opaque, including a character crossing a wall.
+    if (textureLoad(receiver_depth, px, 0) != here.w) {
+        discard;
+    }
+#endif
     let world = here.xyz;
     let at = vec4<f32>(world, 1.0);
     let local = vec3<f32>(dot(in.inv0, at), dot(in.inv1, at), dot(in.inv2, at));
@@ -98,7 +107,9 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     let texel = 1.0 / vec2<f32>(textureDimensions(base_color_tex));
     let inset = min(0.5 * max(texel, max(abs(ux), abs(uy))), vec2<f32>(0.5));
     let uv = clamp(vec2<f32>(local.x + 0.5, 0.5 - local.y), inset, 1.0 - inset);
-    let base = material.base_color * in.color * textureSampleGrad(base_color_tex, material_sampler, uv, ux, uy);
+    let channels = u32(in.params.w);
+    let sampled = material.base_color * in.color * textureSampleGrad(base_color_tex, material_sampler, uv, ux, uy);
+    let base = vec4<f32>(select(in.color.rgb, sampled.rgb, (channels & 1u) != 0u), sampled.a);
     let opacity = clamp(base.a, 0.0, 1.0) * fade;
     if (opacity <= 0.0) {
         discard;
@@ -117,18 +128,21 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     }
     let t = normalize(right - n * dot(n, right));
     let b = normalize(top - n * dot(n, top) - t * dot(t, top));
-    n = normalize(t * (tn.x * material.params.z) + b * (tn.y * material.params.z) + n * max(tn.z, 0.05));
+    if ((channels & 2u) != 0u) {
+        n = normalize(t * (tn.x * material.params.z) + b * (tn.y * material.params.z) + n * max(tn.z, 0.05));
+    }
 #endif
-    let metallic = clamp(material.params.x * mr.b, 0.0, 1.0);
-    let rough = clamp(material.params.y * mr.g, 0.045, 1.0);
+    let metallic = select(0.0, clamp(material.params.x * mr.b, 0.0, 1.0), (channels & 4u) != 0u);
+    let rough = select(1.0, clamp(material.params.y * mr.g, 0.045, 1.0), (channels & 8u) != 0u);
     let diffuse = base.rgb * (1.0 - metallic);
     let f0 = mix(vec3<f32>(0.04), base.rgb, metallic);
     let screen = screen_shadows(in.clip.xy);
-    let occ = mix(1.0, occ_tex, material.params.w) * screen.x;
+    let own = select(1.0, mix(1.0, occ_tex, material.params.w), (channels & 16u) != 0u);
+    let occ = own * screen.x;
 
-    var color = material.emissive.rgb * emissive;
+    var color = select(vec3<f32>(0.0), material.emissive.rgb * emissive, (channels & 32u) != 0u);
     var intensity = frame.env.x;
-    var spec_dir = reflect(-v, n);
+    var spec_dir = reflected_direction(-v, n);
     var layer = 0;
     let probe = u32(in.params.z);
     if (probe > 0u) {
@@ -137,30 +151,46 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         layer = i32(p.box_min_layer.w);
         intensity = intensity * p.center_intensity.w;
     }
-    var ambient = textureSampleLevel(env_irradiance, clamp_sampler, n, layer, 0.0).rgb * intensity;
+    let sky = textureSampleLevel(env_irradiance, clamp_sampler, n, layer, 0.0).rgb * intensity;
+    var ambient = sky * screen.x;
     if (frame.gi_min.w > 0.5) {
         let outside = max(max(frame.gi_min.xyz - world, world - frame.gi_max.xyz), vec3<f32>(0.0));
         let inside = clamp(1.0 - length(outside) * 2.0, 0.0, 1.0);
         if (inside > 0.0) {
-            ambient = mix(ambient, gi_irradiance(world, n), inside);
+            ambient = mix(ambient, gi_irradiance(world, n) * gi_occlusion(screen.x), inside);
         }
     }
-    color = color + ambient * diffuse * occ;
-    let reflected = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, rough * frame.env.z).rgb * intensity * occ;
+    var ambient_light = ambient * own;
+    var openness = 1.0;
+    if (frame.soft.w > 1.5) {
+        let traced = pixel_indirect(in.clip.xy, n);
+        ambient_light = mix(ambient_light, traced.rgb * own, traced.a);
+        openness = mix(1.0, traced_openness(traced.rgb, sky), traced.a);
+    }
+    color = color + ambient_light * diffuse;
+    let reflected = textureSampleLevel(env_specular, clamp_sampler, spec_dir, layer, rough * frame.env.z).rgb * (intensity * occ * openness);
     let nv = clamp(dot(n, v), 0.0, 1.0);
     let ab = textureSampleLevel(brdf_lut, clamp_sampler, vec2<f32>(nv, rough), 0.0).rg;
-    color = color + reflected * (f0 * ab.x + ab.y);
+    var layers: Layers;
+    layers.recovered = recovered_specular(f0, ab);
+    color = color + reflected * (f0 * ab.x + ab.y) * (vec3<f32>(1.0) + layers.recovered);
 
     let view_dist = -(frame.view * at).z;
     let spin = shadow_spin(in.clip.xy);
     let sun_l = -frame.sun_dir.xyz;
     if (dot(n, sun_l) > 0.0) {
         let sun_vis = sun_shadow(world, geometric, view_dist, spin) * screen.y;
-        color = color + shade(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough);
+        color = color + shade(n, v, sun_l, frame.sun_color.rgb * sun_vis, diffuse, f0, rough, layers.recovered);
     }
     let cl = clusters[cluster_of(in.clip.xy, view_dist)];
-    for (var i = 0u; i < cl.y; i = i + 1u) {
-        color = color + point_light(light_index[cl.x + i], world, n, v, diffuse, f0, rough, spin);
+    var left=select(1024u,frame.pixel_lights,frame.pixel_lights>0u);
+    for (var words = cl.y; words != 0u && left>0u; words = words & (words - 1u)) {
+        let word = firstTrailingBit(words);
+        for (var bits = light_index[cl.x + word]; bits != 0u && left>0u; bits = bits & (bits - 1u)) {
+            left--;
+            let k = word * 32u + firstTrailingBit(bits);
+            color = color + point_light(k, world, n, v, diffuse, f0, rough, spin, vec4<f32>(0.0), layers);
+        }
     }
     return vec4<f32>(color, opacity);
 #endif

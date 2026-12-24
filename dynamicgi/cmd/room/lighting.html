@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trogon · Lighting study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101315;color:#f6f4ed;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1260px;padding:3.5vw 4vw;margin:auto}header,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #34393b;padding-bottom:18px;margin-bottom:30px}h1{font-size:clamp(26px,4vw,44px);font-weight:520;line-height:1.14;letter-spacing:-.045em;margin:4px 0}
+small,th{font:12px/1.5 ui-monospace,monospace;letter-spacing:.05em;color:#adb7b7}small{color:#a3e6d2}p{color:#b8c1c1;font-size:14px;margin:10px 0}
+section{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(365px,1fr);gap:4vw}img{width:100%;display:block;aspect-ratio:4/3;background:black;border-radius:5px;margin-bottom:20px}
+button,select{padding:7px 12px;background:#1d2325;color:#ecf1f0;border:1px solid #465153;border-radius:5px;font:inherit;cursor:pointer}button[aria-pressed=true]{background:#a3e6d2;color:#0d2121}
+input{width:100%;margin:17px 0;accent-color:#a3e6d2}h2{font-weight:500;font-size:21px;margin:0}table{width:100%;border-collapse:collapse;margin:20px 0}
+td,th{text-align:right;border-bottom:1px solid #2c3335;padding:7px 3px}td:first-child,th:first-child{text-align:left}
+td:first-child{background:linear-gradient(to right,#24413d var(--bar),transparent var(--bar)) 0 100% / 100% 3px no-repeat}
+output{color:#a3e6d2;font-family:ui-monospace,monospace} @media(max-width:450px){td,th{padding:6px 1px;font-size:11px}main{padding:12px}} @media(max-width:900px){section{grid-template-columns:1fr}aside{margin-top:22px}main{padding:24px}}
+</style>
+<main>
+<header><div><small>TROGON ENGINE &nbsp; / &nbsp; LIGHTING{{if eq .Traversal "hardware"}} &nbsp; / &nbsp; VULKAN RAY QUERIES{{else if eq .Traversal "compute"}} &nbsp; / &nbsp; COMPUTE RAYS{{end}}{{if ne .GI "proxy"}} &nbsp; / &nbsp; {{.GI}} mesh GI · {{.Bounces}} hits{{end}}</small><h1>Diffuse bounce study</h1></div>
+<select id="mode" aria-label="Lighting contribution"><option value="combined">Direct + indirect</option><option value="indirect" {{if not .Direct}}selected{{end}}>Indirect only</option><option value="direct">Direct only</option></select></header>
+<section><article>
+<img id="room" alt="A white sphere lit by indirect light reflected by a red and a blue wall">
+<div class="line"><label for="pos">Lamp position</label><output for="pos" id="distance"></output></div>
+<input type="range" min="0" max="8" step="1" value="0" id="pos" list="marks">
+<datalist id="marks"><option value="0"><option value="4"><option value="8"></datalist>
+<div class="line"><button id="left">Red wall</button><button id="right">Blue wall</button></div>
+<div class="line"><label for="partition">Blue wall partition</label>
+<select id="partition"><option value="8">Open</option><option value="9">Solid</option>{{if ne .GI "proxy"}}<option value="10">Perforated</option><option value="11">Translucent</option>{{if ge .Bounces 2}}<option value="12">Glass · IOR 1.0</option><option value="13">Glass · IOR 1.5</option>{{end}}{{end}}</select></div>
+<p>Choosing a partition moves the lamp to the blue wall. Switch to indirect light to compare how much reaches the sphere.</p>
+</article>
+<aside><div class="line"><h2>Render passes</h2><output id="total"></output></div>
+<table><thead><tr><th>Pass</th><th>Draws</th><th>Dispatches</th><th>CPU µs</th><th>GPU µs</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="line"><span>Tracked buffers and textures</span><output id="memory"></output></div>
+<p>CPU measures command encoding. GPU measures timestamp intervals on the device. A dash means no measurement. Totals sum the listed passes.</p></aside></section>
+</main>
+<script>
+const shots={{.Shots}}, el=id=>document.getElementById(id);
+let selected=0;
+function show(i){
+ selected=i;
+ const shot=shots[el('mode').value][i];
+ el('room').src='data:image/png;base64,'+shot.PNG;
+ el('pos').value=Math.min(i,8);
+ el('partition').value=Math.max(8,i);
+ el('distance').value=shot.X.toFixed(2)+' m';
+ el('memory').value=(shot.Memory/1048576).toFixed(1)+' MiB';
+ const list=shot.Passes.filter(p=>p.Commands),gpu=list.some(p=>p.GPUIntervals),max=Math.max(1,...list.map(p=>gpu?p.GPU:p.Encode));
+ el('rows').replaceChildren();
+ for(const p of list){
+  const row=el('rows').insertRow();
+  row.style.setProperty('--bar',100*(gpu?p.GPU:p.Encode)/max+'%');
+  for(const value of [p.Name,p.Draws,p.Dispatches,(p.Encode/1000).toFixed(1),p.GPUIntervals?(p.GPU/1000).toFixed(1):"–"]) row.insertCell().textContent=value;
+ }
+ const sum=key=>(list.reduce((n,p)=>n+p[key],0)/1000).toFixed(1);
+ el('total').value='CPU '+sum('Encode')+' µs'+(gpu?' · GPU '+sum('GPU')+' µs':'');
+}
+el('pos').oninput=e=>show(+e.target.value);
+el('left').onclick=()=>show(0);
+el('right').onclick=()=>show(8);
+el('partition').onchange=e=>show(+e.target.value);
+el('mode').onchange=()=>show(selected);
+show(0);
+</script>
+</html>

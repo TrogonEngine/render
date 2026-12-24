@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/go-gl/mathgl/mgl32"
-
 	"github.com/trogonengine/core/contracts/gfx"
 )
 
@@ -23,8 +22,8 @@ func TestOrder(t *testing.T) {
 	p.Show(&s, nil, Effects{Packet: &fx, Layer: 1}, Effects{Packet: &fx, Layer: 5})
 	a, disc, lit := look{shader: "prog/a"}, look{shader: particlePrefix}, look{shader: particlePrefix, lit: true}
 	want := []run{
-		{first: 0, count: 2}, {true, disc, 0, 1}, {true, lit, 1, 1}, {true, a, 2, 2},
-		{first: 2, count: 1}, {true, disc, 4, 1}, {true, lit, 5, 1}, {true, a, 6, 2},
+		{first: 0, count: 2}, {particles: true, look: disc, first: 0, count: 1}, {particles: true, look: lit, first: 1, count: 1}, {particles: true, look: a, first: 2, count: 2},
+		{first: 2, count: 1}, {particles: true, look: disc, first: 4, count: 1}, {particles: true, look: lit, first: 5, count: 1}, {particles: true, look: a, first: 6, count: 2},
 	}
 	if len(p.runs) != len(want) {
 		t.Fatalf("%+v", p.runs)
@@ -47,6 +46,8 @@ func TestOrder(t *testing.T) {
 // over from an effect, and leaves unlit sprites exact.
 func TestLight(t *testing.T) {
 	r := newRenderer(t)
+	caps := r.Caps()
+	t.Log(caps.String())
 	p, err := Register(r)
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +95,13 @@ func TestLight(t *testing.T) {
 	if l, rr := img.NRGBAAt(20, 16).R, img.NRGBAAt(23, 16).R; l < rr+20 {
 		t.Errorf("bevel: left %d, right %d", l, rr)
 	}
+	// The four-pixel post still blocks a long ray towards the sun.
+	sun := draw(&Lighting{Sun: gfx.DirectionalLight{
+		Direction: mgl32.Vec3{2, 0, -1}, Color: mgl32.Vec3{1, 1, 1},
+	}})
+	if lit, shaded := sun.NRGBAAt(12, 16).R, sun.NRGBAAt(28, 16).R; lit == 0 || shaded != 0 {
+		t.Errorf("sun: lit %d, shadow %d", lit, shaded)
+	}
 	// The same light from an effect, whose Y points up, in metres.
 	fx := gfx.FramePacket{Lights: []gfx.Light{{Position: mgl32.Vec3{0, 1, .125}, Color: mgl32.Vec3{1, 1, 1}, Intensity: 1.2, Range: 20}}}
 	same := draw(&Lighting{Unit: 8}, Effects{Packet: &fx, X: 10, Y: 24})
@@ -102,6 +110,33 @@ func TestLight(t *testing.T) {
 			t.Errorf("at %v: %d from a light, %d from an effect", at, a, b)
 		}
 	}
+	lamp.Occluders = []Polygon{{Points: []mgl32.Vec2{{8, 11}, {12, 11}, {10, 12}}, Height: 6}}
+	if got := draw(lamp).NRGBAAt(10, 7).R; got != 0 || img.NRGBAAt(10, 7).R == 0 {
+		t.Fatalf("polygon cast %d, original %d", got, img.NRGBAAt(10, 7).R)
+	}
+	// Only the last light, last post and final polygon affect these pixels.
+	large := *lamp
+	sprites := s.Sprites
+	for range 22 {
+		large.Lights = append([]gfx.Light{{Range: 20, Intensity: 1}}, large.Lights...)
+		large.Occluders = append([]Polygon{{Height: 1, Points: []mgl32.Vec2{{61, 29}, {62, 29}, {62, 30}}}}, large.Occluders...)
+		s.Sprites = append([]Sprite{{Rect: Rect{55, 27, 2, 2}, Layer: -1, Color: color.NRGBA{A: 255}, Height: 1}}, s.Sprites...)
+	}
+	many := draw(&large)
+	if many.NRGBAAt(12, 16).R != near || many.NRGBAAt(28, 16).R != 0 || many.NRGBAAt(10, 7).R != 0 {
+		t.Fatal("truncated late light, box or polygon")
+	}
+	s.Sprites = sprites
+	lamp.Occluders = nil
+	normal, err := r.UploadTexture(&gfx.TextureData{Width: 1, Height: 1, Format: gfx.FormatRGBA8Unorm, Mips: [][]byte{{255, 128, 128, 255}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Sprites[0].Art.Normal = normal
+	if got := draw(lamp).NRGBAAt(14, 16).R; got > 5 {
+		t.Errorf("normal facing away %d", got)
+	}
+	s.Sprites[0].Art.Normal = 0
 	// A lit particle takes the light on the side that faces it; y is up in
 	// its shader; additive ones never darken.
 	if err := p.AddParticleShader("half", "fn surface(p: Particle) -> Surface {\n    return painted(vec4<f32>(p.color.rgb, step(0.0, p.uv.y)));\n}"); err != nil {

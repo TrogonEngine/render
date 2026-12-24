@@ -19,7 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gogpu/gpucontext"
@@ -28,6 +31,7 @@ import (
 
 	"github.com/trogonengine/core"
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/internal/gpulimits"
 	"github.com/trogonengine/render/internal/gpupolicy"
 )
 
@@ -50,8 +54,8 @@ type Config struct {
 	// hybrid laptop draws on its discrete GPU (§15.12).
 	LowPower bool
 	// NoFallback turns off the fallback to the software backend when
-	// Backend is empty and the primary backend has no adapter here (a VM,
-	// a machine without drivers).
+	// Backend is empty and the primary backend has no usable adapter
+	// or grants limits below the renderer's baseline.
 	NoFallback bool
 	// Blocklist lists drivers Open refuses (§15.12): a matching adapter
 	// counts as missing, so Open falls back to the software backend.
@@ -85,15 +89,21 @@ type (
 		tag                   gfx.MemoryTag
 		borrowed              bool // the window library's swapchain image: never released here
 	}
-	samplerObj  struct{ s *gw.Sampler }
-	shaderObj   struct{ m *gw.ShaderModule }
-	layoutObj   struct{ l *gw.BindGroupLayout }
+	samplerObj struct{ s *gw.Sampler }
+	shaderObj  struct{ m *gw.ShaderModule }
+	layoutObj  struct {
+		l       *gw.BindGroupLayout
+		entries []gfx.BindingLayout
+	}
 	pipelineObj struct {
 		p      *gw.RenderPipeline  // a render pipeline, or
 		cp     *gw.ComputePipeline // a compute pipeline
 		layout *gw.PipelineLayout
 	}
-	bindGroupObj struct{ g *gw.BindGroup }
+	bindGroupObj struct {
+		g    *gw.BindGroup
+		rays raySceneRef
+	}
 )
 
 type inflightCB struct {
@@ -114,6 +124,10 @@ type Device struct {
 	// adopted is set for a device the window library created and owns
 	// (Adopt): Close and Rebuild leave it alone.
 	adopted bool
+	// Read once for both Open and Adopt so background jobs and rebuilds
+	// keep using the same built-in shader policy.
+	crossSPIRV  bool
+	shadersDisk shaderDisk
 	// fellBack is why Open did not use the primary backend, or nil.
 	fellBack error
 	surface  gfx.Surface
@@ -130,6 +144,8 @@ type Device struct {
 	bindGroups core.Arena[bindGroupObj]
 	samplers   core.Arena[samplerObj]
 	stats      gfx.DeviceStats
+	uploaded   atomic.Uint64
+	waited     atomic.Int64
 	heap       heapReport
 
 	// Render-thread state, used by Submit, Wait and ReadTexture.
@@ -148,11 +164,11 @@ var (
 // Open creates a device with no window and no surface, on the
 // high-performance adapter unless cfg.LowPower is set. With cfg.Backend
 // empty it tries the platform's primary backend, then, unless
-// cfg.NoFallback is set, the software backend (§15.12: the fallback chain
-// reaches a software driver); [Device.FellBack] reports why the primary
-// one failed. It returns an error wrapping [gfx.ErrNoAdapter] when no
-// backend tried has an adapter here, and [gfx.ErrUnknownBackend] for a
-// backend this package does not know.
+// cfg.NoFallback is set, the software backend if the primary lacks a
+// usable adapter or grants limits below the renderer's baseline.
+// [Device.FellBack] reports why the primary one failed. Open wraps
+// [gfx.ErrNoAdapter] for a missing adapter, [gfx.ErrUnsupported] for
+// insufficient limits and [gfx.ErrUnknownBackend] for an unknown backend.
 func Open(cfg Config) (*Device, error) {
 	if cfg.Backend != "" {
 		return open(cfg)
@@ -161,12 +177,22 @@ func Open(cfg Config) (*Device, error) {
 }
 
 // openChain opens primary, then the software backend if primary has no
-// adapter and cfg allows the fallback.
+// usable adapter and cfg allows the fallback.
 func openChain(cfg Config, primary gfx.Backend) (*Device, error) {
 	cfg.Backend = primary
 	d, err := open(cfg)
-	if err == nil || cfg.NoFallback || primary == gfx.BackendSoftware || !errors.Is(err, gfx.ErrNoAdapter) {
-		return d, err
+	if err == nil {
+		return d, nil
+	}
+	return softwareFallback(cfg, err)
+}
+
+// A device below the core limits is unusable even if the adapter exists.
+// Only automatic backend selection reaches this path.
+func softwareFallback(cfg Config, err error) (*Device, error) {
+	if cfg.NoFallback || cfg.Backend == gfx.BackendSoftware ||
+		(!errors.Is(err, gfx.ErrNoAdapter) && !errors.Is(err, gfx.ErrUnsupported)) {
+		return nil, err
 	}
 	cfg.Backend = gfx.BackendSoftware
 	sd, serr := open(cfg)
@@ -225,8 +251,8 @@ func open(cfg Config) (*Device, error) {
 		return nil, err
 	}
 
-	limits, clamped := requestedLimits(cfg.Backend, fromLimits(ad.Limits()))
-	if err := checkBaseline(info.Name, limits); err != nil {
+	limits, clamped := requestedLimits(cfg.Backend, gpulimits.FromLimits(ad.Limits()))
+	if err := gpulimits.CheckBaseline(info.Name, limits); err != nil {
 		ad.Release()
 		inst.Release()
 		return nil, err
@@ -241,17 +267,51 @@ func open(cfg Config) (*Device, error) {
 		RequiredFeatures: features,
 		RequiredLimits:   toLimits(limits),
 	}
-	dev, err := ad.RequestDevice(&desc)
+	base := desc
+	requestRayQueries(&desc, cfg.Backend, ad)
+	dev, err := requestWithFallback(ad.RequestDevice, &desc, base)
 	if err != nil {
 		ad.Release()
 		inst.Release()
 		return nil, fmt.Errorf("wgpu: %s: request device: %w", cfg.Backend, err)
 	}
+	granted := gpulimits.FromLimits(dev.Limits())
+	if err := gpulimits.CheckBaseline(info.Name, granted); err != nil {
+		dev.Release()
+		ad.Release()
+		inst.Release()
+		return nil, err
+	}
 	d := &Device{inst: inst, ad: ad, dev: dev, queue: dev.Queue(), devDesc: desc}
 	d.caps = adapterCaps(cfg.Backend, info)
-	d.caps.Limits, d.caps.Clamped, d.caps.Features = fromLimits(dev.Limits()), clamped, fromFeatures(dev.Features())
+	d.caps.Limits, d.caps.Clamped, d.caps.Features = granted, clamped, grantedFeatures(dev)
+	d.crossSPIRV = crossSPIRVEnabled(d.caps.Backend)
+	if d.caps.Backend == gfx.BackendVulkan || d.crossSPIRV {
+		d.shadersDisk.dir = shaderDirectory(d.caps, d.surfFmt)
+	}
 	d.passDesc.ColorAttachments = d.colorAtt[:]
 	return d, nil
+}
+
+// The direct DXIL compiler is a separate GPU experiment. Leave its
+// shader source unchanged when a caller has opted into it.
+func crossSPIRVEnabled(backend gfx.Backend) bool {
+	return os.Getenv("TROGON_CROSS_SPIRV") == "1" &&
+		(backend == gfx.BackendMetal || backend == gfx.BackendDX12 && os.Getenv("GOGPU_DX12_DXIL") != "1")
+}
+
+// A driver can advertise ray queries but still reject the extra limits.
+// Remember which descriptor actually worked, including for rebuilds.
+func requestWithFallback(request func(*gw.DeviceDescriptor) (*gw.Device, error), desc *gw.DeviceDescriptor, base gw.DeviceDescriptor) (*gw.Device, error) {
+	dev, err := request(desc)
+	if err == nil || desc.RequiredFeatures == base.RequiredFeatures {
+		return dev, err
+	}
+	dev, err = request(&base)
+	if err == nil {
+		*desc = base
+	}
+	return dev, err
 }
 
 // adapterCaps is the part of Caps the adapter alone describes.
@@ -339,9 +399,13 @@ func Adopt(s gfx.Surface) (*Device, error) {
 	info := ad.Info()
 	d := &Device{ad: ad, dev: dev, queue: dev.Queue(), adopted: true, surface: s, surfFmt: format}
 	d.caps = adapterCaps(backendName(info.Backend), info)
-	d.caps.Limits, d.caps.Features = fromLimits(dev.Limits()), fromFeatures(dev.Features())
-	if err := checkBaseline(d.caps.Adapter, d.caps.Limits); err != nil {
+	d.caps.Limits, d.caps.Features = gpulimits.FromLimits(dev.Limits()), grantedFeatures(dev)
+	if err := gpulimits.CheckBaseline(d.caps.Adapter, d.caps.Limits); err != nil {
 		return nil, err
+	}
+	d.crossSPIRV = crossSPIRVEnabled(d.caps.Backend)
+	if d.caps.Backend == gfx.BackendVulkan || d.crossSPIRV {
+		d.shadersDisk.dir = shaderDirectory(d.caps, d.surfFmt)
 	}
 	d.passDesc.ColorAttachments = d.colorAtt[:]
 	return d, nil
@@ -399,6 +463,10 @@ func (d *Device) dropSurfaceLocked() {
 // library owns it and ends its run when it is lost, so Rebuild returns an
 // error wrapping [gfx.ErrUnsupported].
 func (d *Device) Rebuild() error {
+	return d.rebuild(d.ad.RequestDevice)
+}
+
+func (d *Device) rebuild(request func(*gw.DeviceDescriptor) (*gw.Device, error)) error {
 	if d.adopted {
 		return fmt.Errorf("%w: the window library owns this device", gfx.ErrUnsupported)
 	}
@@ -416,17 +484,13 @@ func (d *Device) Rebuild() error {
 	d.mu.Lock()
 	live := d.releaseAllLocked()
 	d.mu.Unlock()
-	d.dev.Release()
-
-	dev, err := d.ad.RequestDevice(&d.devDesc)
+	// Close still owns the old device until a replacement is available.
+	// A failed request must leave the adapter alive for the next attempt.
+	dev, err := request(&d.devDesc)
 	if err != nil {
-		d.mu.Lock()
-		d.closed = true // nothing is left to use or free
-		d.mu.Unlock()
-		d.ad.Release()
-		d.inst.Release()
 		return fmt.Errorf("wgpu: rebuild: request device: %w", err)
 	}
+	d.dev.Release()
 	d.dev, d.queue = dev, dev.Queue()
 	d.state.reset()
 	var errs []error
@@ -462,7 +526,14 @@ func (d *Device) invalid(r gfx.Resource) error {
 
 // CreateBuffer implements [gfx.Device].
 func (d *Device) CreateBuffer(desc *gfx.BufferDesc) (gfx.BufferID, error) {
-	b, err := d.dev.CreateBuffer(&gw.BufferDescriptor{Label: desc.Label, Size: desc.Size, Usage: bufferUsage(desc.Usage)})
+	return d.createBuffer(desc, 0)
+}
+
+func (d *Device) createBuffer(desc *gfx.BufferDesc, extra gputypes.BufferUsage) (gfx.BufferID, error) {
+	if desc.Size > d.caps.Limits.MaxBufferSize {
+		return 0, over(desc.Label, "MaxBufferSize", desc.Size, d.caps.Limits.MaxBufferSize)
+	}
+	b, err := d.dev.CreateBuffer(&gw.BufferDescriptor{Label: desc.Label, Size: desc.Size, Usage: bufferUsage(desc.Usage) | extra})
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: buffer %q: %w", desc.Label, err)
 	}
@@ -488,17 +559,20 @@ func (d *Device) WriteBuffer(id gfx.BufferID, offset uint64, data []byte) error 
 	if !ok {
 		return d.invalid(id.Resource())
 	}
-	return d.queue.WriteBuffer(b, offset, data)
+	return d.recordUpload(len(data), d.queue.WriteBuffer(b, offset, data))
 }
 
 // CreateTexture implements [gfx.Device].
 func (d *Device) CreateTexture(desc *gfx.TextureDesc) (gfx.TextureID, error) {
+	if err := d.checkTexture(desc); err != nil {
+		return 0, err
+	}
 	format, err := textureFormat(desc.Format)
 	if err != nil {
 		return 0, err
 	}
-	if desc.Format.IsCompressed() && !d.caps.Features.Has(gfx.FeatureTextureCompressionBC) {
-		return 0, fmt.Errorf("%w: texture %q: %s needs texture-compression-bc", gfx.ErrUnsupported, desc.Label, desc.Format)
+	if !d.caps.Features.Samples(desc.Format) {
+		return 0, fmt.Errorf("%w: texture %q: %s needs %s", gfx.ErrUnsupported, desc.Label, desc.Format, compressionFeature(desc.Format))
 	}
 	layers, mips := desc.LayerCount(), desc.MipCount()
 	t, err := d.dev.CreateTexture(&gw.TextureDescriptor{
@@ -604,9 +678,9 @@ func (d *Device) WriteTexture(id gfx.TextureID, mip, layer uint32, data []byte) 
 	extent := &gw.Extent3D{Width: bw * b, Height: bh * b, DepthOrArrayLayers: 1}
 	rowBytes := bw * uint32(t.format.BlockBytes())
 	if t.format.IsCompressed() && d.caps.Backend != gfx.BackendSoftware && d.caps.Backend != gfx.BackendGLES {
-		return d.copyBlocks(dst, extent, data, rowBytes, bh)
+		return d.recordUpload(len(data), d.copyBlocks(dst, extent, data, rowBytes, bh))
 	}
-	return d.queue.WriteTexture(dst, data, &gw.ImageDataLayout{BytesPerRow: rowBytes, RowsPerImage: bh}, extent)
+	return d.recordUpload(len(data), d.queue.WriteTexture(dst, data, &gw.ImageDataLayout{BytesPerRow: rowBytes, RowsPerImage: bh}, extent))
 }
 
 // copyBlocks uploads block-compressed data through a staging buffer of its
@@ -643,7 +717,7 @@ func (d *Device) copyBlocks(dst *gw.ImageCopyTexture, extent *gw.Extent3D, data 
 	if err != nil {
 		return fmt.Errorf("wgpu: finish: %w", err)
 	}
-	idx, err := d.queue.Submit(cb)
+	idx, err := d.submitBuffer(cb, false)
 	if err != nil {
 		d.dev.FreeCommandBuffer(cb)
 		return fmt.Errorf("wgpu: submit: %w", err)
@@ -660,6 +734,14 @@ func (d *Device) CreateSampler(desc *gfx.SamplerDesc) (gfx.SamplerID, error) {
 	a := addressMode(desc.Address)
 	sd := &gw.SamplerDescriptor{Label: desc.Label, AddressModeU: a, AddressModeV: a, AddressModeW: a,
 		MagFilter: filterMode(desc.Filter), MinFilter: filterMode(desc.Filter), MipmapFilter: filterMode(desc.MipFilter)}
+	if desc.Anisotropy > 1 {
+		if desc.Anisotropy > 16 || desc.Filter != gfx.FilterLinear || desc.MipFilter != gfx.FilterLinear {
+			return 0, fmt.Errorf("wgpu: sampler %q requires linear filters and anisotropy <= 16", desc.Label)
+		}
+		if d.ad.DownlevelCapabilities().Flags.Contains(gputypes.DownlevelFlagsAnisotropicFiltering) {
+			sd.Anisotropy = desc.Anisotropy
+		}
+	}
 	if desc.Compare != gfx.CompareUndefined {
 		sd.Compare = compareFunction(desc.Compare)
 	}
@@ -678,7 +760,11 @@ func (d *Device) CreateSampler(desc *gfx.SamplerDesc) (gfx.SamplerID, error) {
 
 // CreateShader implements [gfx.Device].
 func (d *Device) CreateShader(desc *gfx.ShaderDesc) (gfx.ShaderID, error) {
-	m, err := d.dev.CreateShaderModule(&gw.ShaderModuleDescriptor{Label: desc.Label, WGSL: desc.WGSL})
+	return d.createModule(&gw.ShaderModuleDescriptor{Label: desc.Label, WGSL: desc.WGSL})
+}
+
+func (d *Device) createModule(desc *gw.ShaderModuleDescriptor) (gfx.ShaderID, error) {
+	m, err := d.dev.CreateShaderModule(desc)
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: shader %q: %w", desc.Label, err)
 	}
@@ -694,8 +780,15 @@ func (d *Device) CreateShader(desc *gfx.ShaderDesc) (gfx.ShaderID, error) {
 // CreateBindGroupLayout implements [gfx.Device]. Fragment-only storage
 // bindings are widened to vertex and fragment (Metal, S0).
 func (d *Device) CreateBindGroupLayout(desc *gfx.BindGroupLayoutDesc) (gfx.BindGroupLayoutID, error) {
+	limit := d.caps.Limits.MaxBindingsPerBindGroup
+	if n := uint64(len(desc.Entries)); n > limit {
+		return 0, over(desc.Label, "MaxBindingsPerBindGroup", n, limit)
+	}
 	entries := make([]gputypes.BindGroupLayoutEntry, len(desc.Entries))
 	for i, e := range desc.Entries {
+		if n := uint64(e.Binding) + 1; n > limit {
+			return 0, over(desc.Label, "MaxBindingsPerBindGroup", n, limit)
+		}
 		le, err := layoutEntry(e)
 		if err != nil {
 			return 0, fmt.Errorf("wgpu: layout %q: %w", desc.Label, err)
@@ -712,31 +805,18 @@ func (d *Device) CreateBindGroupLayout(desc *gfx.BindGroupLayoutDesc) (gfx.BindG
 		l.Release()
 		return 0, gfx.ErrClosed
 	}
-	return gfx.BindGroupLayoutID(d.layouts.Insert(layoutObj{l})), nil
+	return gfx.BindGroupLayoutID(d.layouts.Insert(layoutObj{l, slices.Clone(desc.Entries)})), nil
 }
 
 // CreatePipeline implements [gfx.Device].
 func (d *Device) CreatePipeline(desc *gfx.PipelineDesc) (gfx.PipelineID, error) {
-	d.mu.Lock()
-	sh, ok := d.shaders.Get(core.Handle[shaderObj](desc.Shader))
-	var mod *gw.ShaderModule
-	if ok {
-		mod = sh.m
+	if err := d.checkGraphics(desc); err != nil {
+		return 0, err
 	}
-	bgls := make([]*gw.BindGroupLayout, len(desc.BindGroupLayouts))
-	for i, id := range desc.BindGroupLayouts {
-		l, lok := d.layouts.Get(core.Handle[layoutObj](id))
-		if !lok {
-			ok = false
-			break
-		}
-		bgls[i] = l.l
+	mod, bgls, err := d.pipelineInputs(desc.Label, desc.Shader, desc.BindGroupLayouts, desc.VertexBuffers)
+	if err != nil {
+		return 0, err
 	}
-	d.mu.Unlock()
-	if !ok {
-		return 0, fmt.Errorf("wgpu: pipeline %q: %w: shader or bind-group layout", desc.Label, gfx.ErrInvalidHandle)
-	}
-
 	rd, err := pipelineDescriptor(desc, mod)
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: pipeline %q: %w", desc.Label, err)
@@ -763,24 +843,9 @@ func (d *Device) CreatePipeline(desc *gfx.PipelineDesc) (gfx.PipelineID, error) 
 
 // CreateComputePipeline implements [gfx.Device].
 func (d *Device) CreateComputePipeline(desc *gfx.ComputePipelineDesc) (gfx.PipelineID, error) {
-	d.mu.Lock()
-	sh, ok := d.shaders.Get(core.Handle[shaderObj](desc.Shader))
-	var mod *gw.ShaderModule
-	if ok {
-		mod = sh.m
-	}
-	bgls := make([]*gw.BindGroupLayout, len(desc.BindGroupLayouts))
-	for i, id := range desc.BindGroupLayouts {
-		l, lok := d.layouts.Get(core.Handle[layoutObj](id))
-		if !lok {
-			ok = false
-			break
-		}
-		bgls[i] = l.l
-	}
-	d.mu.Unlock()
-	if !ok {
-		return 0, fmt.Errorf("wgpu: compute pipeline %q: %w: shader or bind-group layout", desc.Label, gfx.ErrInvalidHandle)
+	mod, bgls, err := d.pipelineInputs(desc.Label, desc.Shader, desc.BindGroupLayouts, nil)
+	if err != nil {
+		return 0, err
 	}
 	layout, err := d.dev.CreatePipelineLayout(&gw.PipelineLayoutDescriptor{Label: desc.Label, BindGroupLayouts: bgls})
 	if err != nil {
@@ -844,6 +909,12 @@ func (d *Device) CreateBindGroup(desc *gfx.BindGroupDesc) (gfx.BindGroupID, erro
 			if !bok {
 				ok = false
 			} else {
+				if ok {
+					if err := d.checkRange(desc.Label, l, e, b.size); err != nil {
+						d.mu.Unlock()
+						return 0, err
+					}
+				}
 				entries[i].Buffer = b.b
 			}
 		}
@@ -865,7 +936,7 @@ func (d *Device) CreateBindGroup(desc *gfx.BindGroupDesc) (gfx.BindGroupID, erro
 		g.Release()
 		return 0, gfx.ErrClosed
 	}
-	return gfx.BindGroupID(d.bindGroups.Insert(bindGroupObj{g})), nil
+	return gfx.BindGroupID(d.bindGroups.Insert(bindGroupObj{g: g})), nil
 }
 
 // Bytes implements [gfx.Device].
@@ -938,6 +1009,7 @@ func (d *Device) releaseLocked(r gfx.Resource) bool {
 		h := core.Handle[bindGroupObj](r.ID)
 		if o, ok := d.bindGroups.Get(h); ok {
 			o.g.Release()
+			o.rays.release()
 			return d.bindGroups.Remove(h)
 		}
 	case gfx.KindSampler:
@@ -997,12 +1069,14 @@ func (d *Device) Stats() gfx.DeviceStats {
 // Completed implements [gfx.Device].
 func (d *Device) Completed() gfx.SubmissionIndex { return gfx.SubmissionIndex(d.queue.Poll()) }
 
-// Wait implements [gfx.Device]. The library has no wait for one
-// submission, so this waits for the device to go idle when i has not
-// completed yet.
+// Wait implements [gfx.Device]. Wait only for the oldest required
+// submission on timeline devices so newer frames stay in flight.
 func (d *Device) Wait(i gfx.SubmissionIndex) error {
 	if d.Completed() < i {
-		if err := d.dev.WaitIdle(); err != nil {
+		start := time.Now()
+		err := d.dev.WaitSubmission(uint64(i))
+		d.waited.Add(int64(time.Since(start)))
+		if err != nil {
 			return fmt.Errorf("wgpu: wait for submission %d: %w", i, err)
 		}
 	}
@@ -1166,7 +1240,7 @@ func (p *Plugin) report(d *Device) {
 	args := []any{"backend", c.Backend, "type", c.DeviceType, "adapter", c.Adapter, "driver", c.Driver, "window", d.adopted}
 	switch {
 	case d.fellBack != nil:
-		log.Warn("render: no GPU adapter on the primary backend; drawing with the software driver", append(args, "reason", d.fellBack)...)
+		log.Warn("render: no usable GPU adapter on the primary backend; drawing with the software driver", append(args, "reason", d.fellBack)...)
 	case c.DeviceType == gfx.DeviceCPU:
 		log.Warn("render: the adapter is a software driver; drawing will be slow", args...)
 	default:
@@ -1183,11 +1257,45 @@ func (p *Plugin) Shutdown(app *core.App) error {
 // Device returns the device after Init.
 func (p *Plugin) Device() *Device { return p.dev }
 
-// Core limits are required by the built-in passes. Never submit a pipeline
-// that exceeds them. Extension limits are optional.
-func checkBaseline(adapter string, limits gfx.Limits) error {
-	if missing := gfx.BelowBaseline(limits); len(missing) != 0 {
-		return fmt.Errorf("%w: %s is below the WebGPU baseline: %v", gfx.ErrUnsupported, adapter, missing)
+// compressionFeature names the WebGPU feature a compressed format needs.
+func compressionFeature(f gfx.TextureFormat) string {
+	switch {
+	case f.IsETC2():
+		return "texture-compression-etc2"
+	case f.IsASTC():
+		return "texture-compression-astc"
 	}
-	return nil
+	return "texture-compression-bc"
+}
+
+func (d *Device) recordUpload(size int, err error) error {
+	if err == nil {
+		d.uploaded.Add(uint64(size))
+	}
+	return err
+}
+
+// ProfileCounters reports the submitted upload payload, live tracked bytes
+// and time blocked on outstanding submissions. No driver query or readback.
+func (d *Device) ProfileCounters() (uint64, uint64, time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.uploaded.Load(), d.stats.Memory.Total(), time.Duration(d.waited.Load())
+}
+
+// SetHDR10Peak supplies optional mastering metadata to the acquired swapchain.
+func (d *Device) SetHDR10Peak(nits float32) {
+	if native, ok := any(d.dev).(interface{ SetHDR10Peak(float32) }); ok {
+		native.SetHDR10Peak(nits)
+	}
+}
+
+// VulkanScalerDevice returns the borrowed instance and the XeSS bridge,
+// if any, whose extensions were enabled at device creation.
+func (d *Device) VulkanScalerDevice() (uintptr, string) {
+	var path string
+	if v, ok := any(d.dev).(interface{ XeSSProvider() string }); ok {
+		path = v.XeSSProvider()
+	}
+	return d.dev.HAL().Vulkan.Instance, path
 }

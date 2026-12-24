@@ -52,13 +52,14 @@ type Plugin struct {
 
 	// Device-loss recovery (recover.go). Everything but lost is used
 	// only by the draw system and Shutdown.
-	lost         atomic.Bool
-	rebuildFails int
-	gaveUp       error
-	errTargets   []errorTarget
-	errList      gfx.CommandList
-	errLast      gfx.SubmissionIndex
-	errorFrames  uint64
+	lost              atomic.Bool
+	rebuildFails      int
+	deviceUnavailable bool
+	gaveUp            error
+	errTargets        []errorTarget
+	errList           gfx.CommandList
+	errLast           gfx.SubmissionIndex
+	errorFrames       uint64
 }
 
 // NewPlugin returns a renderer plugin.
@@ -96,9 +97,10 @@ func (p *Plugin) Build(app *core.App) error {
 		WritesRes: core.Types(core.T[gfx.Renderer]()),
 		Run: func(ctx *core.SystemCtx) {
 			p.recoverDevice(app)
-			front, ok := ctx.MustResource[*gfx.Packets]().Front()
+			packets := ctx.MustResource[*gfx.Packets]()
+			front, ok := packets.Front()
 			if p.gaveUp != nil {
-				if ok {
+				if ok && !p.deviceUnavailable {
 					p.drawError(front)
 				}
 				return
@@ -110,7 +112,13 @@ func (p *Plugin) Build(app *core.App) error {
 			if !ok {
 				return
 			}
-			if err := r.Render(front); err != nil {
+			var err error
+			if renderer, ok := r.(*Renderer); ok && renderer.cfg.RedrawOnChange {
+				_, err = renderer.drawScene(renderer.publishedScene(packets, front), front)
+			} else {
+				err = r.Render(front)
+			}
+			if err != nil {
 				p.fail(err)
 			}
 		},
@@ -171,12 +179,14 @@ func (p *Plugin) Rebuild(app *core.App, dev gfx.Device) error {
 		app.RemoveResource[gfx.Renderer]()
 		return errors.Join(closeErr, fmt.Errorf("render: rebuild: %w", err))
 	}
+	// Submission indices and error-screen textures belong to the old device.
+	p.freeErrorTargets()
 	p.r, p.dev = r, dev
 	app.SetResource[gfx.Renderer](r)
 	// A rebuild that works ends a device loss, given up on or not.
 	p.lost.Store(false)
 	p.rebuildFails, p.gaveUp = 0, nil
-	p.freeErrorTargets()
+	p.deviceUnavailable = false
 	return closeErr
 }
 

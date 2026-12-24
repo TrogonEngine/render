@@ -1,12 +1,12 @@
-// Package scene2d is a 2D scene drawn beside the 3D renderer: sprites in
-// world units, an orthographic camera that maps them to a view's pixels at
-// an integer or fractional scale, draw order by layer, hit testing and a
-// pointer that drags sprites.
+// Package scene2d is a 2D scene drawn beside the 3D renderer: sprites and
+// tile maps in world units, an orthographic camera that maps them to a
+// view's pixels at an integer or fractional scale, draw order by layer,
+// hit testing and a pointer that drags sprites.
 //
 // The scene draws through [Pass], an overlay after tone mapping, so it
 // works alone (a view with nothing 3D in it) and over a 3D scene. Hit
-// testing uses the same pixel rectangles that are drawn: a pointer on a
-// pixel hits the sprite whose colour is on that pixel.
+// testing follows rotated, camera-relative bounds. Transparent pixels
+// inside a textured sprite remain selectable.
 //
 // The input is the engine's: [Scene.Apply] takes [core.InputEvent] values,
 // which a window delivers on screen and a test or a replay builds by hand.
@@ -30,11 +30,13 @@ type Rect struct{ X, Y, W, H float32 }
 // layer draw over lower ones; within a layer, later sprites draw over
 // earlier ones. A fixed sprite is hit but never dragged.
 type Sprite struct {
-	Name  string
-	Rect  Rect
-	Layer int32
-	Color color.NRGBA
-	Fixed bool
+	Art      Art
+	Parallax float32 // fraction of Scene.Scroll applied to this layer
+	Name     string
+	Rect     Rect
+	Layer    int32
+	Color    color.NRGBA
+	Fixed    bool
 
 	// Light is how much of the colour takes the scene's [Lighting], from 0
 	// (drawn as it is) to 1.
@@ -76,10 +78,14 @@ func (c Camera) Pixels(r Rect) image.Rectangle {
 
 func (Camera) snap(v float32) int { return int(math.Floor(float64(v) + 0.5)) }
 
-// Scene is a list of sprites seen through a camera, and the pointer's drag.
+// Scene is a list of sprites and tile maps seen through a camera, and the
+// pointer's drag.
 type Scene struct {
+	Scroll        [2]float32
+	Grade         Grade
 	Width, Height float32 // the world's size, which Fit shows
 	Sprites       []Sprite
+	TileMaps      []TileMap // drawn by [Pass.Show]
 	Camera        Camera
 
 	order          []int
@@ -108,8 +114,8 @@ func (s *Scene) Order() []int {
 func (s *Scene) Quads(dst []Quad) []Quad {
 	for _, i := range s.Order() {
 		sp := &s.Sprites[i]
-		if r := s.Camera.Pixels(sp.Rect); !r.Empty() {
-			dst = append(dst, Quad{Rect: r, Color: sp.Color, Layer: sp.Layer, Light: sp.Light,
+		if r := s.camera(sp).Pixels(sp.Rect); !r.Empty() {
+			dst = append(dst, Quad{Art: sp.Art, Rect: r, Color: sp.Color, Layer: sp.Layer, Light: sp.Light,
 				Height: sp.Height * s.Camera.Scale, Bevel: sp.Bevel * s.Camera.Scale, Shine: sp.Shine})
 		}
 	}
@@ -122,7 +128,19 @@ func (s *Scene) Hit(x, y float32) int {
 	p := image.Pt(int(math.Floor(float64(x))), int(math.Floor(float64(y))))
 	order := s.Order()
 	for k := len(order) - 1; k >= 0; k-- {
-		if i := order[k]; p.In(s.Camera.Pixels(s.Sprites[i].Rect)) {
+		i := order[k]
+		sp := &s.Sprites[i]
+		r := s.camera(sp).Pixels(sp.Rect)
+		if sp.Art.Angle != 0 {
+			sn, cs := math.Sincos(-float64(sp.Art.Angle))
+			cx, cy := float64(r.Min.X+r.Max.X)/2, float64(r.Min.Y+r.Max.Y)/2
+			dx, dy := float64(p.X)+.5-cx, float64(p.Y)+.5-cy
+			if image.Pt(int(math.Floor(cx+dx*cs-dy*sn)), int(math.Floor(cy+dx*sn+dy*cs))).In(r) {
+				return i
+			}
+			continue
+		}
+		if p.In(r) {
 			return i
 		}
 	}

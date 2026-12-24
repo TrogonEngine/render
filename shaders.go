@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/trogonengine/core/contracts/gfx"
+	"github.com/trogonengine/render/dynamicgi/photometry"
+	"github.com/trogonengine/render/dynamicgi/windfield"
 	"github.com/trogonengine/render/wgsl"
 )
 
@@ -33,12 +35,36 @@ type srcLoc struct {
 // source is a shader with its includes expanded and a map from each line
 // back to the file and line it came from, for error messages.
 type source struct {
-	text  string
-	lines []srcLoc
+	text    string
+	lines   []srcLoc
+	builtin bool // false on reload, even for a built-in program
+}
+
+// Native bytecode bypasses the backend's WGSL interface checks. Only
+// embedded programs with known layouts may take this optional device path.
+// A name or label supplied by the application never selects it.
+func createBuiltinShader(dev gfx.Device, desc *gfx.ShaderDesc) (gfx.ShaderID, error) {
+	if d, ok := dev.(interface {
+		CreateBuiltinShader(*gfx.ShaderDesc) (gfx.ShaderID, error)
+	}); ok {
+		return d.CreateBuiltinShader(desc)
+	}
+	return dev.CreateShader(desc)
 }
 
 // builtinFile returns one of the renderer's WGSL files.
 func builtinFile(name string) (string, bool) {
+	if name == "prior_wind.wgsl" {
+		// Generate both evaluations from the same field used for raster,
+		// deformed ray geometry and GI. Only the uniform source changes.
+		return strings.NewReplacer("wind_position", "prior_wind_position", "frame.wind", "frame.prior_wind").Replace(windfield.WGSL), true
+	}
+	if name == "profile.wgsl" {
+		return photometry.WGSL, true
+	}
+	if name == "wind.wgsl" {
+		return windfield.WGSL, true
+	}
 	b, err := fs.ReadFile(builtinShaders, "shaders/"+name)
 	if err != nil {
 		return "", false

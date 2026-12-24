@@ -85,22 +85,24 @@ func levelIndices(m *gfx.MeshData) ([]uint32, []meshLevel) {
 	return all, levels
 }
 
-// boundingSphere returns a sphere around the mesh's vertices (the box's).
-func boundingSphere(m *gfx.MeshData) (mgl32.Vec3, float32) {
+// meshBounds returns the local box center, half extents and enclosing radius.
+func meshBounds(m *gfx.MeshData) (mgl32.Vec3, mgl32.Vec3, float32) {
 	n := m.Format.Floats()
 	inf := float32(math.Inf(1))
 	lo, hi := mgl32.Vec3{inf, inf, inf}, mgl32.Vec3{-inf, -inf, -inf}
 	for v := 0; v+n <= len(m.Vertices); v += n {
-		for a := range 3 {
-			lo[a], hi[a] = min(lo[a], m.Vertices[v+a]), max(hi[a], m.Vertices[v+a])
+		for k := range 3 {
+			x := m.Vertices[v+k]
+			lo[k], hi[k] = extendMin(lo[k], x), extendMax(hi[k], x)
 		}
 	}
-	return lo.Add(hi).Mul(0.5), hi.Sub(lo).Len() / 2
+	return lo.Add(hi).Mul(0.5), hi.Sub(lo).Mul(.5), hi.Sub(lo).Len() / 2
 }
 
 // maxScale is the largest axis scale of a transform.
 func maxScale(t mgl32.Mat4) float32 {
-	return max(t.Col(0).Vec3().Len(), t.Col(1).Vec3().Len(), t.Col(2).Vec3().Len())
+	squared := max(t.Col(0).Vec3().LenSqr(), t.Col(1).Vec3().LenSqr(), t.Col(2).Vec3().LenSqr())
+	return float32(math.Sqrt(float64(squared)))
 }
 
 // lodView is what level selection needs of one view.
@@ -139,19 +141,17 @@ func (l *lodViews) reset(p *gfx.FramePacket, drawn []viewTargets) {
 // level picks an instance's level: the coarsest whose error, seen from the
 // nearest-needing view, stays under lodPixels. Without views it is 0.
 // Morph targets let the mesh grow past its radius, and a level stray further
-// from it by their spread.
-func (l *lodViews) level(m *mesh, t mgl32.Mat4, shape morphed) uint8 {
+// from it by their spread. Joints stretch both by the scale they have.
+func (l *lodViews) level(m *mesh, c mgl32.Vec3, s float32, shape morphed, stretch float32) uint8 {
 	if len(l.views) == 0 || len(m.levels) < 2 {
 		return 0
 	}
-	s := maxScale(t)
-	c := t.Mul4x1(m.center.Vec4(1)).Vec3()
 	pick := uint8(len(m.levels) - 1)
 	for _, lv := range l.views {
 		d := max(c.Sub(lv.eye).Len()-(m.radius+shape.grow)*s, 0.01)
 		k := uint8(0)
 		for n := 1; n < int(pick)+1; n++ {
-			if (m.levels[n].err+shape.spread)*s/d*lv.scale > lodPixels {
+			if (m.levels[n].err+shape.spread)*stretch*s/d*lv.scale > lodPixels {
 				break
 			}
 			k = uint8(n)
@@ -370,6 +370,25 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 			return nil
 		}
 	}
+	// The culler binds all meshlet records and source indices at once.
+	// A scene too large for either binding can still draw directly.
+	limit := r.cullLimit()
+	if c.dirty {
+		var meshlets, indices uint64
+		for _, mesh := range c.meshes {
+			for _, level := range mesh.levels {
+				meshlets += uint64(len(level.meshlets)) * gpuCullMeshletSize
+				indices += uint64(len(level.indices)) * 4
+			}
+		}
+		if max(meshlets, indices) > limit {
+			if !c.overflow {
+				r.log.Warn("render: drawing without meshlet culling", "meshlet_bytes", meshlets, "index_bytes", indices, "storage_limit", limit)
+			}
+			c.overflow = true
+			return nil
+		}
+	}
 	if err := r.uploadClusterMeshes(); err != nil {
 		return err
 	}
@@ -379,6 +398,10 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 	for i, in := range p.Instances {
 		c.instBase[i] = c.meshletCount
 		if cm, ok := c.meshes[in.Mesh]; ok {
+			if uint64(c.meshletCount)+uint64(cm.maxMeshlets) > min(limit/4, math.MaxUint32) {
+				c.overflow = true
+				return nil
+			}
 			c.meshletCount += cm.maxMeshlets
 			for _, w := range [2]uint64{uint64(i), uint64(in.Mesh)} {
 				c.sig = (c.sig ^ w) * 1099511628211
@@ -386,7 +409,7 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		}
 	}
 	var out uint32
-	limit, overflow := r.cullLimit()/4, false
+	indexLimit, overflow := min(limit/4, math.MaxUint32), false
 	for bi := range r.batches {
 		b := &r.batches[bi]
 		b.job = -1
@@ -394,12 +417,18 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		if !ok || int(b.lod) >= len(cm.levels) || len(cm.levels[b.lod].meshlets) == 0 || b.morphed {
 			continue // without meshlets, or they do not bound its shape
 		}
+		// Baked meshlet bounds do not contain wind-deformed vertices.
+		// A one-sided normal cone also cannot reject a double-sided leaf.
+		if mat, ok := r.material(b.material); ok && (mat.blend || mat.margin > 0 || mat.lit.Cull == gfx.CullNone) {
+			continue
+		}
 		l := &cm.levels[b.lod]
 		if !c.multiDraw && b.count > maxSingleCulled {
 			continue // one indirect draw an instance would cost more than culling saves
 		}
-		if uint64(out)+uint64(b.count)*uint64(len(l.indices)) > limit {
-			overflow = true // its culled indices would not fit one buffer
+		if uint64(out)+uint64(b.count)*uint64(len(l.indices)) > indexLimit ||
+			(uint64(c.nJobs)+uint64(b.count))*gpuCullJobSize > limit {
+			overflow = true // its culled indices or jobs would not fit one buffer
 			continue
 		}
 		b.job = int32(c.nJobs)
@@ -427,7 +456,7 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 	}
 	if overflow && !c.overflow {
 		r.log.Warn("render: too many culled triangles for one buffer; some instances draw without cluster culling",
-			"limit_indices", limit)
+			"limit_indices", indexLimit)
 	}
 	c.overflow = overflow
 	if c.nJobs == 0 {
@@ -457,9 +486,6 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		return err
 	}
 	if c.groupStale || c.group == 0 || c.groupJobs != c.nJobs {
-		if c.group != 0 {
-			r.Defer(c.group.Resource())
-		}
 		// The jobs are bound at their exact size, so arrayLength counts
 		// this frame's.
 		b := cullComputeBindings{CullJobs: c.jobs, CullMeshlets: c.meshlets, CullIndices: c.indices, CullOut: c.out, CullArgs: c.args}
@@ -469,6 +495,7 @@ func (r *Renderer) prepareCulling(p *gfx.FramePacket) error {
 		if err != nil {
 			return err
 		}
+		r.Defer(c.group.Resource())
 		c.group, c.groupStale, c.groupJobs = g, false, c.nJobs
 	}
 	c.active = true
@@ -486,21 +513,35 @@ func (c *cullState) firstOf(k uint32) uint32 {
 
 // cullLimit is the largest buffer the cull pass may bind, in bytes.
 func (r *Renderer) cullLimit() uint64 {
-	l := r.dev.Caps().Limits
-	return min(l.MaxBufferSize, l.MaxStorageBufferBindingSize) &^ 3
+	return min(r.limits.MaxBufferSize, r.limits.MaxStorageBufferBindingSize) &^ 3
 }
 
 // buildCullPipelines compiles the reset and cull compute pipelines.
 func (r *Renderer) buildCullPipelines() error {
+	if err := r.checkWorkgroup(cullShader, 64, 1); err != nil {
+		return err
+	}
+	if err := r.ensurePyramidPipeline(); err != nil {
+		return err
+	}
 	c := &r.cull
 	lay := []gfx.BindGroupLayoutID{r.lay.frame, r.lay.cullCompute, r.lay.occlusionCompute}
-	if err := r.computePipelines("cull.wgsl", cullShader, lay, map[string]*gfx.PipelineID{
+	return r.computePipelines("cull.wgsl", cullShader, lay, map[string]*gfx.PipelineID{
 		"cs_reset": &c.reset, "cs_cull": &c.cull, "cs_late_setup": &c.lateSetup, "cs_cull_late": &c.cullLate,
-	}); err != nil {
+	})
+}
+
+// Page feedback and meshlet culling share the depth pyramid. Streaming
+// alone does not need the indirect draw and meshlet storage bindings.
+func (r *Renderer) ensurePyramidPipeline() error {
+	if r.cull.hzb != 0 {
+		return nil
+	}
+	if err := r.checkWorkgroup(hzbShader, 8, 8); err != nil {
 		return err
 	}
 	return r.computePipelines("hzb.wgsl", hzbShader, []gfx.BindGroupLayoutID{r.lay.frame, r.lay.hzbCompute},
-		map[string]*gfx.PipelineID{"cs_hzb": &c.hzb})
+		map[string]*gfx.PipelineID{"cs_hzb": &r.cull.hzb})
 }
 
 // computePipelines compiles a built-in WGSL file's compute entry points.
@@ -514,7 +555,7 @@ func (r *Renderer) computePipelines(file, label string, lay []gfx.BindGroupLayou
 	if err != nil {
 		return err
 	}
-	sh, err := r.dev.CreateShader(&gfx.ShaderDesc{Label: label, WGSL: wgsl})
+	sh, err := createBuiltinShader(r.dev, &gfx.ShaderDesc{Label: label, WGSL: wgsl})
 	if err != nil {
 		return src.locate(err)
 	}
@@ -596,6 +637,9 @@ func (r *Renderer) cullDispatch(ctx *gfx.PassContext, t *viewTargets, pipe gfx.P
 func (r *Renderer) InstanceLevel(i int) (uint8, bool) {
 	if i < 0 || i >= len(r.instLOD) {
 		return 0, false
+	}
+	if level, ok := r.resident.levels.level(r, i); ok {
+		return level, true
 	}
 	return r.instLOD[i], true
 }

@@ -19,8 +19,8 @@ func ErrorScreenColor() gfx.Color { return gfx.Color{R: 0.6, G: 0, B: 0.2, A: 1}
 
 // ErrRendererLost is what [Plugin.Lost] and [Plugin.Err] report once
 // [MaxRebuildFailures] rebuilds have failed: the plugin no longer tries,
-// and draws the error screen.
-var ErrRendererLost = errors.New("render: the renderer could not be rebuilt after a lost device; showing the error screen")
+// and draws the error screen only if it still has a usable device.
+var ErrRendererLost = errors.New("render: the renderer could not be rebuilt after a lost device")
 
 // errorTarget is the offscreen texture the error screen clears for one
 // view.
@@ -38,7 +38,7 @@ type errorTarget struct {
 // them again on the new renderer (plugins/scenerender does so by itself).
 // After [MaxRebuildFailures] failed rebuilds in a row it stops trying,
 // reports [ErrRendererLost] through [Plugin.Lost] and [Plugin.Err], and
-// every view shows the error screen instead of retrying for ever.
+// every view shows the error screen if the device itself recovered.
 func (p *Plugin) DeviceLost() { p.lost.Store(true) }
 
 // Lost returns the error that made the plugin give up on a lost device,
@@ -88,15 +88,19 @@ func (p *Plugin) rebuildAfterLoss(app *core.App) error {
 	if rd, ok := p.dev.(gfx.RebuildableDevice); ok {
 		// Objects still alive were freed with the old device: reported, not fatal.
 		if err := rd.Rebuild(); err != nil && !errors.Is(err, gfx.ErrLeakedHandles) {
+			p.deviceUnavailable = true
 			return fmt.Errorf("render: rebuilding the device: %w", err)
 		} else if err != nil {
 			p.r.log.Warn("render: rebuilding the device", "err", err)
 		}
 	}
+	p.deviceUnavailable = false
 	r, err := New(p.dev, p.Config)
 	if err != nil {
 		return fmt.Errorf("render: rebuilding the renderer: %w", err)
 	}
+	// These settings contain no device handles.
+	r.post, r.cfg.ToneCurve, r.cfg.PixelGI = p.r.post, p.r.cfg.ToneCurve, p.r.cfg.PixelGI
 	p.r = r
 	app.SetResource[gfx.Renderer](r)
 	return nil
@@ -179,6 +183,7 @@ func (p *Plugin) freeErrorTargets() {
 		p.freeErrorTarget(&p.errTargets[i])
 	}
 	p.errTargets = p.errTargets[:0]
+	p.errLast = 0
 }
 
 // ReadErrorScreen reads view i of the last error screen as RGBA8, top
