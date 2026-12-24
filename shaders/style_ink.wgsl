@@ -109,8 +109,8 @@ fn hatching(uv: vec2<f32>, shade: f32, size: vec2<f32>) -> f32 {
     // The neighbours on the same surface are the ones that differ less.
     let slope = vec2<f32>(select(r, l, abs(l) < abs(r)), select(b, u, abs(u) < abs(b)));
     // Its plane goes on between the pixels of the scene.
-    let from = (vec2<f32>(p) + 0.5) * frame.viewport.zw;
-    let at = d + dot(slope, (uv - from) * frame.viewport.xy);
+    let middle = (vec2<f32>(p) + 0.5) * frame.viewport.zw;
+    let at = d + dot(slope, (uv - middle) * frame.viewport.xy);
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let step = frame.viewport.xy / size; // pixels of the scene in one of the picture
     let n = abs((vec4<f32>(view_normal(ndc, d, slope), 0.0) * frame.view).xyz);

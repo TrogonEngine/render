@@ -27,30 +27,30 @@ fn print_scene(p: vec2<f32>, scene: vec3<f32>) -> vec3<f32> {
         c = mix(c, sum, style.pixel.x);
     }
     if (style.dots.x > 0.0) {
-        var from = c;
+        var area = c;
         var line = 1.0;
         if (style.pixel.x == 0.0) {
             // Dots show the mean of what is about under them.
             let r = style.dots.y * 0.25;
-            from = 0.25 * (print_at(p + vec2<f32>(r, r)) + print_at(p + vec2<f32>(-r, r)) + print_at(p + vec2<f32>(r, -r)) + print_at(p + vec2<f32>(-r, -r)));
+            area = 0.25 * (print_at(p + vec2<f32>(r, r)) + print_at(p + vec2<f32>(-r, r)) + print_at(p + vec2<f32>(r, -r)) + print_at(p + vec2<f32>(-r, -r)));
             // Lines finer than the dots are printed whole, or they would be lost.
             let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
-            line = smoothstep(0.2, 0.7, dot(c, luma) / max(dot(from, luma), 0.02 * paper));
+            line = smoothstep(0.2, 0.7, dot(c, luma) / max(dot(area, luma), 0.02 * paper));
         }
         // A little lighter than the scene, as ink on paper looks darker than an
         // even area of the same light.
-        from = pow(clamp(from / paper, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.7));
+        area = pow(clamp(area / paper, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.7));
         var dots = vec3<f32>(0.0);
         if (style.dots.z < 1.0) {
             // Black for the dark part of what the inks share, and the rest of
             // each ink. Black alone would make a screen door of every grey.
-            let shared_ink = 1.0 - max(from.r, max(from.g, from.b));
+            let shared_ink = 1.0 - max(area.r, max(area.g, area.b));
             let black = shared_ink * sqrt(shared_ink);
-            let ink = (1.0 - from - black) / max(1.0 - black, 1e-4);
+            let ink = (1.0 - area - black) / max(1.0 - black, 1e-4);
             dots = (1.0 - vec3<f32>(dot_ink(p, 0u, ink.r), dot_ink(p, 1u, ink.g), dot_ink(p, 2u, ink.b))) * (1.0 - dot_ink(p, 3u, black));
         }
         if (style.dots.z > 0.0) {
-            dots = mix(dots, vec3<f32>(1.0 - dot_ink(p, 3u, 1.0 - dot(from, vec3<f32>(0.2126, 0.7152, 0.0722)))), style.dots.z);
+            dots = mix(dots, vec3<f32>(1.0 - dot_ink(p, 3u, 1.0 - dot(area, vec3<f32>(0.2126, 0.7152, 0.0722)))), style.dots.z);
         }
         c = mix(c, dots * (line * paper), style.dots.x);
     }
