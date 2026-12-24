@@ -52,6 +52,9 @@ func fromFeatures(f gputypes.Features) gfx.Features {
 	if f.Contains(gw.FeatureBindlessTextures) {
 		out |= gfx.FeatureBindlessTextures
 	}
+	if f.Contains(gw.FeatureAsyncCompute) {
+		out |= gfx.FeatureAsyncCompute
+	}
 	return out
 }
 

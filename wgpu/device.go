@@ -535,7 +535,10 @@ func (d *Device) createBuffer(desc *gfx.BufferDesc, extra gputypes.BufferUsage) 
 	if desc.Size > d.caps.Limits.MaxBufferSize {
 		return 0, over(desc.Label, "MaxBufferSize", desc.Size, d.caps.Limits.MaxBufferSize)
 	}
-	b, err := d.dev.CreateBuffer(&gw.BufferDescriptor{Label: desc.Label, Size: desc.Size, Usage: bufferUsage(desc.Usage) | extra})
+	if desc.Async && !d.caps.Features.Has(gfx.FeatureAsyncCompute) {
+		return 0, fmt.Errorf("%w: buffer %q for a second queue", gfx.ErrUnsupported, desc.Label)
+	}
+	b, err := d.dev.CreateBuffer(&gw.BufferDescriptor{Label: desc.Label, Size: desc.Size, Usage: bufferUsage(desc.Usage) | extra, AsyncCompute: desc.Async})
 	if err != nil {
 		return 0, fmt.Errorf("wgpu: buffer %q: %w", desc.Label, err)
 	}
@@ -551,6 +554,10 @@ func (d *Device) createBuffer(desc *gfx.BufferDesc, extra gputypes.BufferUsage) 
 
 // WriteBuffer implements [gfx.Device].
 func (d *Device) WriteBuffer(id gfx.BufferID, offset uint64, data []byte) error {
+	return d.writeBuffer(d.queue, id, offset, data)
+}
+
+func (d *Device) writeBuffer(q *gw.Queue, id gfx.BufferID, offset uint64, data []byte) error {
 	d.mu.Lock()
 	o, ok := d.buffers.Get(core.Handle[bufferObj](id))
 	var b *gw.Buffer
@@ -561,7 +568,7 @@ func (d *Device) WriteBuffer(id gfx.BufferID, offset uint64, data []byte) error 
 	if !ok {
 		return d.invalid(id.Resource())
 	}
-	return d.recordUpload(len(data), d.queue.WriteBuffer(b, offset, data))
+	return d.recordUpload(len(data), q.WriteBuffer(b, offset, data))
 }
 
 // CreateTexture implements [gfx.Device].

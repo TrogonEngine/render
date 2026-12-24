@@ -268,6 +268,11 @@ type Config struct {
 	// material are then one draw. Zero, or another device, draws each
 	// material by itself. See docs/material-table.md.
 	MaterialTextures int
+	// AsyncCompute moves liquids on the device's second queue, beside the
+	// drawing of the frame, on a device with gfx.FeatureAsyncCompute. They
+	// are drawn one frame late then. See docs/liquids.md for what it
+	// gains, which is little on an RTX 3070 Ti.
+	AsyncCompute bool
 }
 
 type mesh struct {

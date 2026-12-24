@@ -17,7 +17,10 @@ const OptionalFeatures = gputypes.Features(gputypes.FeatureTimestampQuery) |
 // NativeFeatures are the features of our gpu module that gputypes has no name
 // for. This package may import gputypes only, so it repeats the bits;
 // TestNativeFeatureBits in render/wgpu compares them with the module's.
-const NativeFeatures = BindlessTextures
+const NativeFeatures = BindlessTextures | AsyncCompute
 
 // BindlessTextures is gpu.FeatureBindlessTextures.
 const BindlessTextures = gputypes.Features(1 << 63)
+
+// AsyncCompute is gpu.FeatureAsyncCompute.
+const AsyncCompute = gputypes.Features(1 << 62)

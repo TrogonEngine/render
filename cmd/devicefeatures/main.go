@@ -40,12 +40,15 @@ type scene struct {
 	frame   func(s *set, p *gfx.FramePacket, at int) // fills a packet that has one view
 	report  func(s *set) string
 	compare bool // the two pictures have to be the same
+	ticks   int  // frames to draw before the picture
 }
 
 var scenes = []scene{
 	{name: "01-bindless", needs: gfx.FeatureBindlessTextures, setup: (*set).library, frame: aisle, compare: true,
 		config: func(c *render.Config) { c.MaterialTextures = 4096 },
 		report: func(s *set) string { return fmt.Sprintf("%+v", s.r.MaterialTable()) }},
+	{name: "02-async-compute", needs: gfx.FeatureAsyncCompute, setup: (*set).fill, frame: (*set).dam, ticks: 90,
+		config: func(c *render.Config) { c.AsyncCompute = true }},
 }
 
 type set struct {
@@ -53,6 +56,7 @@ type set struct {
 	dev     *wgpu.Device
 	m       testscene.Meshes
 	things  []gfx.Instance
+	liquid  *render.Liquid
 	eye, at vec
 }
 
@@ -131,7 +135,13 @@ func picture(sc *scene, dir string) error {
 			return err
 		}
 		img := image.NewNRGBA(image.Rect(0, 0, w, h))
-		if err = s.settle(new(gfx.FramePacket), sc, w, h); err == nil {
+		p := new(gfx.FramePacket)
+		err = s.settle(p, sc, w, h)
+		for k := 0; k < sc.ticks && err == nil; k++ {
+			s.packet(p, sc, w, h, 1+k)
+			err = s.r.Render(p)
+		}
+		if err == nil {
 			err = s.r.ReadView(0, img.Pix)
 		}
 		if err = errors.Join(err, done()); err != nil {

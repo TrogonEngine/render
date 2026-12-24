@@ -170,8 +170,9 @@ func (p liquidPass) Encode(ctx *gfx.PassContext) error {
 			c.SetBindGroup(2, view)
 			c.SetBindGroup(3, l.lookGroup)
 			if spheres {
-				c.SetVertexBuffer(0, l.place, 0)
-				c.Draw(6, l.used, 0, 0)
+				place, used := l.shown()
+				c.SetVertexBuffer(0, place, 0)
+				c.Draw(6, used, 0, 0)
 			} else {
 				c.Draw(6, 1, 0, 0)
 			}

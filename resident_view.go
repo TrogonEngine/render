@@ -155,6 +155,9 @@ func (r *Renderer) reusableOutputs(p *gfx.FramePacket) bool {
 		r.cache.pendingCount() != 0 || r.pendingProbes() != 0 {
 		return false
 	}
+	if r.liquids.late {
+		return false // the last step of a liquid is still to show
+	}
 	if remaining, active := r.GIProgress(); active && remaining != 0 {
 		return false
 	}
