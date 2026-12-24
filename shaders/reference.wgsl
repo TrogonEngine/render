@@ -59,7 +59,7 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
         rt_out[at+29u]=bitcast<u32>(first.uv.x);
         rt_out[at+30u]=bitcast<u32>(first.uv.y);
         let base=mat.albedo.rgb*surface_color(first).rgb*ray_map(first,7u,1u);
-        let rough=mat.albedo.w*ray_map(first,9u,2u).g;
+        let rough=take_surface(mat.albedo.w)*ray_map(first,9u,2u).g;
         ref_write(at+9u,n);
         ref_write(at+12u,base);
         ref_write(at+15u,p);
@@ -130,6 +130,7 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
             let front=dot(n,d)<0.0;
             if !front {n=-n;}
             let m=rt_instances[h.inst];
+            let hit_rough=take_surface(m.albedo.w);
             let mr=ray_map(h,9u,2u);
             let metal=clamp(m.emission.w*mr.b,0.0,1.0);
             let albedo=ref_spectrum(m.albedo.rgb*surface_color(h).rgb*ray_map(h,7u,1u),basis);
@@ -191,7 +192,7 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
             }
             o=pos+n*max(0.0003,0.00002*h.t);
             var light=vec3<f32>(0.0);
-            if(dot(n,-frame.sun_dir.xyz)>0.0){
+            if(dot(n,-frame.sun_dir.xyz)>0.0 && hit_shares(frame.light_extra.y)){
                 let l=cone_dir(normalize(-frame.sun_dir.xyz),frame.soft.x*0.5,hash2(pixel,sample_id+1u));
                 let vis=cloud_visibility(pos)*ref_visibility(o,l,RT_FAR,nm,basis);
                 if(bounce==0u){sun+=dot(vis,vec3<f32>(0.33333333));}
@@ -216,7 +217,7 @@ fn cs_reference(@builtin(global_invocation_id) id:vec3<u32>){
             if (bounce==0u){direct+=beta*lit;emissive+=beta*glow;}else{indirect+=beta*(lit+glow);}
             let rnd=hash2(pixel,sample_id+2u);
             if(hash2(pixel,sample_id+3u).x<metal){
-                let rough=m.albedo.w*mr.g;
+                let rough=hit_rough*mr.g;
                 d=cone_dir(reflected_direction(d,n),rough*rough,rnd);
                 if(dot(n,d)<=0.0){break;}
             }else{d=ref_diffuse(n,rnd);}

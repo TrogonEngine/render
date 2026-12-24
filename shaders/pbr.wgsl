@@ -258,6 +258,9 @@ fn ltc_cell(c: vec4<u32>) -> vec4<f32> {
 }
 
 #include "area_geometry.wgsl"
+#ifdef TROGON_LIGHT_EXTRAS
+#include "light_extras.wgsl"
+#endif
 
 // area_light adds the area light at index k. Its shadow is seen from its
 // centre, its front's in its slot and its back's in the next.
@@ -324,6 +327,11 @@ fn area_light(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec
 // reach costs one read, and fewer values are held while the shadow is
 // filtered.
 fn point_lobes(k: u32, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32, spin: vec2<f32>, scatter: vec4<f32>, layers: Layers) -> vec4<f32> {
+#ifdef TROGON_LIGHT_EXTRAS
+    if (!shares_channel(light_unshared(k))) {
+        return vec4<f32>(0.0);
+    }
+#endif
     if (lights[k].direction_type.w > 1.5) {
         return area_light(k, world, n, v, diffuse, f0, rough, spin, layers.recovered);
     }

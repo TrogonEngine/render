@@ -348,6 +348,7 @@ func (r *Renderer) fillCamera(p *gfx.FramePacket, view, proj mgl32.Mat4, w, h, t
 	}
 	f.SunDir = dir.Vec4(0)
 	f.SunColor = p.Sun.Color.Vec4(p.Sun.Ambient)
+	f.LightExtra[1] = uint32(unshared(p.Sun.Channels))
 	fillDaylight(f, &p.Environment)
 	fillFog(f, p.Environment.Fog)
 	fillWeather(f, p.Environment.Wind, p.Environment.Clouds)
@@ -433,6 +434,7 @@ func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 		g.DirectionType = front.Vec4(typ)
 		g.ColorShadow = l.Color.Mul(l.Intensity * math.Pi / area).Vec4(slot)
 		g.Cone = right.Vec4(up.Len())
+		g.DirectionType[3] += float32(unshared(l.Channels)) / 1024
 		return
 	}
 	dir := lightAxis(l)
@@ -440,7 +442,7 @@ func encodeLight(g *gpuLight, l *gfx.Light, slot float32) {
 	if l.Type == gfx.LightSpot {
 		typ = 1
 	}
-	g.DirectionType = dir.Vec4(typ)
+	g.DirectionType = dir.Vec4(typ + float32(unshared(l.Channels))/1024)
 	g.ColorShadow = l.Color.Mul(l.Intensity).Vec4(slot)
 	co, invSpan := photometry.SpotFalloff(l)
 	packed := photometry.Pack(l)
@@ -537,6 +539,7 @@ func (r *Renderer) lightSlots(l *gfx.Light, t *viewTargets) {
 	eachLightFace(l, func(vp mgl32.Mat4, params mgl32.Vec4) {
 		t.shadowVP[r.cascades()+t.slots] = vp
 		t.shadowReach[r.cascades()+t.slots] = l.Position.Vec4(lightReach(l))
+		t.shadowSkip[r.cascades()+t.slots] = unshared(l.Channels)
 		r.frame.Slots[t.slots] = vp
 		r.frame.SlotParams[t.slots] = params
 		t.slots++
@@ -654,6 +657,7 @@ func (r *Renderer) fitCascades(p *gfx.FramePacket, v *gfx.View, t *viewTargets) 
 		vp := sunMatrix(center, dir, radius, size)
 		t.shadowVP[c] = vp
 		t.shadowReach[c] = mgl32.Vec4{}
+		t.shadowSkip[c] = unshared(p.Sun.Channels)
 		f.Cascades[c] = vp
 		f.CascadeSplits[c] = split
 		f.CascadeTexel[c] = 2 * radius / size

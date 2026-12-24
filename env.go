@@ -258,6 +258,7 @@ func (r *Renderer) uploadIBL(asset *ibl.Map) error {
 // built in the background makes the frame incomplete; one that failed
 // returns ok false and failed true.
 func (r *Renderer) ready(key gfx.PipelineKey) (id gfx.PipelineID, ok, failed bool) {
+	key, _ = r.readyLight(key)
 	id, st := r.cache.state(key)
 	switch st {
 	case pipeReady:
@@ -289,7 +290,7 @@ func (r *Renderer) readyFor(key gfx.PipelineKey, mirrored bool) (id gfx.Pipeline
 	if !mirrored {
 		return r.ready(key)
 	}
-	key = mirrorKey(key)
+	key, _ = r.readyLight(mirrorKey(key))
 	if _, st := r.cache.state(key); st == pipeMissing {
 		r.cache.Request(key)
 		r.incomplete = true
@@ -407,6 +408,13 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			continue
 		}
 		if !m.blend {
+			key := r.lightKey(r.materialShape(msh, m.capture, b))
+			if b.mirrored {
+				key = mirrorKey(key)
+			}
+			if _, pending := r.readyLight(key); pending {
+				return false, nil
+			}
 			if _, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored); !ok && !failed {
 				return false, nil
 			}
@@ -442,7 +450,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: gfx.DepthAttachment{Target: s.shadowMap, Layer: 0}})
 		c.SetBindGroup(0, s.capFrameG[0])
 		c.SetBindGroup(1, s.capShadowG)
-		r.drawCasters(sunVP, mgl32.Vec4{}, false)
+		r.drawCasters(sunVP, mgl32.Vec4{}, unshared(p.Sun.Channels), false)
 		c.EndPass()
 	}
 	// Every face shades the lights that reach the probe's box, brightest
@@ -513,7 +521,7 @@ func (r *Renderer) captureProbe(p *gfx.FramePacket, pl *gfx.ProbePlacement, slot
 			if !ok || m.blend || m.rigid && !r.batchIntersects(b, &frustum) {
 				continue
 			}
-			pipe, ok, failed := r.readyFor(r.materialShape(msh, m.capture, b), b.mirrored)
+			pipe, ok, failed := r.readyFor(r.lightKey(r.materialShape(msh, m.capture, b)), b.mirrored)
 			if failed {
 				pipe, ok = errPipe, true // its winding may be wrong; it marks a failure
 				if msh.extra {

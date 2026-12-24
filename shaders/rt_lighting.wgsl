@@ -1,9 +1,23 @@
 #include "photometry.wgsl"
 #include "area_geometry.wgsl"
 
+// The light channels the surface being lit is not in (light_extras.wgsl).
+var<private> hit_unshared: u32 = 0u;
+
+// Read a hit's roughness and remember its light channels.
+fn take_surface(albedo_w: f32) -> f32 {
+    hit_unshared = u32(albedo_w * 0.5);
+    return albedo_w - 2.0 * f32(hit_unshared);
+}
+
+fn hit_shares(unshared: u32) -> bool {
+    return ((unshared | hit_unshared) & 255u) != 255u;
+}
+
 // A secondary hit can be behind the eye. Test the view's resident light
 // records in world space, including the tail omitted from raster clusters.
 fn local_target(k: u32, p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
+    if (!hit_shares(u32(fract(rt_lights[k].direction_type.w * 4.0) * 256.0))) { return vec3<f32>(0.0); }
     let at = rt_lights[k].position_range;
     let delta = at.xyz - p;
     let d2 = max(dot(delta, delta), 0.0001);

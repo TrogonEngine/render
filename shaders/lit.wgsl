@@ -40,6 +40,9 @@ fn fs_main(in: LitOut) ->
 #else
     @location(0) vec4<f32> {
 #endif
+#ifdef TROGON_LIGHT_EXTRAS
+    surface_unshared = in.unshared;
+#endif
     // @surface_uv
     // Every implicit-LOD sample comes first, in uniform control flow.
 #ifdef VIRTUAL_BASE_COLOR
@@ -403,6 +406,9 @@ fn fs_main(in: LitOut) ->
 
     let view_dist = -(frame.view * vec4<f32>(in.world, 1.0)).z;
     let spin = shadow_spin(in.clip.xy);
+#ifdef TROGON_LIGHT_EXTRAS
+    sun_focus *= sun_channel();
+#endif
     let sun_l = -frame.sun_dir.xyz;
     if (strand || material.subsurface.w > 0.0 || dot(n, sun_l) > select(0.0, -0.5, material.scatter.w > 0.0)) {
         // Bias towards the lit side of the actual surface, independent

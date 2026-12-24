@@ -241,6 +241,7 @@ func multisampled(k gfx.PipelineKey, write bool) gfx.PipelineKey {
 	return k
 }
 func (r *Renderer) sceneKey(k gfx.PipelineKey, write bool) gfx.PipelineKey {
+	k = r.lightKey(k)
 	if r.msaa() {
 		return multisampled(k, write)
 	}

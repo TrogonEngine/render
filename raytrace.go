@@ -1130,6 +1130,8 @@ func (r *Renderer) rayRecord(in *gfx.Instance, m rtGeometry) gpuRtInstance {
 			albedo = mgl32.Vec4{.0015, .023, .062, mat.rough}
 		}
 	}
+	// Whole twos above the roughness are the light channels it is not in.
+	albedo[3] += 2 * float32(unshared(in.Channels))
 	return gpuRtInstance{Inv0: inv.Row(0), Inv1: inv.Row(1), Inv2: inv.Row(2),
 		Offsets: [4]uint32{m.nodeOff, m.triOff}, Albedo: albedo, Emission: emission}
 }

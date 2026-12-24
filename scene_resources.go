@@ -103,7 +103,7 @@ func (a *sceneState) patchProbes(r *Renderer, p *gfx.FramePacket) error {
 			} // shortened tail
 			off := j*instanceStride + 80
 			dst := r.instData[off:]
-			probe := probeFor(p, p.Instances[i].Transform.Col(3).Vec3())
+			probe := probeWord(probeFor(p, p.Instances[i].Transform.Col(3).Vec3()), &p.Instances[i])
 			if binary.LittleEndian.Uint32(dst) != probe {
 				putU32(dst, probe)
 				u.split(off, off+4)

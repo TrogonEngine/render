@@ -16,6 +16,14 @@ Enable `VirtualSunShadows` to retain four quadrants per sun cascade. Changes inv
 
 Set `temperature` on a scene light or sun to tint its colour by a lamp's colour temperature in kelvin: 1900 for a candle, 2700 for a warm bulb, 4000 for an office tube, 6500 for daylight. Zero leaves the colour alone. The tint has a luminance of 1, so a light keeps its brightness as you warm it. In a packet, multiply the light's `Color` by `gfx.KelvinRGB`.
 
+## Light channels
+
+Light channels say which lights reach which objects: a hero light that leaves the set alone, or a menu character lit apart from its room. There are eight, one per bit, in `Channels` on `gfx.Instance`, `gfx.Light` and the sun, and in `channels` on their scene components. A light reaches an object when they share a channel. Zero, the default, is every channel.
+
+An object outside a light's channels also casts none of its shadows. Reflections, per-pixel indirect light and the reference tracer light what their rays hit by the same rule. These ignore channels: ray-traced shadows (an object still blocks them), dynamic light probes, contact shadows, fog, water, particles and decals, which every light reaches.
+
+The first frame with a channel builds a second variant of the materials in use, in the background. Until it is ready, every light reaches everything. Scenes that set no channel pay nothing. A shadow map that leaves objects out is culled on the CPU.
+
 ## Projected light
 
 For a spot image, use `render.ProjectImage` with a Go image. For an IES Type C fixture, use `render.ParseIES` with the file bytes. It accepts `TILT=NONE` and returns a normalized distribution plus its peak candela. Use that peak as the initial light intensity. Rotationally symmetric, quadrant, half-circle and full-circle profiles are supported.

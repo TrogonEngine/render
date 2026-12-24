@@ -44,6 +44,9 @@ func (c *pipelineCache) shaderModule(src *gfx.ShaderProgram, k gfx.PipelineKey) 
 	if k.VertexLayout == 1 && strings.Contains(src.WGSL, extraSwitch) {
 		m |= extraModule
 	}
+	if k.Lighting == 1 && strings.Contains(src.WGSL, lightSwitch) {
+		m |= lightModule
+	}
 	return m
 }
 
@@ -54,6 +57,8 @@ type program struct {
 	where    source                     // line map of src.WGSL
 	variants map[moduleKey]gfx.ShaderID // feature mask -> module
 	gen      int                        // bumped by each reload
+
+	lightExtras bool // the source tests lightSwitch
 }
 
 // pipelineCache implements [gfx.PipelineCache]. Pipelines are built by
@@ -130,6 +135,8 @@ func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool, shap
 		return fmt.Errorf("render: shader %q: %s is reserved for sample coverage", p.Name, coverageSwitch)
 	case slices.Contains(p.Features, extraSwitch):
 		return fmt.Errorf("render: shader %q: %s is reserved for vertex layout 1", p.Name, extraSwitch)
+	case slices.Contains(p.Features, lightSwitch):
+		return fmt.Errorf("render: shader %q: %s is reserved for the extra lighting", p.Name, lightSwitch)
 	case len(p.VertexLayouts) > 256:
 		return fmt.Errorf("render: shader %q: too many vertex layouts", p.Name)
 	}
@@ -152,7 +159,7 @@ func (c *pipelineCache) registerProgram(p *gfx.ShaderProgram, builtin bool, shap
 	src.Features = append([]string(nil), p.Features...)
 	src.BindGroupLayouts = append([]gfx.BindGroupLayoutID(nil), p.BindGroupLayouts...)
 	src.VertexLayouts = append([][]gfx.VertexBufferLayout(nil), p.VertexLayouts...)
-	c.programs[p.Name] = &program{shape: shape, src: src, where: where, variants: make(map[moduleKey]gfx.ShaderID)}
+	c.programs[p.Name] = &program{shape: shape, src: src, where: where, variants: make(map[moduleKey]gfx.ShaderID), lightExtras: strings.Contains(src.WGSL, lightSwitch)}
 	return nil
 }
 
@@ -585,6 +592,8 @@ func (c *pipelineCache) compile(name string, src *gfx.ShaderProgram, where *sour
 			return variant&msaaModule != 0
 		case extraSwitch:
 			return variant&extraModule != 0
+		case lightSwitch:
+			return variant&lightModule != 0
 		}
 		i := slices.Index(src.Features, n)
 		return i >= 0 && features&(1<<i) != 0
@@ -598,6 +607,9 @@ func (c *pipelineCache) compile(name string, src *gfx.ShaderProgram, where *sour
 	}
 	if variant&extraModule != 0 {
 		label += ".extra"
+	}
+	if variant&lightModule != 0 {
+		label += ".lights"
 	}
 	desc := &gfx.ShaderDesc{Label: label, WGSL: wgsl}
 	var m gfx.ShaderID
@@ -722,6 +734,9 @@ func (c *pipelineCache) prepareReload(name, wgsl string) (*reloadBuild, error) {
 		if !strings.Contains(b.src.WGSL, extraSwitch) {
 			m &^= extraModule
 		}
+		if !strings.Contains(b.src.WGSL, lightSwitch) {
+			m &^= lightModule
+		}
 		masks = append(masks, m)
 	}
 	slices.Sort(masks)
@@ -767,6 +782,7 @@ func (c *pipelineCache) commitReload(b *reloadBuild, retire func(gfx.Resource)) 
 	}
 	p.gen++
 	p.src, p.where = b.src, b.where
+	p.lightExtras = strings.Contains(p.src.WGSL, lightSwitch)
 	for f, m := range p.variants {
 		if c.dropModuleLocked(m) {
 			retire(m.Resource())

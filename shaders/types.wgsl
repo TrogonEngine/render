@@ -121,6 +121,7 @@ struct Frame {
     storms: array<vec4<f32>,4>,
     precipitation: array<vec4<f32>,4>,
     water_light: vec4<f32>, // caustic gain, rain intensity, puddle reflection gain
+    light_extra: vec4<u32>, // y: the light channels the sun is not in (light_extras.wgsl)
 };
 
 // A material's parameters: bind group 2.
@@ -158,7 +159,7 @@ struct RtInstance {
     inv1: vec4<f32>,
     inv2: vec4<f32>,
     offsets: vec4<u32>, // x first node, y first triangle
-    albedo: vec4<f32>,
+    albedo: vec4<f32>,   // rgb colour, w roughness plus twice the light channels it is not in
     emission: vec4<f32>, // rgb emitted radiance, w metallic
 };
 

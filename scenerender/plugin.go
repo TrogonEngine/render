@@ -664,6 +664,7 @@ func (p *Plugin) drawSun(e world.Entity) bool {
 		Ambient:        sun.Ambient,
 		Shadows:        sun.Shadows,
 		ShadowDistance: sun.ShadowDistance,
+		Channels:       sun.Channels,
 	}
 	return false
 }
@@ -808,7 +809,7 @@ func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 	}
 	picture, fade := p.impostorFor(e, mi, me, g.Position)
 	if fade > 0 {
-		in := gfx.Instance{Entity: p.store.ID(e), Mesh: picture.image.Mesh, Material: picture.image.Material, Transform: m, Color: mi.Color}
+		in := gfx.Instance{Entity: p.store.ID(e), Mesh: picture.image.Mesh, Material: picture.image.Material, Transform: m, Color: mi.Color, Channels: mi.Channels}
 		if fade < 1 {
 			in.Fade = -fade
 		}
@@ -851,6 +852,7 @@ func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 			Morphs:    morphs,
 			Palette:   palette,
 			Fade:      fade,
+			Channels:  mi.Channels,
 		}
 		// A rest frame still supplies the previous pose for the next blend.
 		if me.skinned || len(me.morphs.defaults) != 0 {
@@ -914,6 +916,7 @@ func (p *Plugin) drawLight(e world.Entity) bool {
 		Width:     l.Width,
 		Height:    l.Height,
 		TwoSided:  l.TwoSided, Profile: l.Profile, Pattern: l.Pattern, Volumetric: l.Volumetric,
+		Channels: l.Channels,
 	})
 	return true
 }

@@ -149,6 +149,11 @@ func (r *Renderer) conditionalPages(ctx *gfx.PassContext, t *viewTargets) (gfx.P
 	if len(s.changed) == 0 {
 		return 0, nil
 	}
+	// The GPU tests know nothing of light channels.
+	if r.lightExtras.skips {
+		s.invalidateMoved()
+		return 0, nil
+	}
 	// Any fallback must still test the staged changes on the CPU.
 	defer s.invalidateMoved()
 	c := &r.gpuCasters
@@ -177,7 +182,7 @@ func (r *Renderer) conditionalPages(ctx *gfx.PassContext, t *viewTargets) (gfx.P
 			layer = r.localShadowLayer(t, i-sun)
 		}
 		e := &s.layers[layer]
-		if e.valid && e.vp == t.shadowVP[layer] && e.reach == t.shadowReach[layer] {
+		if e.holds(t, layer) {
 			g.commands[layer] = len(layers)
 			layers = append(layers, layer)
 		}

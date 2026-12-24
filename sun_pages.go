@@ -22,6 +22,7 @@ func (r *Renderer) sunPageLayer(i int) int {
 func (r *Renderer) splitSunPages(t *viewTargets) {
 	for i := range 4 * t.cascades {
 		t.shadowVP[sunPageStart+i] = shadowTileVP(t.shadowVP[i/4], i%4, 1)
+		t.shadowSkip[sunPageStart+i] = t.shadowSkip[i/4]
 	}
 	r.virtual.stats.SunPages += 4 * t.cascades
 }
@@ -36,7 +37,7 @@ func (r *Renderer) sunPageClears(t *viewTargets) (uint32, gfx.PipelineID) {
 		hits := 0
 		for i := first; i < first+4; i++ {
 			e := &r.shadowCache.layers[i]
-			if e.valid && e.vp == t.shadowVP[i] {
+			if e.holds(t, i) {
 				hits++
 			}
 		}

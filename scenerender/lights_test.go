@@ -31,7 +31,7 @@ func TestExtractAreaLight(t *testing.T) {
 	camera := gfx.DefaultCamera()
 	s.at(mgl32.Vec3{0, 1, 5}, gfx.CameraComponentID, &camera)
 	l := gfx.DefaultSceneLight()
-	l.Type, l.Width, l.Height, l.TwoSided = 2, 2, .5, true
+	l.Type, l.Width, l.Height, l.TwoSided, l.Channels = 2, 2, .5, true, 5
 	e := s.at(mgl32.Vec3{1, 3, 0}, gfx.SceneLightComponentID, &l)
 	// Turned to face down: -Z becomes -Y, +Y becomes -Z.
 	e[world.GlobalTransformComponentID].(*world.GlobalTransform).Rotation = mgl32.QuatRotate(-math.Pi/2, mgl32.Vec3{1, 0, 0})
@@ -44,7 +44,7 @@ func TestExtractAreaLight(t *testing.T) {
 		t.Fatalf("%d lights", len(out.Lights))
 	}
 	got := out.Lights[0]
-	if got.Type != gfx.LightRect || got.Width != 2 || got.Height != .5 || !got.TwoSided || got.Position != (mgl32.Vec3{1, 3, 0}) ||
+	if got.Type != gfx.LightRect || got.Width != 2 || got.Height != .5 || got.Channels != 5 || !got.TwoSided || got.Position != (mgl32.Vec3{1, 3, 0}) ||
 		got.Direction.Sub(mgl32.Vec3{0, -1, 0}).Len() > 1e-5 || got.Up.Sub(mgl32.Vec3{0, 0, -1}).Len() > 1e-5 {
 		t.Errorf("rectangle %+v", got)
 	}

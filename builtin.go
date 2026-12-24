@@ -108,8 +108,8 @@ func batchRange(b batch, m *mesh) gfx.IndexRange {
 // may be clamped onto it). For a light's map, reach is the light's position
 // and range: an instance whose sphere does not meet that sphere is left
 // out too, which the planes of a wide cone miss for large far instances.
-// reach is zero for the sun.
-func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, gpu bool) {
+// reach is zero for the sun. skip is the channels the light is not in.
+func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, skip uint8, gpu bool) {
 	planes := casterPlanes(vp)
 	c := &r.cmds
 	var bound gfx.PipelineID
@@ -132,8 +132,15 @@ func (r *Renderer) drawCasters(vp mgl32.Mat4, reach mgl32.Vec4, gpu bool) {
 			// triangles between visible casters within a run. Leading and
 			// trailing gaps are always culled.
 			limit := uint32(768) / max(1, batchRange(b, msh).Count)
+			if skip != 0 {
+				limit = 0 // an instance in a gap may be one to leave out
+			}
 
 			for k := range b.count {
+				if skip != 0 && r.instData[int(b.first+k)*instanceStride+channelByte]|skip == 255 {
+					gap++
+					continue
+				}
 				if s := r.spheres[r.order[b.first+k]]; !planes.inside(s) || !reaches(s, reach) {
 					gap++
 					continue
@@ -327,7 +334,7 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 		}
 		cache := &r.shadowCache
 		entry := &cache.layers[layer]
-		if conditional < 0 && entry.valid && entry.vp == t.shadowVP[layer] && entry.reach == t.shadowReach[layer] {
+		if conditional < 0 && entry.holds(t, layer) {
 			cache.stats.Reused++
 			return nil
 		}
@@ -364,7 +371,8 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 			}
 		}
 		c := ctx.Cmds
-		gpu := r.dispatchCasters(ctx, t, layer, conditional)
+		skip := t.shadowSkip[layer]
+		gpu := skip == 0 && r.dispatchCasters(ctx, t, layer, conditional)
 		c.BeginPass(gfx.RenderPassDesc{HasDepth: true, Depth: depth})
 		c.SetBindGroup(0, ctx.FrameGroup)
 		c.SetBindGroup(1, t.shadowG[layer])
@@ -376,8 +384,8 @@ func (p shadowPass) Encode(ctx *gfx.PassContext) error {
 			c.Draw(6, 1, 0, 0)
 		}
 		skipped := r.stats.SkippedDraws
-		r.drawCasters(t.shadowVP[layer], t.shadowReach[layer], gpu)
-		*entry = shadowLayer{vp: sp.ViewProj, reach: sp.Reach, uniform: t.shadowU[layer], valid: cache.enabled && skipped == r.stats.SkippedDraws}
+		r.drawCasters(t.shadowVP[layer], t.shadowReach[layer], skip, gpu)
+		*entry = shadowLayer{vp: sp.ViewProj, reach: sp.Reach, skip: skip, uniform: t.shadowU[layer], valid: cache.enabled && skipped == r.stats.SkippedDraws}
 		c.EndPass()
 		return nil
 	}

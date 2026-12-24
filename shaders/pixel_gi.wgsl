@@ -73,7 +73,7 @@ fn pg_direct(p: vec3<f32>, n: vec3<f32>, eye: vec3<f32>, u: vec2<f32>) -> vec3<f
         if (k == 0u) {
             let to_sun = -frame.sun_dir.xyz;
             let nl = dot(n, to_sun);
-            if (nl <= 0.0) { continue; }
+            if (nl <= 0.0 || !hit_shares(frame.light_extra.y)) { continue; }
             light = frame.sun_color.rgb * (nl * cloud_visibility(p));
             dir = normalize(to_sun);
             reach = RT_FAR;
@@ -115,6 +115,7 @@ fn pg_path(start: vec3<f32>, first: vec3<f32>, id: vec2<u32>, turn: u32) -> vec3
         sum += beta * inst.emission.rgb * ray_map(hit, 8u, 16u);
         beta *= albedo;
         if (all(beta < vec3<f32>(0.001))) { break; }
+        take_surface(inst.albedo.w);
         sum += beta * pg_direct(o, n, -d, hash2(id, 211u + 4u * k + 977u * turn));
         let known = pg_cached(p, n);
         if (known.w > 0.0) {

@@ -445,6 +445,7 @@ func (a *sceneState) patchMeshes(r *Renderer, p *gfx.FramePacket) (bool, error) 
 			clear(data[80:])
 			putU32(data[88:], uint32(i)+1)
 		}
+		data[channelByte] = unshared(in.Channels)
 		shape := r.morphs.shape(int32(i))
 		poseChange := shape.state != 0 && len(a.source.weights) > 0 || in.Palette != 0 && len(a.source.joints) > 0
 		if !fresh && data == *dst && !poseChange {
@@ -459,7 +460,7 @@ func (a *sceneState) patchMeshes(r *Renderer, p *gfx.FramePacket) (bool, error) 
 				if int(slot)/probeChunk < len(a.blocks) {
 					a.blocks[int(slot)/probeChunk].extend(pos)
 				}
-				putU32(data[80:], probeFor(p, pos))
+				putU32(data[80:], probeWord(probeFor(p, pos), in))
 			}
 			m, _ := r.meshes.Get(meshHandle(in.Mesh))
 			mat, _ := r.material(in.Material)

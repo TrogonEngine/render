@@ -15,6 +15,9 @@ struct LitOut {
 #ifdef TROGON_VERTEX_EXTRA
     @location(7) uv1: vec2<f32>,
 #endif
+#ifdef TROGON_LIGHT_EXTRAS
+    @location(8) @interpolate(flat) unshared: u32, // the light channels it is not in
+#endif
 };
 
 // lit_uv is the UV set the material's texture slot samples (see
@@ -81,6 +84,9 @@ fn vs_main(
     out.uv1 = extra_uv1(extra);
     out.color *= extra_color(extra);
 #endif
-    out.probe = in.probe;
+    out.probe = in.probe & 255u;
+#ifdef TROGON_LIGHT_EXTRAS
+    out.unshared = in.probe >> 24u;
+#endif
     return out;
 }

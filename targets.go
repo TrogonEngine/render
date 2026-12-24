@@ -181,6 +181,9 @@ type viewTargets struct {
 	// shadowReach is each light layer's light position and range (zero
 	// for a cascade): a caster beyond it cannot shade what the light lights.
 	shadowReach [maxShadowProjections]mgl32.Vec4
+	// shadowSkip is the light channels each layer's light is not in: an
+	// instance outside all the others casts no shadow there.
+	shadowSkip [maxShadowProjections]uint8
 	// Shared by the depth, opaque and decal passes for this view.
 	frustum instanceCamera
 	aoOn    bool

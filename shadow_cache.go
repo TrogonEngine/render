@@ -25,6 +25,12 @@ type shadowLayer struct {
 	uniform gfx.BufferID // last view buffer written for this projection
 	valid   bool
 	windDue uint64
+	skip    uint8 // viewTargets.shadowSkip
+}
+
+// holds reports whether the layer still has the shadows a view needs there.
+func (e *shadowLayer) holds(t *viewTargets, layer int) bool {
+	return e.valid && e.vp == t.shadowVP[layer] && e.reach == t.shadowReach[layer] && e.skip == t.shadowSkip[layer]
 }
 
 // One record per physical map or page. The last view to write it

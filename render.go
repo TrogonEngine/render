@@ -316,6 +316,7 @@ type Renderer struct {
 	resident                  residentInstances
 	morphs                    morphs
 	extras                    vertexExtras
+	lightExtras               lightExtras
 	cull                      cullState   // cluster culling
 	quadLayers                []quadLayer // per-view depth and layer when meshes and particles overlap
 	quadOrder                 []quadDepth
@@ -1154,6 +1155,7 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 	}()
 
 	r.outlines.ready = false
+	r.prepareLightExtras(p)
 	r.incomplete = false
 	r.stats.Lights, r.stats.Morphs = gfx.LightStats{}, gfx.MorphStats{}
 	if r.temporal() {
@@ -1619,7 +1621,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 		if len(p.Probes) > 0 {
 			probe = probeFor(p, in.Transform.Col(3).Vec3())
 		}
-		putU32(record[80:], probe)
+		putU32(record[80:], probeWord(probe, in))
 		var palette uint32
 		if k := in.Palette; k != 0 && uint64(k) <= uint64(len(p.Palettes)) {
 			palette = p.Palettes[k-1].First
