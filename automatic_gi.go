@@ -448,10 +448,10 @@ func (g *automaticGI) hostPositions(p *gfx.FramePacket) {
 func indirectPacket(p *gfx.FramePacket) (gfx.FramePacket, error) {
 	q := *p
 	q.Instances, q.GIProxies = p.GIProxies, nil
-	q.Joints, q.Palettes, q.Morphs = nil, nil, nil
+	q.Joints, q.Palettes, q.Morphs, q.Plays = nil, nil, nil, nil
 	for i := range q.Instances {
 		proxy := &q.Instances[i]
-		if proxy.Palette != 0 || proxy.Morphs.Count != 0 {
+		if proxy.Palette != 0 || proxy.Morphs.Count != 0 || proxy.Play != 0 {
 			return gfx.FramePacket{}, fmt.Errorf("render: GI proxy %d must be rigid", i)
 		}
 	}

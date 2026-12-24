@@ -13,6 +13,7 @@ type MeshUpload struct {
 	mesh              mesh
 	vertices, indices []byte
 	targets           []morphTarget
+	baked             *bakedMesh
 	deltas            []uint32
 	offset            int
 }
@@ -32,12 +33,13 @@ func (r *Renderer) BeginMeshUpload(m *gfx.MeshData) (*MeshUpload, error) {
 	if err := r.prepareMesh(m, u, false); err != nil {
 		return nil, err
 	}
-	if u.targets != nil {
+	if len(u.deltas) != 0 {
 		shapes, err := r.allocateMorphs(m.Label, u.targets, u.deltas, u.mesh.joints != 0)
 		if err != nil {
 			u.release()
 			return nil, err
 		}
+		shapes.baked = u.baked
 		u.mesh.morphs = shapes
 	}
 	if r.pendingMeshes == nil {

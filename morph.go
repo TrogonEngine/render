@@ -35,11 +35,13 @@ type morphs struct {
 	buf             gfx.BufferID
 	capacity        uint32 // weights
 	gen             uint32 // of buf and the joint buffer
+	plays           bakedPlays
 }
 
 // meshMorphs is what a mesh with targets has of its own.
 type meshMorphs struct {
 	targets []morphTarget
+	baked   *bakedMesh // a mesh with a baked motion has this instead of targets
 	deltas  gfx.BufferID
 	group   gfx.BindGroupID
 	gen     uint32 // the morphs.gen that group binds
@@ -365,6 +367,9 @@ func (r *Renderer) morphInstance(p *gfx.FramePacket, i int, m *mesh) (morphed, e
 	// Ordinary custom vertex programs have no morph input.
 	if mat, ok := r.material(in.Material); ok && mat.lit.Shader != LitShader && r.morphs.custom[mat.lit.Shader] == 0 {
 		return morphed{}, nil
+	}
+	if m.morphs.baked != nil {
+		return morphed{}, nil // its weights mean nothing
 	}
 	if s.lastMesh != in.Mesh || s.lastRange != in.Morphs {
 		s.last, s.lastMesh, s.lastRange = r.packWeights(p.Morphs[in.Morphs.First:][:in.Morphs.Count], m.morphs.targets), in.Mesh, in.Morphs

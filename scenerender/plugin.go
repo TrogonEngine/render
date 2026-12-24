@@ -203,6 +203,7 @@ type Plugin struct {
 	lenses      world.View[gfx.SceneLens, *gfx.SceneLens]                 //god3:borrowed
 	pictures    world.View[gfx.SceneImpostor, *gfx.SceneImpostor]         //god3:borrowed
 	capsules    world.View[gfx.CapsuleShadow, *gfx.CapsuleShadow]         //god3:borrowed
+	plays       world.View[gfx.SceneClipPlay, *gfx.SceneClipPlay]         //god3:borrowed
 	portals     world.View[gfx.ScenePortal, *gfx.ScenePortal]             //god3:borrowed
 	screens     world.View[gfx.SceneScreen, *gfx.SceneScreen]             //god3:borrowed
 	videos      world.View[gfx.SceneVideo, *gfx.SceneVideo]               //god3:borrowed
@@ -306,6 +307,7 @@ func RegisterComponents(app *core.App) error {
 		world.Define[gfx.MorphWeights](gfx.DefaultMorphWeights()),
 		world.Define[gfx.SceneImpostor](gfx.DefaultSceneImpostor()),
 		world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()),
+		world.Define[gfx.SceneClipPlay](gfx.DefaultSceneClipPlay()),
 		world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()),
 		world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()),
 		world.Define[gfx.SceneVideo](gfx.DefaultSceneVideo()),
@@ -358,7 +360,7 @@ func (p *Plugin) Build(app *core.App) error {
 			Before: []string{"render.publish"},
 			Reads: core.Types(core.T[gfx.MeshInstance](), core.T[gfx.SceneLight](), core.T[gfx.Camera](), core.T[gfx.Sun](),
 				core.T[gfx.SceneFog](), core.T[gfx.SceneDecal](), core.T[gfx.SceneLens](), core.T[gfx.MorphWeights](), core.T[gfx.SceneImpostor](), core.T[gfx.CapsuleShadow](), core.T[gfx.ScenePortal](), core.T[gfx.SceneScreen](), core.T[gfx.SceneVideo](),
-				core.T[gfx.SceneFogVolume](), core.T[gfx.SceneAir](), core.T[gfx.SceneAurora](), core.T[gfx.SceneSkyOptics](), core.T[gfx.SceneClouds](),
+				core.T[gfx.SceneFogVolume](), core.T[gfx.SceneAir](), core.T[gfx.SceneAurora](), core.T[gfx.SceneSkyOptics](), core.T[gfx.SceneClouds](), core.T[gfx.SceneClipPlay](),
 				core.T[world.GlobalTransform]()),
 			ReadsRes:  core.Types(core.T[platform.Window]()),
 			WritesRes: core.Types(core.T[*gfx.Packets](), core.T[gfx.Renderer](), core.T[assets.Registry](), core.T[assets.VRAM]()),
@@ -633,6 +635,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.lenses = world.Read[gfx.SceneLens](ctx, s)
 	p.pictures = world.Read[gfx.SceneImpostor](ctx, s)
 	p.capsules = world.Read[gfx.CapsuleShadow](ctx, s)
+	p.plays = world.Read[gfx.SceneClipPlay](ctx, s)
 	p.portals = world.Read[gfx.ScenePortal](ctx, s)
 	p.screens = world.Read[gfx.SceneScreen](ctx, s)
 	p.videos = world.Read[gfx.SceneVideo](ctx, s)
@@ -665,6 +668,7 @@ func (p *Plugin) emit(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePacket, 
 	p.packet, p.store = nil, nil
 	p.pictures = world.View[gfx.SceneImpostor, *gfx.SceneImpostor]{}
 	p.capsules = world.View[gfx.CapsuleShadow, *gfx.CapsuleShadow]{}
+	p.plays = world.View[gfx.SceneClipPlay, *gfx.SceneClipPlay]{}
 	p.portals = world.View[gfx.ScenePortal, *gfx.ScenePortal]{}
 	p.screens = world.View[gfx.SceneScreen, *gfx.SceneScreen]{}
 	p.videos = world.View[gfx.SceneVideo, *gfx.SceneVideo]{}
@@ -889,7 +893,7 @@ func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 	}
 	// Every submesh, with the instance's material or else the mesh's own.
 	waiting := false
-	morphs := p.weights(e, &me.morphs)
+	morphs, clip := p.weights(e, &me.morphs), p.playFor(e, &me.clips)
 	entity := p.store.ID(e)
 	var palette uint32
 	if me.skinned {
@@ -907,6 +911,7 @@ func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 	var motion displacement
 	if me.stream != nil || p.virtual {
 		motion = p.motionFor(&me.motion, palette, morphs)
+		motion.unknown = motion.unknown || clip != 0
 	}
 	shown := cmp.Or(p.filmFor(e), p.screenFor(e))
 	for i, own := range me.mats {
@@ -924,12 +929,13 @@ func (p *Plugin) drawPlaced(e world.Entity, g *world.GlobalTransform) bool {
 			Transform: m,
 			Color:     mi.Color,
 			Morphs:    morphs,
+			Play:      clip,
 			Palette:   palette,
 			Fade:      fade,
 			Channels:  mi.Channels,
 		}
 		// A rest frame still supplies the previous pose for the next blend.
-		if me.skinned || len(me.morphs.defaults) != 0 {
+		if me.skinned || len(me.morphs.defaults) != 0 || me.clips.count != 0 {
 			in.TrackEntityMotion()
 		}
 		if entry := p.materials[g]; entry != nil {

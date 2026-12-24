@@ -835,7 +835,15 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 			return fmt.Errorf("render: mesh %q: submesh %d is indices %d+%d of %d", m.Label, k, s.First, s.Count, len(m.Indices))
 		}
 	}
-	targets, deltas, err := packMorphs(m, verts)
+	var baked *bakedMesh
+	var targets []morphTarget
+	var deltas []uint32
+	var err error
+	if m.Baked != nil {
+		baked, deltas, err = packBaked(m, verts)
+	} else {
+		targets, deltas, err = packMorphs(m, verts)
+	}
 	if err != nil {
 		return err
 	}
@@ -854,6 +862,9 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 	msh.levels = levels
 	msh.extra = m.Format == gfx.MeshPosNormalUVTangentUV1Color
 	msh.center, msh.half, msh.radius = meshBounds(m)
+	if baked != nil {
+		msh.center, msh.half, msh.radius = bakedBounds(m, msh.center, msh.half)
+	}
 	usage := gfx.BufferVertex | gfx.BufferCopyDst
 	if _, ok := r.dev.(rayVertexDevice); ok && (r.cfg.HardwareRayQueries || len(m.Skin) != 0 || len(deltas) != 0) {
 		usage |= gfx.BufferStorage
@@ -888,18 +899,19 @@ func (r *Renderer) prepareMesh(m *gfx.MeshData, u *MeshUpload, dynamic bool) err
 	}
 	msh.storage = vertex.Usage&gfx.BufferStorage != 0
 	msh.submeshes = subs
-	*u = MeshUpload{owner: r, source: m, mesh: msh, vertices: vb, indices: ib, targets: targets, deltas: deltas}
+	*u = MeshUpload{owner: r, source: m, mesh: msh, vertices: vb, indices: ib, targets: targets, baked: baked, deltas: deltas}
 	return nil
 }
 
 func (u *MeshUpload) publish(staticGeometry bool) (gfx.MeshID, error) {
 	r, m, msh := u.owner, u.source, u.mesh
-	if u.targets != nil && msh.morphs == nil {
+	if len(u.deltas) != 0 && msh.morphs == nil {
 		var err error
 		if msh.morphs, err = r.allocateMorphs(m.Label, u.targets, u.deltas, msh.joints != 0); err != nil {
 			u.release()
 			return 0, err
 		}
+		msh.morphs.baked = u.baked
 		// Immediate uploads still need to write the packed deltas.
 		u.mesh.morphs = msh.morphs
 		if err := r.dev.WriteBuffer(msh.morphs.deltas, 0, uint32Bytes(u.deltas)); err != nil {
@@ -1279,6 +1291,10 @@ func (r *Renderer) renderPacket(p *gfx.FramePacket, revision uint64) (err error)
 			defer func() { p.Instances = given }()
 		}
 	}
+	if len(p.Plays) > 0 {
+		revision = 0 // the plays' time is among the records
+		r.useScene(nil)
+	}
 	reuse := r.resident.begin(r, p, revision)
 	if reuse && r.scenes.needsLayout() {
 		r.scenes.layout.begin(r, p)
@@ -1581,6 +1597,7 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 	r.motion.slots = r.motion.slots[:0]
 	r.draws.reset()
 	r.morphs.reset()
+	r.morphs.plays.begin(p)
 	r.instLOD = slices.Grow(r.instLOD[:0], len(p.Instances))[:len(p.Instances)]
 	r.mirror = slices.Grow(r.mirror[:0], len(p.Instances))[:len(p.Instances)]
 	r.spheres = slices.Grow(r.spheres[:0], len(p.Instances))[:len(p.Instances)]
@@ -1619,6 +1636,11 @@ func (r *Renderer) prepareInstances(p *gfx.FramePacket) error {
 			if m.morphs != nil && p.Instances[i].Morphs.Count != 0 {
 				var err error
 				if shape, err = r.morphInstance(p, i, m); err != nil {
+					return err
+				}
+			} else if in.Play != 0 && m.morphs != nil && m.morphs.baked != nil {
+				var err error
+				if shape, err = r.playInstance(p, i, m); err != nil {
 					return err
 				}
 			}
