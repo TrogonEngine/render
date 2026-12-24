@@ -102,7 +102,7 @@ func (l *lookTargets) free(r *Renderer) {
 // wantsLook reports whether a look set on the renderer needs this tone mapper.
 func (r *Renderer) wantsLook() bool {
 	wants := func(p *PostProcess) bool {
-		return p.Tables != (gfx.TableMixes{}) || p.Flare.Strength > 0 || p.Halation.Strength > 0
+		return p.Tables != (gfx.TableMixes{}) || p.Flare.Strength > 0 || p.Halation.Strength > 0 || localExposure(p)
 	}
 	any := wants(&r.post.base)
 	for i := range r.post.volumes {
@@ -123,11 +123,11 @@ func (r *Renderer) prepareLook(t *viewTargets, v *gfx.View) error {
 	if err := r.fillLight(&g, t, v); err != nil {
 		return err
 	}
-	l.on = g.Info[0] > 0 || g.Info[2] > 0
+	l.on = g.Info[0] > 0 || g.Info[2] > 0 || g.Info[3] > 0
 	if !l.on {
 		return nil
 	}
-	if g.Info[2] > 0 {
+	if g.Info[2] > 0 || g.Info[3] > 0 {
 		if err := r.prepareLookAir(&g, t); err != nil {
 			return err
 		}
@@ -196,7 +196,7 @@ func (r *Renderer) lookGroup(t *viewTargets) (gfx.BindGroupID, error) {
 		}
 		return x.id
 	}
-	b := lookPassBindings{Look: l.u, LookTables: r.look.tables.buffer, LookGlow: or(&l.light.glow), LookCells: white, LookHeat: white}
+	b := lookPassBindings{Look: l.u, LookTables: r.look.tables.buffer, LookGlow: or(&l.light.glow), LookCells: or(&l.light.cells), LookHeat: white}
 	if b.LookTables == 0 {
 		b.LookTables = r.shared.ltc
 	}

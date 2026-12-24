@@ -180,3 +180,53 @@ func TestHalationImage(t *testing.T) {
 		})
 	}
 }
+
+// A dark half and a bright one move toward grey, evenly up to the edge between
+// them, and a pattern in the dark keeps its contrast.
+func TestLocalExposureImage(t *testing.T) {
+	const w, h = 192, 108
+	dark, bright := mgl32.Vec3{.012, .012, .012}, mgl32.Vec3{5, 4.5, 4}
+	halves := func(d, b mgl32.Vec3) []lamp {
+		list := []lamp{{0, h / 2, w / 2, 4, d}, {w, h / 2, w / 2, 4.01, b}}
+		for y := range 4 {
+			list = append(list, lamp{24, 30 + 12*float32(y), 3, 3.9, d.Mul(1.5)})
+		}
+		return list
+	}
+	for name, cfg := range lookModes() {
+		t.Run(name, func(t *testing.T) {
+			s := newStage(t, w, h, cfg)
+			s.lamps(halves(dark, bright)...)
+			plain := s.draw()
+			s.post(PostProcess{LocalExposure: gfx.LocalExposure{Shadows: .6, Highlights: .6}})
+			img := s.draw()
+			at := func(img *image.NRGBA, x, y int) mgl32.Vec3 { return meanOf(img, image.Rect(x-2, y-2, x+3, y+3)) }
+			if a, b := at(plain, 60, 20), at(img, 60, 20); b[0] < a[0]+.1 {
+				t.Errorf("the dark went from %v to %v", a, b)
+			}
+			if a, b := at(plain, 150, 54), at(img, 150, 54); b[0] > a[0]-.03 || b[0]-b[2] < a[0]-a[2]+.005 {
+				t.Errorf("the light went from %v to %v", a, b)
+			}
+			for _, x := range []int{w/2 - 5, w/2 + 5} {
+				far := 60
+				if x > w/2 {
+					far = 170
+				}
+				if a, b := at(img, x, 54), at(img, far, 54); a.Sub(b).Len() > .035 {
+					t.Errorf("a halo at %d: %v, far from the edge %v", x, a, b)
+				}
+			}
+			if a, b := at(plain, 24, 42)[0]-at(plain, 40, 20)[0], at(img, 24, 42)[0]-at(img, 40, 20)[0]; b < a {
+				t.Errorf("the pattern's contrast went from %g to %g", a, b)
+			}
+		})
+	}
+	// Middle grey is where it all goes, so it stays.
+	s := newStage(t, w, h, Config{AntiAliasing: AAOff})
+	s.lamps(lamp{w / 2, h / 2, w, 4, mgl32.Vec3{.18, .18, .18}})
+	a := rgbOf(s.draw().NRGBAAt(90, 50))
+	s.post(PostProcess{LocalExposure: gfx.LocalExposure{Shadows: 1, Highlights: 1, Detail: 1}})
+	if b := rgbOf(s.draw().NRGBAAt(90, 50)); a.Sub(b).Len() > .01 {
+		t.Errorf("grey went from %v to %v", a, b)
+	}
+}

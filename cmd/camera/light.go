@@ -20,3 +20,10 @@ var halationShots = []shot{
 	look((*set).evening, render.PostProcess{}),
 	look((*set).evening, render.PostProcess{Halation: gfx.Halation{Strength: 1}}),
 }
+
+var localShots = []shot{
+	look((*set).loft, render.PostProcess{}),
+	look((*set).loft, render.PostProcess{LocalExposure: gfx.LocalExposure{Shadows: .55, Highlights: .55}}),
+	look((*set).low, render.PostProcess{LocalExposure: gfx.LocalExposure{Shadows: .4, Highlights: .5}}),
+	look((*set).loft, render.PostProcess{LocalExposure: gfx.LocalExposure{Shadows: .55, Highlights: .55, Detail: .5}}),
+}

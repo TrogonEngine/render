@@ -1,6 +1,7 @@
 package render
 
 import (
+	"errors"
 	"math"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -17,6 +18,8 @@ const (
 	tilesShader  = "trogon.flare_tiles"
 	cutShader    = "trogon.flare_cut"
 	flareShader  = "trogon.flare"
+	cellsShader  = "trogon.local_cells"
+	blurShader   = "trogon.local_blur"
 
 	flareTilesX, flareTilesY = 32, 18 // ACROSS and DOWN in lens_flare.wgsl
 	flareSprites             = 10     // SPRITES
@@ -30,6 +33,8 @@ func lightPrograms() []builtinProgram {
 		{downShader, "look_light.wgsl", "vs_main", "fs_down", groups, false, nil},
 		{tilesShader, "lens_flare.wgsl", "vs_main", "fs_tiles", groups, false, nil},
 		{cutShader, "lens_flare.wgsl", "vs_main", "fs_cut", groups, false, nil},
+		{cellsShader, "local_exposure.wgsl", "vs_main", "fs_cells", groups, false, nil},
+		{blurShader, "local_exposure.wgsl", "vs_main", "fs_blur", groups, false, nil},
 		{flareShader, "lens_flare.wgsl", "vs_sprite", "fs_sprite", groups, false, nil},
 	}
 }
@@ -97,15 +102,15 @@ func (s *lookSource) free(r *Renderer) {
 
 // lightTargets are what the passes of one view draw into.
 type lightTargets struct {
-	small, across, tiles, cut, glow lookTexture
-	groups                          [6]lookSource
+	small, across, tiles, cut, glow, sums, cells lookTexture
+	groups                                       [8]lookSource
 }
 
 func (l *lightTargets) free(r *Renderer) {
 	for i := range l.groups {
 		l.groups[i].free(r)
 	}
-	for _, x := range []*lookTexture{&l.small, &l.across, &l.tiles, &l.cut, &l.glow} {
+	for _, x := range []*lookTexture{&l.small, &l.across, &l.tiles, &l.cut, &l.glow, &l.sums, &l.cells} {
 		r.Defer(x.id.Resource())
 	}
 	*l = lightTargets{}
@@ -114,19 +119,31 @@ func (l *lightTargets) free(r *Renderer) {
 // fillLight describes a look's flare and halation, and makes their textures.
 func (r *Renderer) fillLight(g *gpuCameraLook, t *viewTargets, v *gfx.View) error {
 	p, l := &r.look.now, &t.look.light
-	if p.Flare.Strength == 0 && p.Halation.Strength == 0 {
+	local := localExposure(p)
+	if p.Flare.Strength == 0 && p.Halation.Strength == 0 && !local {
 		return nil
 	}
 	quarter := func(n uint32) uint32 { return max((n+3)/4, 1) }
 	if err := l.small.make(r, "camera.small", quarter(t.nativeW), quarter(t.nativeH), quarter(t.nativeBW), quarter(t.nativeBH)); err != nil {
 		return err
 	}
+	g.SmallSize, g.Flare = l.small.inverse(), mgl32.Vec4{0, 1e9}
+	if local {
+		const w, h = 16 * 32, 18 // the slices of local_exposure.wgsl
+		if err := errors.Join(l.sums.make(r, "camera.local_sums", w, h, w, h), l.cells.make(r, "camera.local_cells", w, h, w, h)); err != nil {
+			return err
+		}
+		e := &p.LocalExposure
+		g.Info[3], g.LocalExposure = 1, mgl32.Vec4{e.Shadows, e.Highlights, e.Detail}
+	}
+	if p.Flare.Strength == 0 && p.Halation.Strength == 0 {
+		return nil
+	}
 	if err := l.glow.make(r, "camera.glow", (t.nativeW+1)/2, (t.nativeH+1)/2, (t.nativeBW+1)/2, (t.nativeBH+1)/2); err != nil {
 		return err
 	}
 	g.Info[2] = 1
-	g.SmallSize, g.GlowSize = l.small.inverse(), l.glow.inverse()
-	g.Flare = mgl32.Vec4{0, 1e9}
+	g.GlowSize = l.glow.inverse()
 	if f := &p.Flare; f.Strength > 0 {
 		if err := l.tiles.make(r, "camera.flare_tiles", 2*flareTilesX, flareTilesY, 2*flareTilesX, flareTilesY); err != nil {
 			return err
@@ -180,13 +197,15 @@ func (r *Renderer) sunInView(v *gfx.View) mgl32.Vec4 {
 	return mgl32.Vec4{.5 + .5*p[0]/p[3], .5 - .5*p[1]/p[3], 1.3*radius*mgl32.Abs(v.Proj[5])/2 + .003, gain}
 }
 
-// drawLight fills the glow. It reports false while a pipeline is being built.
+func localExposure(p *PostProcess) bool { return p.LocalExposure != (gfx.LocalExposure{}) }
+
+// drawLight fills the glow and the cells of local exposure. It reports false while a pipeline is being built.
 func (r *Renderer) drawLight(ctx *gfx.PassContext, t *viewTargets) (bool, error) {
 	p, l := &r.look.now, &t.look.light
-	if p.Flare.Strength == 0 && p.Halation.Strength == 0 {
+	flare, halo, local := p.Flare.Strength > 0, p.Halation.Strength > 0, localExposure(p)
+	if !flare && !halo && !local {
 		return true, nil
 	}
-	flare, halo := p.Flare.Strength > 0, p.Halation.Strength > 0
 	ready, broken := true, false
 	want := func(use bool, k gfx.PipelineKey) (id gfx.PipelineID) {
 		if use {
@@ -199,6 +218,7 @@ func (r *Renderer) drawLight(ctx *gfx.PassContext, t *viewTargets) (bool, error)
 	key := func(shader string) gfx.PipelineKey { return fullscreenKey(shader, 0, hdrFormat) }
 	small, across, down := want(true, key(smallShader)), want(halo, key(acrossShader)), want(halo, key(downShader))
 	tiles, cut, sprites := want(flare, key(tilesShader)), want(flare, key(cutShader)), want(flare, flareKey())
+	sums, blur := want(local, key(cellsShader)), want(local, key(blurShader))
 	if broken {
 		return false, errBuiltinFailed
 	}
@@ -215,6 +235,11 @@ func (r *Renderer) drawLight(ctx *gfx.PassContext, t *viewTargets) (bool, error)
 	}
 	if err := pass("camera.small", small, 0, 0, 0, &l.small); err != nil {
 		return false, err
+	}
+	if local {
+		if err := errors.Join(pass("local.cells", sums, 6, l.small.id, 0, &l.sums), pass("local.blur", blur, 7, l.sums.id, 0, &l.cells)); err != nil {
+			return false, err
+		}
 	}
 	load := gfx.LoadClear
 	if halo {

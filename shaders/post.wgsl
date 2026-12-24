@@ -70,10 +70,17 @@ fn gain(p: vec2<f32>) -> f32 {
 var<private> glow_here: vec3<f32>;
 #endif
 
+#ifdef EFFECTS
+fn locally(light: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+    if (look.info.w == 0u) { return light; }
+    return light * local_gain(light, p);
+}
+#endif
+
 // developed is what light becomes on the display at p, in output UV.
 fn developed(light: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
 #ifdef EFFECTS
-    return tone_map(light * gain(p) + glow_here);
+    return tone_map(locally(light * gain(p), p) + glow_here);
 #else
     return tone_map(light * gain(p));
 #endif
@@ -82,6 +89,7 @@ fn developed(light: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
 #ifdef EFFECTS
 #include "look_pass.wgsl"
 #include "color_table.wgsl"
+#include "local_gain.wgsl"
 #endif
 
 #ifdef LENS
@@ -176,7 +184,7 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         let size = 1.0 / look.glow_size.xy;
         glow_here = textureSampleLevel(look_glow, post_sampler, clamp(screen_uv * size, vec2<f32>(0.5), size - 0.5) * look.glow_size.zw, 0.0).rgb;
     }
-    let c = linear_scene * gain(screen_uv) + glow_here;
+    let c = locally(linear_scene * gain(screen_uv), screen_uv) + glow_here;
 #else
     let c = linear_scene * gain(screen_uv);
 #endif

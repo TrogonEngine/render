@@ -35,6 +35,21 @@ It took 0.26 ms with the sun in view.
 
 `Radius` is a share of the picture's height, so the glow keeps its size at every resolution. The bright area itself does not turn red. It took 0.10 ms.
 
+## Local exposure
+
+One exposure cannot show both a dark room and the street in its window. `LocalExposure` lightens dark areas and darkens bright ones, and leaves the contrast of the details in them as it was.
+
+```go
+look.LocalExposure = gfx.LocalExposure{Shadows: .5, Highlights: .5}
+```
+
+- `Shadows` and `Highlights` are how much of the way to middle grey an area moves. Middle grey itself stays, so set the picture's exposure first.
+- `Detail` above 0 strengthens the local contrast, below 0 it weakens it.
+- The area around a pixel counts only where it is about as bright as the pixel (a bilateral grid, one step per EV). So no halo forms along the window's frame.
+- It works after the automatic exposure and before the tone curve. Bloom, flare and halation do not change it.
+
+It took 0.19 ms.
+
 ## Colour tables
 
 A colour table is a look made in a grading program and saved as a `.cube` file. Bake it with the assets, or read it with `gfx.ParseCube`, then give it a name:

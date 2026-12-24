@@ -1999,11 +1999,12 @@ type gpuCameraLook struct {
 	FlareLook      mgl32.Vec4
 	FlareIris      mgl32.Vec4
 	FlareColor     mgl32.Vec4
+	LocalExposure  mgl32.Vec4
 	FlareSun       mgl32.Vec4
 }
 
 // gpuCameraLookSize is the size of CameraLook in bytes.
-const gpuCameraLookSize = 480
+const gpuCameraLookSize = 496
 
 // Encode writes s into b at the WGSL offsets. b has at least gpuCameraLookSize bytes; padding is left as it is.
 func (s *gpuCameraLook) Encode(b []byte) {
@@ -2061,7 +2062,10 @@ func (s *gpuCameraLook) Encode(b []byte) {
 		putF32(b[448+i*4:], (s.FlareColor[i]))
 	}
 	for i := range 4 {
-		putF32(b[464+i*4:], (s.FlareSun[i]))
+		putF32(b[464+i*4:], (s.LocalExposure[i]))
+	}
+	for i := range 4 {
+		putF32(b[480+i*4:], (s.FlareSun[i]))
 	}
 }
 
@@ -2502,7 +2506,7 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "moon_light", Offset: 160, Size: 16},
 			{Name: "side", Offset: 176, Size: 16},
 		}},
-		{Name: "CameraLook", Size: 480, Align: 16, Fields: []wgsl.FieldLayout{
+		{Name: "CameraLook", Size: 496, Align: 16, Fields: []wgsl.FieldLayout{
 			{Name: "info", Offset: 0, Size: 16},
 			{Name: "table_at", Offset: 16, Size: 64},
 			{Name: "table_min", Offset: 80, Size: 64},
@@ -2517,7 +2521,8 @@ func gpuStructLayouts() []wgsl.StructLayout {
 			{Name: "flare_look", Offset: 416, Size: 16},
 			{Name: "flare_iris", Offset: 432, Size: 16},
 			{Name: "flare_color", Offset: 448, Size: 16},
-			{Name: "flare_sun", Offset: 464, Size: 16},
+			{Name: "local_exposure", Offset: 464, Size: 16},
+			{Name: "flare_sun", Offset: 480, Size: 16},
 		}},
 	}
 }
@@ -3430,7 +3435,7 @@ const groupLookLightPass = 1
 // layoutLookLightPass is the layout of the bindings declared in look_light_pass.wgsl.
 func layoutLookLightPass() gfx.BindGroupLayoutDesc {
 	return gfx.BindGroupLayoutDesc{Label: "look_light_pass", Entries: []gfx.BindingLayout{
-		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 480},
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 496},
 		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
@@ -3454,7 +3459,7 @@ type lookLightPassBindings struct {
 // entries returns the bind-group entries, in binding order.
 func (r *lookLightPassBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
-		{Binding: 0, Buffer: r.Look, Size: 480},
+		{Binding: 0, Buffer: r.Look, Size: 496},
 		{Binding: 1, Texture: r.LightScene},
 		{Binding: 2, Texture: r.LightAir},
 		{Binding: 3, Texture: r.LightExposure},
@@ -3470,7 +3475,7 @@ const groupLookPass = 2
 // layoutLookPass is the layout of the bindings declared in look_pass.wgsl.
 func layoutLookPass() gfx.BindGroupLayoutDesc {
 	return gfx.BindGroupLayoutDesc{Label: "look_pass", Entries: []gfx.BindingLayout{
-		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 480},
+		{Binding: 0, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingUniformBuffer, MinBindingSize: 496},
 		{Binding: 1, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingReadOnlyStorageBuffer},
 		{Binding: 2, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
 		{Binding: 3, Visibility: gfx.StageVertex | gfx.StageFragment, Type: gfx.BindingTexture, Sample: gfx.SampleFloat, View: gfx.TextureDim2D},
@@ -3490,7 +3495,7 @@ type lookPassBindings struct {
 // entries returns the bind-group entries, in binding order.
 func (r *lookPassBindings) entries() []gfx.BindGroupEntry {
 	return []gfx.BindGroupEntry{
-		{Binding: 0, Buffer: r.Look, Size: 480},
+		{Binding: 0, Buffer: r.Look, Size: 496},
 		{Binding: 1, Buffer: r.LookTables, Size: 0},
 		{Binding: 2, Texture: r.LookGlow},
 		{Binding: 3, Texture: r.LookCells},

@@ -206,6 +206,8 @@ func (s *set) loft(p *gfx.FramePacket) {
 		kept = append(kept, in)
 	}
 	p.Instances = kept
+	outside := len(kept)
+	p.Environment.Exposure = 2.2
 	plaster, wood := vec{.62, .57, .5}, vec{.3, .17, .09}
 	s.box(p, wood, vec{13.5, 2.9, -12}, vec{9, .2, 11})
 	s.box(p, plaster, vec{13.5, 7.1, -12}, vec{9.4, .3, 11.4})
@@ -242,4 +244,10 @@ func (s *set) loft(p *gfx.FramePacket) {
 	}
 	s.put(p, s.m.Sphere, s.metal, vec{.95, .7, .4}, vec{13.2, 4.22, -12.5}, vec{.22, .22, .22})
 	s.box(p, vec{.55, .1, .08}, vec{15, 3.02, -13.5}, vec{3.4, .03, 3})
+	// The sky's light passes walls here, so the room's colours stand in for
+	// the dark.
+	for i := range p.Instances[outside:] {
+		c := &p.Instances[outside+i].Color
+		*c = c.Vec3().Mul(.05).Vec4(c[3])
+	}
 }

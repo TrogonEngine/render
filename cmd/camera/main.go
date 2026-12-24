@@ -55,6 +55,7 @@ func look(place func(*set, *gfx.FramePacket), l render.PostProcess) shot {
 var scenes = []scene{
 	{"01-lens-flare", 2, 1, flareShots},
 	{"02-halation", 2, 1, halationShots},
+	{"03-local-exposure", 2, 1, localShots},
 	{"04-color-tables", 2, 1, tableShots},
 }
 

@@ -354,7 +354,7 @@ struct SkyAir {
 // What a view's camera look needs besides Frame: bind group 2 of the tone
 // mapper and the passes before it (camera_look.go).
 struct CameraLook {
-    info: vec4<u32>,                    // x colour tables, y 1 with air of its own (look_light.wgsl), z 1 with a glow
+    info: vec4<u32>,                    // x colour tables, y 1 with air of its own (look_light.wgsl), z 1 with a glow, w 1 with local exposure
     table_at: array<vec4<u32>, 4>,      // cube: first entry and side, curve: first entry and length
     table_min: array<vec4<f32>, 4>,     // domain of the cube, w share of the table
     table_scale: array<vec4<f32>, 4>,   // 1 over its extent
@@ -368,5 +368,6 @@ struct CameraLook {
     flare_look: vec4<f32>,              // gain of the burst, size in stops, rays, rotation
     flare_iris: vec4<f32>,              // blades, roundness, squeeze, cat eye
     flare_color: vec4<f32>,
+    local_exposure: vec4<f32>,          // shadows, highlights, detail
     flare_sun: vec4<f32>,               // the sun's disc: xy uv, z radius in heights of the picture, w its light over what is drawn
 };
