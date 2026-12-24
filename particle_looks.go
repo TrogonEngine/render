@@ -112,7 +112,7 @@ func (l *particleLooks) forget(r *Renderer, t gfx.TextureID) {
 
 // hasExtras reports whether a look needs its record.
 func hasExtras(r *Renderer, l *gfx.ParticleLook) bool {
-	if l.Soft > 0 || l.Atlas[0] > 1 || l.Atlas[1] > 1 {
+	if l.Soft > 0 || hasHeat(l) || l.Atlas[0] > 1 || l.Atlas[1] > 1 {
 		return true
 	}
 	_, ok := r.textures[l.Texture]
@@ -164,7 +164,11 @@ func (l *particleLooks) prepare(r *Renderer, p *gfx.FramePacket) {
 		if !(soft > 0) || math.IsInf(float64(soft), 0) {
 			soft = 0
 		}
-		putFloats(rec[:], []float32{cols, rows, frames, rate, float32(flags), soft})
+		var heat float32
+		if hasHeat(g) {
+			heat = g.Heat
+		}
+		putFloats(rec[:], []float32{cols, rows, frames, rate, float32(flags), soft, heat})
 		l.data = append(l.data, rec[:]...)
 		l.slots = append(l.slots, uint32(len(l.data)/len(rec)))
 	}

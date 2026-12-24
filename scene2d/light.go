@@ -240,6 +240,9 @@ func (p *Pass) place(cam Camera, l *Lighting, effect int, e *Effects) {
 		if b.Look > 0 && int(b.Look) <= len(e.Packet.Looks) {
 			g = e.Packet.Looks[b.Look-1]
 		}
+		if g.Blend == gfx.ParticleUnseen {
+			continue // hot air takes a scene with depth
+		}
 		q := particle{
 			x: cam.OffsetX + (e.X+b.Position[0]*unit)*cam.Scale, y: cam.OffsetY + (e.Y-b.Position[1]*unit)*cam.Scale, z: b.Position[2] * px,
 			color: b.Color, params: g.Params, life: mgl32.Vec4{b.Age, b.Seconds, b.Seed, 0},

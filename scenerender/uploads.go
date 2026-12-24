@@ -119,6 +119,9 @@ func (p *Plugin) renderer(r gfx.Renderer) {
 	for _, e := range p.clips {
 		clear(e.frames) // they went with the device
 	}
+	for _, e := range p.skies.tables {
+		e.rev, e.set = 0, false
+	}
 	for _, i := range p.impostors {
 		i.image, i.stamp = render.Impostor{}, 0
 	}

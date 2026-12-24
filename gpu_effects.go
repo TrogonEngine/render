@@ -210,6 +210,9 @@ func (r *Renderer) drawEffects(ctx *gfx.PassContext, accumulating bool) error {
 	started := false
 	for i, e := range ctx.Packet.GPUEmitters {
 		look := lookOf(ctx.Packet, &gfx.Billboard{Look: e.Look})
+		if e.Mesh == 0 && look.Blend == gfx.ParticleUnseen {
+			continue // heat.go draws it
+		}
 		additive := e.Mesh == 0 && look.Blend == gfx.ParticleAdditive
 		if accumulating != (r.frame.OpticalBlend != 0 && !additive) {
 			continue

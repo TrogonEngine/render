@@ -330,6 +330,13 @@ struct FogVolume {
     offset: vec4<f32>,
 };
 
+// The hot air in a view. A volume is the same as one of fog, with its strength
+// in fog.w.
+struct HeatVolumes {
+    count: vec4<u32>, // x
+    volumes: array<FogVolume, 16>,
+};
+
 struct FogVolumes {
     volumes: array<FogVolume, 128>,
 };
@@ -349,4 +356,43 @@ struct SkyAir {
     moon: vec4<f32>,      // the same of the second light
     moon_light: vec4<f32>,
     side: vec4<f32>,      // where the azimuth of the sky table starts
+};
+
+// What a view's camera look needs besides Frame: bind group 2 of the tone
+// mapper and the passes before it (camera_look.go).
+struct CameraLook {
+    info: vec4<u32>,                    // x colour tables, y 1 with air of its own (look_light.wgsl), z 1 with a glow, w 1 with local exposure
+    table_at: array<vec4<u32>, 4>,      // cube: first entry and side, curve: first entry and length
+    table_min: array<vec4<f32>, 4>,     // domain of the cube, w share of the table
+    table_scale: array<vec4<f32>, 4>,   // 1 over its extent
+    curve_min: array<vec4<f32>, 4>,
+    curve_scale: array<vec4<f32>, 4>,
+    small_size: vec4<f32>,              // xy 1 over the drawn size of the quarter picture, zw 1 over its texture's
+    glow_size: vec4<f32>,               // the same of the glow
+    halation: vec4<f32>,                // rgb strength, w threshold
+    halation_spread: vec4<f32>,         // rgb width in texels of the quarter picture, w taps to a side
+    flare: vec4<f32>,                   // strength, threshold, gain of the ghosts and of the ring
+    flare_look: vec4<f32>,              // gain of the burst, size in stops, rays, rotation
+    flare_iris: vec4<f32>,              // blades, roundness, squeeze, cat eye
+    flare_color: vec4<f32>,
+    local_exposure: vec4<f32>,          // shadows, highlights, detail
+    heat: vec4<f32>,                    // x 1 with hot air
+    heat_size: vec4<f32>,               // as small_size, of its shifts
+    flare_sun: vec4<f32>,               // the sun's disc: xy uv, z radius in heights of the picture, w its light over what is drawn
+};
+
+// The stylised looks of a view (camera_style.go). Lengths are in pixels of the
+// picture that a pass draws.
+struct CameraStyle {
+    info: vec4<u32>,                    // x 1 if the picture is encoded for an upscaler, y 1 to smooth edges as it is shown
+    size: vec4<f32>,                    // xy 1 over the drawn size of the picture, zw 1 over its texture's
+    flow_size: vec4<f32>,               // the same of the structure tensor
+    paint: vec4<f32>,                   // strength, radius, how much edges stretch a stroke
+    ink: vec4<f32>,                     // strength of lines and hatching, width, angle of a crease
+    ink_look: vec4<f32>,                // spacing of the hatching, paper, distance where lines end
+    ink_color: vec4<f32>,
+    pixel: vec4<f32>,                   // strength, size, levels, dither
+    pixel_at: vec4<f32>,                // xy where the pattern starts
+    dots: vec4<f32>,                    // strength, size, black dots alone
+    screens: array<vec4<f32>, 4>,       // of cyan, magenta, yellow and black: cosine and sine of the angle, zw start in dots
 };

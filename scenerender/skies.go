@@ -21,7 +21,8 @@ type skies struct {
 	moving  bool    // what was drawn follows the time or a moving entity
 	loading bool
 	maps    map[uuid.UUID]*skyMap
-	scans   [5]skyScan
+	tables  map[uuid.UUID]*lookTable
+	scans   [7]skyScan
 	blended world.GlobalTransform
 
 	// Borrowed for one packet, as in Plugin.
@@ -33,6 +34,8 @@ type skies struct {
 	auroras world.View[gfx.SceneAurora, *gfx.SceneAurora]             //god3:borrowed
 	optics  world.View[gfx.SceneSkyOptics, *gfx.SceneSkyOptics]       //god3:borrowed
 	clouds  world.View[gfx.SceneClouds, *gfx.SceneClouds]             //god3:borrowed
+	looks   world.View[gfx.ScenePostVolume, *gfx.ScenePostVolume]     //god3:borrowed
+	heat    world.View[gfx.SceneHeatHaze, *gfx.SceneHeatHaze]         //god3:borrowed
 }
 
 // skyScan is a query kept so that a frame allocates nothing.
@@ -55,13 +58,13 @@ type textureDecoder interface {
 }
 
 func skyComponents() []world.ComponentType {
-	return []world.ComponentType{
+	return append(lookComponents(), []world.ComponentType{
 		world.Define[gfx.SceneFogVolume](gfx.DefaultSceneFogVolume()),
 		world.Define[gfx.SceneAir](gfx.DefaultSceneAir()),
 		world.Define[gfx.SceneAurora](gfx.DefaultSceneAurora()),
 		world.Define[gfx.SceneSkyOptics](gfx.DefaultSceneSkyOptics()),
 		world.Define[gfx.SceneClouds](gfx.DefaultSceneClouds()),
-	}
+	}...)
 }
 
 // drawSkies adds them to dst.
@@ -71,8 +74,9 @@ func (p *Plugin) drawSkies(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePac
 		scan := func(id core.ComponentID, visit func(world.Entity) bool) skyScan {
 			return skyScan{[]core.ComponentID{id, world.GlobalTransformComponentID}, visit}
 		}
-		k.scans = [5]skyScan{scan(gfx.SceneAirComponentID, p.drawAir), scan(gfx.SceneFogVolumeComponentID, p.drawFogVolume),
-			scan(gfx.SceneAuroraComponentID, p.drawAurora), scan(gfx.SceneSkyOpticsComponentID, p.drawOptics), scan(gfx.SceneCloudsComponentID, p.drawClouds)}
+		k.scans = [7]skyScan{scan(gfx.SceneAirComponentID, p.drawAir), scan(gfx.SceneFogVolumeComponentID, p.drawFogVolume),
+			scan(gfx.SceneAuroraComponentID, p.drawAurora), scan(gfx.SceneSkyOpticsComponentID, p.drawOptics), scan(gfx.SceneCloudsComponentID, p.drawClouds),
+			scan(gfx.ScenePostVolumeComponentID, p.drawPostVolume), scan(gfx.SceneHeatHazeComponentID, p.drawHeatHaze)}
 	}
 	k.moving, k.loading = false, false
 	if !p.play {
@@ -83,6 +87,7 @@ func (p *Plugin) drawSkies(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePac
 	k.airs, k.volumes = world.Read[gfx.SceneAir](ctx, s), world.Read[gfx.SceneFogVolume](ctx, s)
 	k.auroras, k.optics = world.Read[gfx.SceneAurora](ctx, s), world.Read[gfx.SceneSkyOptics](ctx, s)
 	k.clouds = world.Read[gfx.SceneClouds](ctx, s)
+	k.looks, k.heat = world.Read[gfx.ScenePostVolume](ctx, s), world.Read[gfx.SceneHeatHaze](ctx, s)
 	for i := range k.scans {
 		s.Each(k.scans[i].with, k.scans[i].visit)
 	}
@@ -94,6 +99,7 @@ func (p *Plugin) drawSkies(ctx *core.SystemCtx, s world.Store, dst *gfx.FramePac
 	k.airs, k.volumes = world.View[gfx.SceneAir, *gfx.SceneAir]{}, world.View[gfx.SceneFogVolume, *gfx.SceneFogVolume]{}
 	k.auroras, k.optics = world.View[gfx.SceneAurora, *gfx.SceneAurora]{}, world.View[gfx.SceneSkyOptics, *gfx.SceneSkyOptics]{}
 	k.clouds = world.View[gfx.SceneClouds, *gfx.SceneClouds]{}
+	k.looks, k.heat = world.View[gfx.ScenePostVolume, *gfx.ScenePostVolume]{}, world.View[gfx.SceneHeatHaze, *gfx.SceneHeatHaze]{}
 }
 
 // pose is where to draw e this frame, as Plugin.pose has it, or nil where
@@ -264,6 +270,11 @@ func (p *Plugin) skyMapFor(g uuid.UUID) *gfx.CloudMap {
 // skiesChanged reports whether a map arrived or was loaded again.
 func (p *Plugin) skiesChanged() bool {
 	for _, e := range p.skies.maps {
+		if st := p.reg.Status(e.h); e.h != 0 && st.State == assets.StateReady && st.Revision != e.rev {
+			return true
+		}
+	}
+	for _, e := range p.skies.tables {
 		if st := p.reg.Status(e.h); e.h != 0 && st.State == assets.StateReady && st.Revision != e.rev {
 			return true
 		}

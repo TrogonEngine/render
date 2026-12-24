@@ -157,6 +157,12 @@ func (s *Scene) replace(p *gfx.FramePacket, edits []int, tracked bool) {
 	if syncArray(&q.Volumes, p.Volumes) {
 		s.version++
 	}
+	if syncArray(&q.PostVolumes, p.PostVolumes) {
+		s.version++
+	}
+	if syncArray(&q.HeatVolumes, p.HeatVolumes) {
+		s.version++
+	}
 	if syncArray(&q.Liquids, p.Liquids) {
 		s.version++
 	}

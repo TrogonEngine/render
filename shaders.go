@@ -65,6 +65,12 @@ func builtinFile(name string) (string, bool) {
 	if name == "wind.wgsl" {
 		return windfield.WGSL, true
 	}
+	if text, ok := lookFile(name); ok {
+		return text, true
+	}
+	if text, ok := styleFile(name); ok {
+		return text, true
+	}
 	b, err := fs.ReadFile(builtinShaders, "shaders/"+name)
 	if err != nil {
 		return "", false

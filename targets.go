@@ -224,6 +224,7 @@ type viewTargets struct {
 	clouds     cloudTargets
 	optics     opticsTargets
 	aurora     auroraTargets
+	look       lookTargets
 }
 
 // Check the destination even if tracing or culling was just enabled
@@ -682,6 +683,7 @@ func (r *Renderer) freeTargets(t *viewTargets, sizeOnly bool) {
 	}
 	t.occ.free(r)
 	t.lens.resize(r)
+	t.look.free(r)
 	if t.copy != 0 {
 		r.freeCopy(t)
 	}

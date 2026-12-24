@@ -65,6 +65,34 @@ fn gain(p: vec2<f32>) -> f32 {
     return g;
 }
 
+#ifdef EFFECTS
+// The lens flare and halation at the pixel, which its filters' taps share.
+var<private> glow_here: vec3<f32>;
+#endif
+
+#ifdef EFFECTS
+fn locally(light: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+    if (look.info.w == 0u) { return light; }
+    return light * local_gain(light, p);
+}
+#endif
+
+// developed is what light becomes on the display at p, in output UV.
+fn developed(light: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+#ifdef EFFECTS
+    return tone_map(locally(light * gain(p), p) + glow_here);
+#else
+    return tone_map(light * gain(p));
+#endif
+}
+
+#ifdef EFFECTS
+#include "look_pass.wgsl"
+#include "color_table.wgsl"
+#include "local_gain.wgsl"
+#include "hot_uv.wgsl"
+#endif
+
 #ifdef LENS
 #include "grade.wgsl"
 
@@ -151,7 +179,16 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         let water=linear_scene*(1.0+caustic*frame.sun_color.rgb)*extinction+frame.water_tint.rgb*(1.0-extinction);
         linear_scene=mix(linear_scene,water,frame.immersion.w);
     }
+#ifdef EFFECTS
+    glow_here = vec3<f32>(0.0);
+    if (look.info.z > 0u) {
+        let size = 1.0 / look.glow_size.xy;
+        glow_here = textureSampleLevel(look_glow, post_sampler, clamp(screen_uv * size, vec2<f32>(0.5), size - 0.5) * look.glow_size.zw, 0.0).rgb;
+    }
+    let c = locally(linear_scene * gain(screen_uv), screen_uv) + glow_here;
+#else
     let c = linear_scene * gain(screen_uv);
+#endif
     var m = tone_map(c);
 #ifdef FXAA
     if (filtered.w > 0.0 && frame.immersion.w==0.0) {
@@ -171,11 +208,17 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
     if (frame.optics.w>0.0) {
         graded=vec3<f32>(curve_lookup(0u,graded.r),curve_lookup(1u,graded.g),curve_lookup(2u,graded.b));
     }
+#ifdef EFFECTS
+    if (look.info.x > 0u) { graded = table_look(graded); }
+#endif
     if (frame.display.y>0.0) {
         // Encode a unit-range signal through spatial and temporal passes.
         // Diffuse white at unit radiance, exponential shoulder up to peak.
         let white=frame.display.x;
-        let shoulder=1.0-exp(-max(c-1.0,vec3<f32>(0.0))*white/max(1.0-white,0.0001));
+        var shoulder=1.0-exp(-max(c-1.0,vec3<f32>(0.0))*white/max(1.0-white,0.0001));
+#ifdef EFFECTS
+        if (look.info.x > 0u) { shoulder = table_highlight(shoulder); }
+#endif
         graded=white*min(graded/tone_map(vec3<f32>(1.0)),vec3<f32>(1.0))+(1.0-white)*shoulder;
     }
     return graded;
@@ -189,22 +232,38 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var sum = vec3<f32>(0.0);
     for (var i=0; i<4; i=i+1) {
         let p = vec2<i32>(pos.xy)*2 + vec2<i32>(i & 1, i >> 1);
+#ifdef EFFECTS
+        let uv = hot_uv(optical_uv((vec2<f32>(p)+0.5)*frame.viewport.zw));
+        sum += shade_scene(uv,hot_scene(uv));
+#else
         let uv = optical_uv((vec2<f32>(p)+0.5)*frame.viewport.zw);
         sum += shade_scene(uv,textureLoad(hdr,vec2<i32>(uv*frame.viewport.xy),0).rgb);
+#endif
     }
     let m = sum*0.25;
 #else
 #ifdef FSR_INPUT
+#ifdef EFFECTS
+    let uv = hot_uv(optical_uv(pos.xy*frame.viewport.zw));
+    let linear = shade_scene(uv,hot_scene(uv));
+#else
     let uv = optical_uv(pos.xy*frame.viewport.zw);
     let linear = shade_scene(uv,textureLoad(hdr,vec2<i32>(uv*frame.viewport.xy),0).rgb);
+#endif
     // EASU expects perceptual colour. Store gamma 2 and undo after filtering.
     var m = sqrt(max(linear,vec3<f32>(0.0)));
     if frame.temporal_upscale==3u {m=linear;}
     if frame.temporal_upscale==2u {m=srgb(clamp(linear,vec3<f32>(0.0),vec3<f32>(1.0)));}
 #else
+#ifdef EFFECTS
+    let screen_uv = hot_uv(optical_uv(reconstruction_uv(pos.xy * frame.output_size.zw)));
+    let straight = frame.optics.x==0.0 && look.heat.x==0.0;
+#else
     let screen_uv = optical_uv(reconstruction_uv(pos.xy * frame.output_size.zw));
+    let straight = frame.optics.x==0.0;
+#endif
     var hdr_c: vec3<f32>;
-    if (frame.optics.x==0.0 && all(frame.output_size.xy == frame.viewport.xy)) {
+    if (straight && all(frame.output_size.xy == frame.viewport.xy)) {
         hdr_c = textureLoad(hdr, vec2<i32>(pos.xy), 0).rgb;
     } else if (frame.temporal_upscale!=0u && frame.temporal_weight>0.0) {
         // A compact separable cubic kernel keeps close samples sharp

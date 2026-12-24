@@ -7,5 +7,5 @@
 @group(3) @binding(0) var scene_distance: texture_2d<f32>;
 // particle_looks are two vec4s per look that has a texture, a flipbook or
 // soft edges: columns, rows, frames, frames per second; flags (1 loop,
-// 2 blend, 4 random, 8 textured), soft distance in metres, 0, 0.
+// 2 blend, 4 random, 8 textured), soft distance in metres, heat, 0.
 @group(3) @binding(1) var<storage, read> particle_looks: array<vec4<f32>>;

@@ -75,7 +75,8 @@ func (l *temporalLayers) release(r *Renderer) {
 func (r *Renderer) beginTemporalLayers(ctx *gfx.PassContext) error {
 	l := &r.cur.taa.layers
 	l.count, l.split = 0, false
-	if !r.temporal() || r.adapter.Upscale != nil || len(r.motion.blended)+len(r.motion.particles.runs) == 0 {
+	// A painted picture has no layers left to tell apart.
+	if !r.temporal() || r.adapter.Upscale != nil || r.cur.look.style.draws() || len(r.motion.blended)+len(r.motion.particles.runs) == 0 {
 		return nil
 	}
 	if err := r.captureTemporalLayer(ctx, &l.panes[0].below); err != nil {
@@ -116,18 +117,20 @@ func (r *Renderer) captureTemporalLayer(ctx *gfx.PassContext, s *layerSnapshot) 
 	if ctx.Samples > 1 {
 		t.resolveScene(ctx.Cmds)
 	}
-	drawLayer(ctx, "taa.snapshot", s.hdr, pipe, t.postGroup, t.w, t.h, 0)
+	drawLayer(ctx, "taa.snapshot", s.hdr, pipe, t.postGroup, t.w, t.h)
 	return nil
 }
 
-func drawLayer(ctx *gfx.PassContext, label string, target gfx.TextureID, pipe gfx.PipelineID, group gfx.BindGroupID, w, h uint32, second gfx.BindGroupID) {
+func drawLayer(ctx *gfx.PassContext, label string, target gfx.TextureID, pipe gfx.PipelineID, group gfx.BindGroupID, w, h uint32, more ...gfx.BindGroupID) {
 	c := ctx.Cmds
 	c.BeginPass(gfx.RenderPassDesc{Label: label, Color: gfx.ColorAttachment{Target: target, Load: gfx.LoadClear}, Width: w, Height: h})
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
 	c.SetBindGroup(1, group)
-	if second != 0 {
-		c.SetBindGroup(2, second)
+	for i, g := range more {
+		if g != 0 {
+			c.SetBindGroup(uint32(2+i), g)
+		}
 	}
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
@@ -392,7 +395,14 @@ func (r *Renderer) gradeTemporalLayers(ctx *gfx.PassContext, t *viewTargets, inp
 			}
 			pipe, group = easu, t.edges.upscale
 		}
-		drawLayer(ctx, "taa.grade", target, pipe, group, ctx.Width, ctx.Height, t.airSamples)
+		more := []gfx.BindGroupID{t.airSamples, 0}
+		if t.look.ready {
+			more = []gfx.BindGroupID{t.look.group, t.airSamples}
+		}
+		if r.fsr() {
+			more = nil
+		}
+		drawLayer(ctx, "taa.grade", target, pipe, group, ctx.Width, ctx.Height, more...)
 	}
 	return true, nil
 }
