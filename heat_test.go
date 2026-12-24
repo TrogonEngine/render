@@ -86,17 +86,22 @@ func TestHeatVolumeImage(t *testing.T) {
 // What touches the air hardly moves, and does not smear over the sky beside it.
 // It is a seventh here of what something far away moves.
 func TestHeatDepth(t *testing.T) {
-	const w, h = 960, 540
+	// Outlines blur by a pixel, which counts for more in a small picture.
+	w, h, most := 960, 540, float32(.3)
+	if !onVulkan() {
+		w, h, most = 480, 270, .45
+	}
+	k := float32(w) / 960
 	s := newStage(t, w, h, Config{AntiAliasing: AAOff})
 	hot := []gfx.HeatVolume{{Shape: gfx.FogBox, Transform: mgl32.Translate3D(2, 0, -8).Mul4(mgl32.Scale3D(4, 6, 2)), Strength: 1.5, Size: .3}}
 	changed := func(depth float32) float32 {
 		s.p.HeatVolumes = nil
-		s.lamps(lamp{590, 270, 60, depth, mgl32.Vec3{.6, .6, .6}})
+		s.lamps(lamp{590 * k, 270 * k, 60 * k, depth, mgl32.Vec3{.6, .6, .6}})
 		a := s.draw()
 		s.p.HeatVolumes = hot
-		return change(a, s.draw(), image.Rect(490, 170, 690, 370))
+		return change(a, s.draw(), image.Rect(int(490*k), int(170*k), int(690*k), int(370*k)))
 	}
-	if far, near := changed(60), changed(9.02); far < 100 || near > .3*far {
+	if far, near := changed(60), changed(9.02); far < 100*k*k || near > most*far {
 		t.Errorf("a post close behind it changes by %g, one far away by %g", near, far)
 	}
 }

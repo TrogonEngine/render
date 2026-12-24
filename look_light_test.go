@@ -84,7 +84,11 @@ func TestLensFlareSteady(t *testing.T) {
 	s.post(PostProcess{Flare: gfx.Flare{Strength: 1, Burst: -1}})
 	total := func() float32 { return brightness(meanOf(s.draw(), image.Rect(w/2, h/2, w, h))) }
 	last, most := float32(-1), float32(0)
-	for i := range 30 { // over a border of the 24 pixel tiles
+	slide, grow := [2]int{0, 30}, [2]int{0, 16}
+	if !onVulkan() { // the steps that matter, as each picture takes seconds
+		slide, grow = [2]int{6, 11}, [2]int{8, 13}
+	}
+	for i := slide[0]; i < slide[1]; i++ { // over a border of the 24 pixel tiles, at 168
 		s.lamps(lamp{160 + float32(i), 160, 6, 4, mgl32.Vec3{60, 60, 60}})
 		now := total()
 		if last >= 0 && mgl32.Abs(now-last) > .08*last {
@@ -101,7 +105,7 @@ func TestLensFlareSteady(t *testing.T) {
 		many = append(many, lamp{40 + 56*float32(i), 32, 6, 4, mgl32.Vec3{40, 40, 40}})
 	}
 	last = -1
-	for i := range 16 {
+	for i := grow[0]; i < grow[1]; i++ {
 		c := 4 * float32(i)
 		s.lamps(append(many, lamp{120, 160, 6, 4, mgl32.Vec3{c, c, c}})...)
 		now := total()
