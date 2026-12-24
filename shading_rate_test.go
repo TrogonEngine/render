@@ -304,3 +304,46 @@ func TestAdaptiveShadingStartMirrored(t *testing.T) {
 		t.Error("the pipelines with rates never came")
 	}
 }
+
+// One command of the material table can draw an object that fades, whose edges
+// need the full rate, behind one that does not.
+func TestAdaptiveShadingJoinedFade(t *testing.T) {
+	for _, fading := range []int{-1, 0, 1} {
+		r, cube := rateRenderer(t, Config{MaterialTextures: 64, AdaptiveShading: .01})
+		p := &gfx.FramePacket{}
+		for i := range 2 {
+			in := gfx.Instance{Mesh: cube, Material: tableMaterial(t, r, tableTile(t, r, i)), Transform: mgl32.Translate3D(float32(i)-.5, 0, -5), Color: mgl32.Vec4{1, 1, 1, 1}}
+			if i == fading {
+				in.Fade = .5
+			}
+			p.Instances = append(p.Instances, in)
+		}
+		for range tableLateFrames {
+			rateFrame(t, r, p)
+			waitSettled(t, r.Pipelines())
+		}
+		if s := r.MaterialTable(); s.Joined != 1 {
+			t.Fatalf("fading %d: the table joined %d batches, want 1", fading, s.Joined)
+		}
+		rated, rate, draws := false, gfx.ShadingRate(0), 0
+		for _, c := range r.cmds.Cmds {
+			switch c.Op {
+			case gfx.OpBeginPass:
+				rated = r.cmds.Passes[c.Index].ShadingRate != 0
+			case gfx.OpSetShadingRate:
+				rate = gfx.ShadingRate(c.Index)
+			case gfx.OpDrawIndexed:
+				if !rated {
+					continue
+				}
+				draws++
+				if fixed := rate&gfx.ShadingRateFixed != 0; fixed != (fading >= 0) {
+					t.Errorf("fading %d: drawn with rate %d", fading, rate)
+				}
+			}
+		}
+		if draws != 1 {
+			t.Errorf("fading %d: %d draws with rates, want 1", fading, draws)
+		}
+	}
+}

@@ -418,6 +418,10 @@ func (t *materialTable) draw(r *Renderer, i int, m *material, msh *mesh, key gfx
 		c.SetBindGroup(2, t.group)
 		*bound = pipe
 	}
+	// One command has one rate: what fades among the joined needs the full one.
+	for j := i + 1; j < end; j++ {
+		b.fading = b.fading || r.batches[j].fading
+	}
 	r.setRate(c, &b, m)
 	r.drawBatch(b, msh, drawCulled)
 	t.stats.Draws++
