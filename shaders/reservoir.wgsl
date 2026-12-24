@@ -17,7 +17,7 @@ fn sample_lights(cell: vec2<u32>, receiver: vec3<f32>, inst: u32, p: vec3<f32>, 
     var mass = 0.0;
     var selected = 0u;
     var value = vec3<f32>(0.0);
-    var target = 0.0;
+    var chosen = 0.0;
     for (var j=0u; j<11u; j++) {
         let rnd = hash2(cell,seed+j+21u);
         var k = u32(rnd.x*f32(count));
@@ -50,11 +50,11 @@ fn sample_lights(cell: vec2<u32>, receiver: vec3<f32>, inst: u32, p: vec3<f32>, 
         if (rnd.y*total<weight) {
             selected = k;
             value = rgb;
-            target = lum;
+            chosen = lum;
         }
     }
-    if (target<=0.0) {return vec3<f32>(0.0);}
-    let correction = total/(mass*target);
+    if (chosen<=0.0) {return vec3<f32>(0.0);}
+    let correction = total/(mass*chosen);
     let dest = reservoir_address(cell,frame.reservoir_bank);
     rt_out[dest] = (count<<16u) | (u32(mass)<<10u) | selected;
     rt_out[dest+1u] = bitcast<u32>(correction);

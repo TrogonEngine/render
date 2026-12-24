@@ -145,8 +145,8 @@ fn shade_scene(screen_uv: vec2<f32>, radiance: vec3<f32>) -> vec3<f32> {
         let t=frame.climate.w;
         let uv=point.xz*4.3;
         let band=sin(uv.x+sin(uv.y+t)+t)+cos(uv.y*1.4+sin(uv.x-t));
-        let patch=(point.xz-frame.ground_patch.xy)*frame.ground_patch.z;
-        let simulated=frame.ground_patch.w>0.0 && all(patch>=vec2<f32>(0.0)) && all(patch<=vec2<f32>(frame.ground_patch.w-1.0));
+        let cell=(point.xz-frame.ground_patch.xy)*frame.ground_patch.z;
+        let simulated=frame.ground_patch.w>0.0 && all(cell>=vec2<f32>(0.0)) && all(cell<=vec2<f32>(frame.ground_patch.w-1.0));
         let caustic=select(frame.water_light.x,0.0,simulated)*exp(-abs(band)*7.0)*exp(-0.23*max(0.0,frame.water_tint.w-point.y));
         let water=linear_scene*(1.0+caustic*frame.sun_color.rgb)*extinction+frame.water_tint.rgb*(1.0-extinction);
         linear_scene=mix(linear_scene,water,frame.immersion.w);

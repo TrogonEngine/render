@@ -156,8 +156,8 @@ fn mixed_material(i: u32, count: u32) -> vec2<u32> {
 }
 
 fn mixed_rank(i: u32, job: CasterBlock) -> u32 {
-    let meta = mixed_material(i, job.draw.z);
-    return select(meta.y, meta.x, (job.draw.x & 1u) != 0u);
+    let info = mixed_material(i, job.draw.z);
+    return select(info.y, info.x, (job.draw.x & 1u) != 0u);
 }
 
 // A fixed material schedule accepts world-space spheres directly.
@@ -166,8 +166,8 @@ fn mixed_rank(i: u32, job: CasterBlock) -> u32 {
 fn mixed_key(i: u32, job: CasterBlock) -> vec4<u32> {
     let raw = sort_bounds[i];
     if ((job.draw.x & 1u) != 0u) {
-        let meta = mixed_material(i, job.draw.z);
-        if (sort_blocks[1u + meta.x].draw.z == 4u) {
+        let info = mixed_material(i, job.draw.z);
+        if (sort_blocks[1u + info.x].draw.z == 4u) {
             let item = bitcast<vec4<f32>>(raw);
             let rows = transpose(sort_frame.view_proj);
             // Match the stable camera used for CPU rejection, even with TAA.
@@ -180,7 +180,7 @@ fn mixed_key(i: u32, job: CasterBlock) -> vec4<u32> {
                 return vec4<u32>(0xffffffffu, 0xffffffffu, i, i);
             }
             let z = (sort_frame.view * vec4<f32>(item.xyz, 1.0)).z;
-            let packet = sort_source[meta.y*25u+22u] - 1u;
+            let packet = sort_source[info.y*25u+22u] - 1u;
             return vec4<u32>(0x80000000u, sort_depth(z), packet, i);
         }
     }

@@ -4,11 +4,11 @@ struct Ground {
 };
 
 fn sample_ground(world:vec2<f32>) -> Ground {
-    let patch = frame.ground_patch;
-    let q = (world-patch.xy)*patch.z;
+    let area = frame.ground_patch;
+    let q = (world-area.xy)*area.z;
     var g = Ground(vec4<f32>(0.0),vec3<f32>(0.0,-1.0,0.0));
-    if (patch.w<2.0 || any(q<vec2<f32>(0.0)) || any(q>vec2<f32>(patch.w-1.0))) {return g;}
-    let size = u32(patch.w);
+    if (area.w<2.0 || any(q<vec2<f32>(0.0)) || any(q>vec2<f32>(area.w-1.0))) {return g;}
+    let size = u32(area.w);
     let base = min(vec2<u32>(q),vec2<u32>(size-2u));
     let f = q-vec2<f32>(base);
     g.water = vec3<f32>(0.0);

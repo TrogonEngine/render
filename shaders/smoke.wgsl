@@ -41,12 +41,12 @@ fn smoke_ray(uv:vec2<f32>) -> vec4<f32> {
         let p=origin+dir*(start+(f32(j)+0.5)*stride);
         let s=smoke_sample((p-box.xyz)*scale,n);
         let extinction=s.x*2.4+s.y*0.65;
-        let pass=exp(-stride*extinction);
+        let through=exp(-stride*extinction);
         let flame=vec3<f32>(1.0,0.12+0.55*smoothstep(0.2,2.0,s.y),0.02+0.35*smoothstep(1.0,3.0,s.y));
         let emit=flame*s.y*s.y*3.0;
         let scatter=s.x*(vec3<f32>(0.09)+frame.sun_color.rgb*0.07);
-        color+=thru*(1.0-pass)*(emit+scatter)/max(0.0001,extinction);
-        thru*=pass;
+        color+=thru*(1.0-through)*(emit+scatter)/max(0.0001,extinction);
+        thru*=through;
         if thru<0.005 {break;}
     }
     return vec4<f32>(color,thru);
