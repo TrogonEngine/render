@@ -20,6 +20,8 @@ A vertex takes 12 bytes a step: 16 bits for each axis of the position within the
 
 A mesh has a baked motion or a skin or morph targets, not two of them. Attach a hat or a weapon to a figure by baking it into the mesh. Two clips that differ a lot shrink the limbs while they are mixed, since the positions are mixed and not the joints, so keep such changes short. Ray tracing builds the triangles of each play anew, as for a mesh with morph targets, so keep large crowds out of it.
 
+The asset importer makes such meshes from [Alembic files](https://github.com/TrogonEngine/assets/blob/main/GUIDE.md#alembic-caches). `go run ./cmd/ground -cache flag.mesh -scene cache` draws a baked one.
+
 In a scene, `gfx.clip_play` beside a `gfx.mesh_instance` plays clips by name.
 
 On an RTX 3070 Ti at 1920x1080, 5,400 walking figures of 10,000 triangles with two LODs take 7.8 ms a frame, and 10.1 ms with `SetPosePlayback`. The CPU needs 7.8 ms instead of 10.9 ms. 14,400 figures take 14.3 ms. A skin cannot draw as many: a frame has room for 65,536 joints.

@@ -42,7 +42,10 @@ type scene struct {
 	one     bool // draw only the side with the feature
 }
 
+var cache = flag.String("cache", "", "a baked mesh file with a motion, for the scene of a cache")
+
 var scenes = []scene{
+	{name: "06-cache", setup: (*set).played, frame: playedStage, seconds: 1.05, one: true},
 	{name: "07-crowd", setup: (*set).people, frame: square(14400), seconds: .5, one: true},
 	{name: "07-crowd-skinned", setup: (*set).people, frame: square(5400), seconds: .5},
 }
@@ -57,6 +60,7 @@ type set struct {
 	seconds       float64
 
 	crowd crowd
+	film  film
 }
 
 func newSet(r *render.Renderer) (*set, error) {
@@ -283,6 +287,9 @@ func run() error {
 	for i := range scenes {
 		sc := &scenes[i]
 		if !strings.HasSuffix(sc.name, *only) {
+			continue
+		}
+		if sc.name == "06-cache" && *cache == "" {
 			continue
 		}
 		found = true
