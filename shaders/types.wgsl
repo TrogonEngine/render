@@ -137,6 +137,7 @@ struct Frame {
     cloud_shade_look: vec4<f32>, // half the width that has the finest detail, strength for the sun and the moon, 1 when there are any
     flash_info: vec4<f32>, // x how many strikes light the clouds
     flashes: array<vec4<f32>, 8>, // two a strike: where it is, and its colour
+    sky_ground: vec4<f32>, // linear colour of the sky below the horizon
 };
 
 // A material's parameters: bind group 2.
@@ -295,6 +296,19 @@ struct CloudSky {
     prior: mat4x4<f32>,   // world to clip space of the last frame
     flash_info: vec4<f32>, // as in Frame
     flashes: array<vec4<f32>, 8>,
+};
+
+// Rainbows and halos (optics.go).
+struct OpticsSky {
+    eye: vec4<f32>,        // w the base of the painted clouds, 0 without any
+    sun_dir: vec4<f32>,    // toward it, w strength of its dogs
+    sun_light: vec4<f32>,
+    moon_dir: vec4<f32>,
+    moon_light: vec4<f32>,
+    look: vec4<f32>,       // strength of rainbow and halo, rain per metre and depth of ice everywhere
+    place: vec4<f32>,      // as in CloudSky
+    map: vec4<f32>,        // 1 when it repeats, has rain, has ice; the height of the ice
+    shade: vec4<f32>,      // the middle of the clouds' shadow, half the width of its finest part
 };
 
 // A patch of fog (fog_volume.go).

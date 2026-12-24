@@ -129,7 +129,7 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 	period := uint64(p.Environment.SkyRefreshFrames)
 	animated := asset == nil && period > 1 && (p.Environment.Daylight.SunRadius > 0 || r.air.on || r.clouds.on)
 	due := !animated || r.stats.Frames+1-s.envFrame >= period
-	if !s.envReady || asset != s.envIBL || (r.skyChanged(sky) || asset == nil && !r.clouds.stamp.near(&r.clouds.captured)) && due {
+	if !s.envReady || asset != s.envIBL || (r.skyChanged(sky) || asset == nil && (!r.clouds.stamp.near(&r.clouds.captured) || !r.optics.stamp.near(&r.optics.captured))) && due {
 		switchingIBL := asset != nil || s.envIBL != nil
 		if asset != nil {
 			if err := r.uploadIBL(asset); err != nil {
@@ -165,6 +165,8 @@ func (r *Renderer) prepareEnvironment(p *gfx.FramePacket, captures *environmentC
 		s.envReady, s.envSky, s.envIBL, r.air.captured = true, sky, asset, r.air.stamp
 		r.clouds.captured = r.clouds.stamp
 		r.clouds.stamp.drawn = r.clouds.on
+		r.optics.captured = r.optics.stamp
+		r.optics.stamp.drawn = r.optics.on
 	}
 	// Explicit requests have priority. Otherwise refresh the most overdue
 	// room so that a fast probe cannot starve later placements.
@@ -348,7 +350,9 @@ func (r *Renderer) captureSky(sky gfx.Sky) (bool, error) {
 			c.SetBindGroup(1, r.air.envG)
 		}
 		c.Draw(3, 1, 0, face)
+		r.captureHalo(face)
 		r.captureClouds(face)
+		r.captureRainbow(face)
 		c.EndPass()
 	}
 	r.filterCapture(0, spec, irr)

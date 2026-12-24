@@ -45,6 +45,7 @@ var scenes = []scene{
 	{"02-fog-volumes", 2, nil, []shot{fogShot(0), fogShot(1), fogShot(2), fogShot(3)}},
 	{"03-cloud-map", 2, nil, []shot{cloudShot(0), cloudShot(1), cloudShot(2), cloudShot(3), cloudShot(4), cloudShot(5)}},
 	{"04-lightning", 2, nil, []shot{strikeShot(0), strikeShot(1), strikeShot(2), strikeShot(3)}},
+	{"05-rainbow", 2, nil, []shot{opticsShot(0), opticsShot(1), opticsShot(2), opticsShot(3)}},
 }
 
 // airShot is the bay under the physical atmosphere at some hour, or for -1
@@ -256,6 +257,44 @@ func strikeShot(which int) shot {
 		case 3:
 			p.Environment.Exposure = 1.6
 			p.Strikes = append(p.Strikes, gfx.Strike{From: vec{-160, 1500, -500}, To: vec{60, 0, -330}, Seed: 9, Age: age, Power: 1})
+		}
+	}
+}
+
+// opticsShot is a rainbow in the rain of a storm, one at sunset, a halo with
+// sun dogs, and one around the moon.
+func opticsShot(which int) shot {
+	return func(s *set, p *gfx.FramePacket, on bool) {
+		cloudShot(2)(s, p, true)
+		sun := func(azimuth, elevation float64) {
+			p.Sun = gfx.DirectionalLight{Direction: light(azimuth, elevation), Color: vec{2.6, 2.5, 2.4}, Shadows: true, ShadowDistance: 260}
+		}
+		p.Environment.Optics = gfx.SkyOptics{Rainbow: 1, Halo: 1}
+		p.Environment.CloudCover.Map = skies[1]
+		s.fov = 1.2
+		switch which {
+		case 0:
+			sun(190, 22)
+			p.Environment.Exposure = 1
+			p.Environment.Optics.Rain = .5
+		case 1:
+			sun(165, 4)
+			p.Environment.Exposure = 1.8
+			p.Environment.Optics.Rain = .3
+		case 2:
+			p.Environment.CloudCover.Map = skies[2]
+			sun(5, 19)
+			s.at = vec{0, 95, -160}
+			p.Environment.Exposure = .8
+		case 3:
+			p.Environment.CloudCover.Map = skies[2]
+			sun(200, -40)
+			p.Moon = gfx.DirectionalLight{Direction: light(5, 28), Color: vec{.05, .06, .08}, Shadows: true, ShadowDistance: 260}
+			s.at = vec{0, 115, -160}
+			p.Environment.Exposure = 7
+		}
+		if !on {
+			p.Environment.Optics = gfx.SkyOptics{}
 		}
 	}
 }

@@ -21,6 +21,7 @@ const (
 	shadowClear         = "god3.shadow_clear"
 	ssaoShader          = "god3.ssao"
 	skyShader           = "god3.sky"
+	plainSkyShader      = "god3.sky_plain"
 	motionResolveShader = "trogon.motion.resolve"
 	layerShader         = "trogon.temporal.layers"
 	opticalShader       = "trogon.optical"
@@ -171,7 +172,7 @@ type layouts struct {
 	path, pathResolve, pixelGI, rtCompute, rtResolvePass, cullCompute          gfx.BindGroupLayoutID
 	hzbCompute, occlusionCompute, blitPass, decalPass, lensPass, outlinePass   gfx.BindGroupLayoutID
 	particleLook, particleScene                                                gfx.BindGroupLayoutID
-	skyAir, skyAirDepth, fogVolume, cloudPass, cloudDepth                      gfx.BindGroupLayoutID
+	skyAir, skyAirDepth, fogVolume, cloudPass, cloudDepth, opticsPass          gfx.BindGroupLayoutID
 }
 
 func (l *layouts) create(dev gfx.Device) error {
@@ -186,7 +187,7 @@ func (l *layouts) create(dev gfx.Device) error {
 		{&l.hzbCompute, layoutHzbCompute()}, {&l.occlusionCompute, layoutOcclusionCompute()},
 		{&l.blitPass, layoutBlitPass()}, {&l.airSamples, layoutAirSamples()}, {&l.airFilterPass, layoutAirFilterPass()}, {&l.temporalPass, layoutTemporalPass()}, {&l.decalPass, layoutDecalPass()}, {&l.lensPass, layoutLensPass()}, {&l.outlinePass, layoutOutlinePass()},
 		{&l.particleLook, layoutParticleLook()}, {&l.particleScene, layoutParticleScene()},
-		{&l.skyAir, layoutSkyAirPass()}, {&l.skyAirDepth, layoutSkyAirDepth()}, {&l.fogVolume, layoutFogVolumePass()}, {&l.cloudPass, layoutCloudPass()}, {&l.cloudDepth, layoutCloudDepth()},
+		{&l.skyAir, layoutSkyAirPass()}, {&l.skyAirDepth, layoutSkyAirDepth()}, {&l.fogVolume, layoutFogVolumePass()}, {&l.cloudPass, layoutCloudPass()}, {&l.cloudDepth, layoutCloudDepth()}, {&l.opticsPass, layoutOpticsPass()},
 	} {
 		var err error
 		if *e.dst, err = dev.CreateBindGroupLayout(&e.desc); err != nil {
@@ -197,7 +198,7 @@ func (l *layouts) create(dev gfx.Device) error {
 }
 
 func (l *layouts) release(r *Renderer) {
-	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene, &l.skyAir, &l.skyAirDepth, &l.fogVolume, &l.cloudPass, &l.cloudDepth} {
+	for _, id := range []*gfx.BindGroupLayoutID{&l.skin, &l.morph, &l.skinMorph, &l.frame, &l.litPass, &l.material, &l.shadowPass, &l.aoPass, &l.postPass, &l.envPass, &l.bloomPass, &l.caustics, &l.causticsDraw, &l.path, &l.pathResolve, &l.pixelGI, &l.rtCompute, &l.rtResolvePass, &l.cullCompute, &l.hzbCompute, &l.occlusionCompute, &l.blitPass, &l.airSamples, &l.decalPass, &l.airFilterPass, &l.temporalPass, &l.lensPass, &l.outlinePass, &l.particleLook, &l.particleScene, &l.skyAir, &l.skyAirDepth, &l.fogVolume, &l.cloudPass, &l.cloudDepth, &l.opticsPass} {
 		if *id != 0 {
 			r.Defer(id.Resource())
 			*id = 0
@@ -232,6 +233,10 @@ func builtinPrograms() []builtinProgram {
 		return []gfx.BindGroupLayoutID{l.frame, l.cloudPass, l.cloudDepth}
 	}
 	cloudSkyGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.envPass, l.cloudPass} }
+	opticsGroups := func(l *layouts) []gfx.BindGroupLayoutID {
+		return []gfx.BindGroupLayoutID{l.frame, l.opticsPass, l.cloudDepth}
+	}
+	opticsSkyGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.envPass, l.opticsPass} }
 	airGroups := func(l *layouts) []gfx.BindGroupLayoutID { return []gfx.BindGroupLayoutID{l.frame, l.skyAir} }
 	return []builtinProgram{
 		{LitShader, "lit.wgsl", "vs_main", "fs_main", meshGroups, true, litFeatures()},
@@ -313,6 +318,13 @@ func builtinPrograms() []builtinProgram {
 		{cloudBlendShader, "cloud_draw.wgsl", "vs_main", "fs_blend", cloudGroups, false, nil},
 		{cloudDrawShader, "cloud_draw.wgsl", "vs_main", "fs_draw", cloudGroups, false, nil},
 		{cloudShadeShader, "cloud_shade.wgsl", "vs_main", "fs_main", cloudSkyGroups, false, nil},
+		{haloShader, "optics_draw.wgsl", "vs_main", "fs_halo", opticsGroups, false, nil},
+		{rainbowShader, "optics_draw.wgsl", "vs_main", "fs_rainbow", opticsGroups, false, nil},
+		{haloEnvShader, "optics_env.wgsl", "vs_face", "fs_halo", opticsSkyGroups, false, nil},
+		{rainbowEnvShader, "optics_env.wgsl", "vs_face", "fs_rainbow", opticsSkyGroups, false, nil},
+		{plainSkyShader, "sky_plain.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
+			return []gfx.BindGroupLayoutID{l.frame}
+		}, false, nil},
 		{cloudEnvShader, "cloud_env.wgsl", "vs_face", "fs_clouds", cloudSkyGroups, false, nil},
 		{boltShader, "bolt.wgsl", "vs_main", "fs_main", func(l *layouts) []gfx.BindGroupLayoutID {
 			return []gfx.BindGroupLayoutID{l.frame}

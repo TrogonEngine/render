@@ -561,7 +561,13 @@ func (p skyPass) Encode(ctx *gfx.PassContext) error {
 	if !r.shared.envReady || ctx.Packet.Environment.IBL == nil && ctx.Packet.Environment.Sky == (gfx.Sky{}) {
 		return nil
 	}
-	pipe, ok, failed := r.ready(r.sceneKey(skyKey(), false))
+	key := skyKey()
+	plain := r.skyAdds() && ctx.Packet.Environment.Daylight.SunRadius <= 0
+	if plain {
+		// The capture has the clouds and lights in it that later passes draw.
+		key.Shader = plainSkyShader
+	}
+	pipe, ok, failed := r.ready(r.sceneKey(key, false))
 	if failed {
 		return errBuiltinFailed
 	}
@@ -572,12 +578,18 @@ func (p skyPass) Encode(ctx *gfx.PassContext) error {
 	c.BeginPass(r.viewPass(ctx))
 	c.SetPipeline(pipe)
 	c.SetBindGroup(0, ctx.FrameGroup)
-	c.SetBindGroup(1, t.litGroup)
+	if !plain {
+		c.SetBindGroup(1, t.litGroup)
+	}
 	c.Draw(3, 1, 0, 0)
 	c.EndPass()
 	ctx.ColorLoad, ctx.DepthLoad = gfx.LoadKeep, gfx.LoadKeep
 	return nil
 }
+
+// skyAdds reports whether passes after the sky add to it what its capture
+// has already.
+func (r *Renderer) skyAdds() bool { return r.clouds.on || r.optics.on }
 
 // bloomPass builds the view's bloom chain from its HDR image: down to
 // ever smaller levels, then back up, each level added into the next

@@ -101,6 +101,7 @@ func fillDaylight(f *gpuFrame, env *gfx.Environment) {
 	}
 	f.Horizon = env.Sky.Horizon.Vec4(0)
 	f.Zenith = env.Sky.Zenith.Vec4(0)
+	f.SkyGround = env.Sky.Ground.Vec4(0)
 	if f.Daylight[3] > 0 && d.Night > 0 {
 		f.Horizon[3] = min(d.Night, 1)
 		f.Zenith[3] = d.StarAngle

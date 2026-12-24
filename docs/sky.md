@@ -48,7 +48,7 @@ The clouds took 0.4 to 0.5 ms at 1920x1080 on an RTX 3070 Ti, and their noise ta
 
 ## Lightning
 
-The game triggers a stroke of lightning by adding a `gfx.Strike` to each packet, with its `Age` in seconds, until `Done`. Everything else follows from its fields: the shape of the bolt and its two to six flashes come from `Seed`. Rewinding, replays and other players see the same strike.
+The game triggers a stroke of lightning by adding a `gfx.Strike` to each packet, with its `Age` in seconds, until `Done`. Everything else follows from its fields: the shape of the bolt and its one to five flashes come from `Seed`. Rewinding, replays and other players see the same strike.
 
 - The bolt grows down for `gfx.StrikeLeader` seconds, then flashes. Its top hides in the painted clouds. `NoBolt` keeps it a flash inside them.
 - The clouds around `From` glow from inside, painted ones and the `Clouds` layer.
@@ -61,3 +61,14 @@ Add each strike a second before it happens, with a negative `Age`. The renderer 
 `environment.Storm` triggers strikes at random times over a region, or only where a `CloudCover` rains. It keeps no state: `Append` fills a packet for a time, and `Between` lists the strikes of a frame so that the game can queue their thunder.
 
 A strike cost 0.15 ms at 1920x1080 on an RTX 3070 Ti, in the clouds that it lights. A view draws at most `gfx.MaxStrikes` at once. Reflections show the lit clouds but not the bolt.
+
+## Rainbows and halos
+
+`Environment.Optics` adds what drops and ice crystals do to the light of the sun and the moon. The renderer traces rays through both once, in the background, so the places, colours and brightness come from physics:
+
+- A rainbow of 42 degrees stands around the point opposite the light, with a fainter one of 51 degrees, colours reversed, and Alexander's dark band between them. It shows where the light falls on rain: the rain of a `CloudCover`, or `Rain` in the air all around. It stands in front of hills too. With the sun more than about 42 degrees up there is only what lies below the horizon.
+- A halo of 22 degrees stands around the light, with a sun dog on each side at the height of the light. The dogs move outward as it climbs and go at 61 degrees. It shows where a `CloudCover` has cirrus, or everywhere with `Ice`.
+
+`Rainbow` and `Halo` are strengths: 1 is natural, 2 to 3 suits a stylised game. Both take the colour of the light, so a rainbow at sunset is red. Reflections and rays that miss the scene see them at the resolution of the sky's capture.
+
+The rainbow cost 0.28 ms and the halo 0.05 ms at 1920x1080 on an RTX 3070 Ti. They are missing from orthographic views, hills cast no shadow on the rain, and other halos, such as the one of 46 degrees and the circle through the sun, are faint or left out.
