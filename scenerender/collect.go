@@ -70,6 +70,7 @@ func (p *Plugin) release(h assets.Handle) {
 func (p *Plugin) sweep(published uint64) {
 	p.sweepImpostors(published)
 	p.sweepScreens()
+	p.sweepFilms()
 	for g, e := range p.meshes {
 		if e.use.expired(published) {
 			p.freeMesh(e)

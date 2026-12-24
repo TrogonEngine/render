@@ -1,9 +1,11 @@
 package scenerender
 
 import (
+	"errors"
 	"image"
 	"log/slog"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/go-gl/mathgl/mgl32"
@@ -11,6 +13,7 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/core/contracts/world"
 	"github.com/trogonengine/render/testscene"
+	"github.com/trogonengine/render/video"
 )
 
 // displays counts what a renderer holds for screens.
@@ -19,6 +22,7 @@ type displays struct {
 	textures  map[gfx.TextureID][2]uint32
 	materials map[gfx.MaterialID]gfx.MaterialDesc
 	next      uint64
+	shown     []byte // the first byte of each frame written
 }
 
 func (d *displays) CreateViewTexture(_ string, w, h uint32) (gfx.TextureID, error) {
@@ -42,7 +46,7 @@ func portalScene(t *testing.T) (*Plugin, *displays, *entities) {
 	d := &displays{textures: map[gfx.TextureID][2]uint32{}, materials: map[gfx.MaterialID]gfx.MaterialDesc{}}
 	p.r, p.reg, p.log, p.alpha, p.viewRect = d, &meshes{mesh: testscene.MeshAsset(&data), rev: 1}, p.cfg.Log, 1, image.Rect(0, 0, 64, 36)
 	s := &entities{types: world.NewTypes()}
-	for _, c := range []world.ComponentType{world.Define[gfx.MeshInstance](gfx.MeshInstance{}), world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()), world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()), world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()),
+	for _, c := range []world.ComponentType{world.Define[gfx.MeshInstance](gfx.MeshInstance{}), world.Define[gfx.CapsuleShadow](gfx.DefaultCapsuleShadow()), world.Define[gfx.ScenePortal](gfx.DefaultScenePortal()), world.Define[gfx.SceneScreen](gfx.DefaultSceneScreen()), world.Define[gfx.SceneVideo](gfx.DefaultSceneVideo()),
 		world.Define[gfx.SceneLight](gfx.SceneLight{}), world.Define[gfx.Camera](gfx.Camera{}), world.Define[gfx.Sun](gfx.Sun{}), world.Define[gfx.SceneFog](gfx.SceneFog{}),
 		world.Define[gfx.SceneDecal](gfx.SceneDecal{}), world.Define[gfx.SceneLens](gfx.SceneLens{}), world.Define[gfx.MorphWeights](gfx.MorphWeights{}), world.Define[gfx.SceneImpostor](gfx.SceneImpostor{}),
 		world.Define[world.GlobalTransform](world.GlobalTransform{})} {
@@ -123,5 +127,89 @@ func TestScreenComponent(t *testing.T) {
 	}
 	if len(d.textures) != 0 || len(d.materials) != 0 {
 		t.Errorf("a screen that is gone holds %v", d.textures)
+	}
+}
+
+func (d *displays) CreateDynamicTexture(_ string, w, h uint32) (gfx.TextureID, error) {
+	return d.CreateViewTexture("", w, h)
+}
+func (d *displays) WriteDynamicTexture(id gfx.TextureID, rgba []byte) error {
+	if size := d.textures[id]; len(rgba) != int(size[0]*size[1]*4) {
+		return gfx.ErrInvalidHandle
+	}
+	d.shown = append(d.shown, rgba[0])
+	return nil
+}
+
+// numbers is a film of ten frames a second whose pixels are the frame's
+// number.
+type numbers struct{ closed chan struct{} }
+
+func (numbers) Size() (int, int)          { return 4, 2 }
+func (numbers) Frames() int               { return 8 }
+func (numbers) Start(i int) time.Duration { return time.Duration(i) * 100 * time.Millisecond }
+func (n numbers) Close() error            { close(n.closed); return nil }
+func (numbers) Decode(i int, dst *image.NRGBA) error {
+	for k := range dst.Pix {
+		dst.Pix[k] = byte(i)
+	}
+	return nil
+}
+
+func TestVideoComponent(t *testing.T) {
+	p, d, s := portalScene(t)
+	film := numbers{make(chan struct{})}
+	name := uuid.UUID{9}
+	p.cfg.Video = func(id uuid.UUID) (video.Decoder, error) {
+		if id != name {
+			return nil, errors.New("another film")
+		}
+		return film, nil
+	}
+	mi, v := gfx.DefaultMeshInstance(), gfx.DefaultSceneVideo()
+	mi.Mesh[15], v.Video, v.Brightness = 1, name, 2
+	tv := s.at(mgl32.Vec3{0, 1, 0}, gfx.MeshInstanceComponentID, &mi)
+	tv[gfx.SceneVideoComponentID] = &v
+	out := &gfx.FramePacket{}
+	draw := func(step time.Duration) {
+		out.Reset()
+		if f := p.Film(uuid.UUID{}); f != nil {
+			f.Advance(step) // the plugin's own clock needs an app
+			f.Wait()
+		}
+		p.draw(nil, d, s, out)
+		p.extracted++
+		p.sweepFilms()
+	}
+	draw(0)
+	draw(0)
+	m := d.materials[out.Instances[0].Material]
+	if len(d.shown) == 0 || d.shown[0] != 0 || m.Params.Emissive[0] != 2 || d.textures[m.Textures.Emissive] != [2]uint32{4, 2} {
+		t.Fatalf("frames %v on material %+v", d.shown, m)
+	}
+	draw(250 * time.Millisecond)
+	v.Start = .5
+	draw(0)
+	draw(0)
+	if n := len(d.shown); n < 3 || d.shown[n-1] != 5 || d.shown[1] != 2 {
+		t.Errorf("the film showed %v, want 0 2 5", d.shown)
+	}
+	v.Playing = false
+	draw(0)
+	draw(time.Second)
+	if got := p.Film(uuid.UUID{}); got.Playing() || got.Time() != 500*time.Millisecond {
+		t.Errorf("a paused film is at %v", got.Time())
+	}
+	// Another film that does not exist: the first closes, the mesh keeps
+	// its own material.
+	v.Video[3] = 1
+	draw(0)
+	select {
+	case <-film.closed:
+	case <-time.After(5 * time.Second):
+		t.Error("the old film stays open")
+	}
+	if len(d.textures) != 0 || len(d.materials) != 0 || out.Instances[0].Material != 0 {
+		t.Errorf("left %v and %v", d.textures, d.materials)
 	}
 }

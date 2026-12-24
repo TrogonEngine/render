@@ -25,6 +25,7 @@ import (
 	"github.com/trogonengine/core/contracts/gfx"
 	"github.com/trogonengine/render"
 	"github.com/trogonengine/render/testscene"
+	"github.com/trogonengine/render/video"
 	"github.com/trogonengine/render/wgpu"
 )
 
@@ -43,6 +44,7 @@ var scenes = []scene{
 	{name: "04-monitors", setup: (*set).monitors, frame: monitorRoom, draws: 6},
 	{name: "05-mirrors", frame: dressingRoom},
 	{name: "05-portal", frame: gallery},
+	{name: "06-video", setup: (*set).film, frame: cinema},
 }
 
 // set is what the scenes are built from.
@@ -57,6 +59,8 @@ type set struct {
 
 	feeds  []gfx.TextureID
 	screen []gfx.MaterialID
+	reel   *video.Player
+	show   *video.Screen
 }
 
 func newSet(r *render.Renderer) (*set, error) {
@@ -167,7 +171,8 @@ func open(sc *scene) (*set, func() error, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	r, err := render.New(dev, render.Config{ShadowSize: 2048, ProbeSize: 64, AntiAliasing: render.AATemporal})
+	r, err := render.New(dev, render.Config{ShadowSize: 2048, ProbeSize: 64, AntiAliasing: render.AATemporal,
+		LightImages: []*render.LightImage{{Size: filmLight, Frames: [][]float32{make([]float32, filmLight*filmLight*3)}}}})
 	if err != nil {
 		return nil, nil, errors.Join(err, dev.Close())
 	}

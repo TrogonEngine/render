@@ -113,6 +113,9 @@ func (p *Plugin) renderer(r gfx.Renderer) {
 		e.id, e.rev, e.tex = 0, 0, gfx.MaterialTextures{}
 	}
 	clear(p.screenPictures)
+	for _, f := range p.films {
+		f.screen, f.mat, f.failed = nil, 0, false
+	}
 	for _, i := range p.impostors {
 		i.image, i.stamp = render.Impostor{}, 0
 	}

@@ -37,9 +37,12 @@ func green(c [3]byte) bool { return int(c[1]) > int(c[0])+60 && int(c[1]) > int(
 
 // pictured is newLightStage with a plate that has texture coordinates, u to
 // the right and v down.
-func pictured(t *testing.T) *lightStage {
+func pictured(t *testing.T, images ...*LightImage) *lightStage {
 	t.Helper()
 	s := newLightStage(t, false)
+	if len(images) > 0 {
+		s = pictureStage(t, images...)
+	}
 	id, err := s.r.CreateMesh(&gfx.MeshData{Label: "picture", Format: gfx.MeshPosNormalUVTangent, Indices: []uint32{0, 1, 2, 0, 2, 3}, Vertices: []float32{
 		-.5, 0, .5, 0, 1, 0, 0, 1, 1, 0, 0, 1,
 		.5, 0, .5, 0, 1, 0, 1, 1, 1, 0, 0, 1,

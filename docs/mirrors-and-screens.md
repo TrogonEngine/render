@@ -56,4 +56,30 @@ id, _ := r.(gfx.DynamicTextures).CreateDynamicTexture("scoreboard", 512, 256)
 r.(gfx.DynamicTextures).WriteDynamicTexture(id, rgba)
 ```
 
-`go run ./cmd/materials -out captures -scene mirrors` draws an example. So do the scenes `portal` and `monitors`.
+## Films
+
+Package `video` plays a film on such a texture. It reads motion JPEG in AVI files, animated GIFs and numbered images. It has no sound. To convert another film:
+
+```sh
+ffmpeg -i film.mp4 -c:v mjpeg -q:v 4 -an film.avi
+```
+
+```go
+film, _ := video.Open(file, size)
+player, _ := video.NewPlayer(film, video.Options{Loop: true})
+screen, _ := video.NewScreen(r, "film", player)
+// The material shows screen.Texture. Then, once a frame:
+screen.Update(gameTime)
+```
+
+The player decodes on its own goroutines, a few frames ahead. Its clock moves only with `Update`, `Advance` or `Seek`, so the film stops when the game does. To follow a sound track, call `Seek` with the sound's time every frame. If decoding is too slow, frames are dropped and the film stays in time.
+
+A 1920 by 1080 JPEG frame takes 15 to 40 ms of one processor core. Up to three frames decode at once. The copy to the GPU is 8 MB for each new frame, so choose the size that the screen has in the game.
+
+`screen.Light(1)` also sends the film to light image 1. A rectangle light with `Image: 1` in front of the screen then lights the room in the film's colours. The renderer needs a light image in `Config.LightImages` for it.
+
+For another format, implement `video.Decoder`: a size, the time of each frame, and `Decode`. Add the method `Parallel` if its frames are independent.
+
+On an entity, `gfx.video` plays a film in place of the mesh's material. `scenerender.Config.Video` opens the film that the component names, and `Plugin.Film` returns its player.
+
+`go run ./cmd/materials -out captures -scene mirrors` draws an example. So do the scenes `portal`, `monitors` and `video`.
