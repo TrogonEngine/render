@@ -50,6 +50,29 @@ look.LocalExposure = gfx.LocalExposure{Shadows: .5, Highlights: .5}
 
 It took 0.19 ms.
 
+## Hot air
+
+Air of uneven heat bends light: the shimmer over a fire, a road in the sun or behind an engine. It is not a field of the look but part of the scene, as it has a place in it.
+
+```go
+packet.HeatVolumes = append(packet.HeatVolumes, gfx.HeatVolume{
+	Shape:     gfx.FogCylinder,
+	Transform: mgl32.Translate3D(0, 2, -5).Mul4(mgl32.Scale3D(1.5, 3, 1.5)),
+	Strength:  1, // 0.2 for hot asphalt
+	Edge:      .5,
+	Offset:    mgl32.Vec3{0, 1.2 * seconds, 0},
+})
+```
+
+- **Volumes** are boxes, ellipsoids or cylinders. `Size` is how wide the ripples are, `Edge` fades the heat in from the surface and `Falloff` weakens it upward. `Offset` makes the air rise. A view draws the nearest `gfx.MaxHeatVolumes` in it.
+- **Particles** carry heat with `ParticleLook.Heat`, times the alpha of their colour. With the blend `gfx.ParticleUnseen` nothing but the shimmer shows. Billboards and GPU emitters both work; mesh particles have none.
+- In a scene, add `gfx.heat_haze` to an entity. Its `Flow` moves the air with the time of the simulation.
+- Things in front of the air stay still, and what stands right behind it hardly moves.
+- Far away, ripples smaller than a few pixels give way to wider ones, so they do not flicker.
+- Particles and glass count as being as far as the opaque scene behind them, so the air also bends those in front of it.
+
+At full strength over a whole street it took 0.22 ms, and 0.12 ms for a fire of 110 hot particles and one volume.
+
 ## Colour tables
 
 A colour table is a look made in a grading program and saved as a `.cube` file. Bake it with the assets, or read it with `gfx.ParseCube`, then give it a name:

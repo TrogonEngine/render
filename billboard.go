@@ -235,6 +235,9 @@ func (r *Renderer) packQuads(p *gfx.FramePacket, uploads *instanceUploads, oldVa
 		r.quadOrder = r.quadOrder[:0]
 		for i := range p.Billboards {
 			q := &p.Billboards[i]
+			if lookOf(p, q).Blend == gfx.ParticleUnseen {
+				continue // heat.go draws it
+			}
 			at := v.View.Mul4x1(q.Position.Vec4(1))
 			if camera.enabled && !camera.contains(at.Vec3().Vec4(quadRadius(q, &v.View))) {
 				continue

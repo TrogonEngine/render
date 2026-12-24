@@ -569,6 +569,13 @@ func (r *Renderer) init() error {
 	if err := r.cache.registerBuiltin(r.particleMotionProgram(disc)); err != nil {
 		return err
 	}
+	hot, ok := r.heatParticleProgram()
+	if !ok {
+		return errors.New("render: the particles' shader has changed under heat.go")
+	}
+	if err := r.cache.registerBuiltin(hot); err != nil {
+		return err
+	}
 	for _, b := range builtinPrograms() {
 		text, ok := builtinFile(b.file)
 		if !ok {
@@ -2110,7 +2117,7 @@ func (r *Renderer) encodeView(p *gfx.FramePacket, i int) error {
 		return err
 	}
 	r.fillViewFrame(p, v, t, i)
-	if err := r.prepareLook(t, v); err != nil {
+	if err := r.prepareLook(p, v, t, i); err != nil {
 		return err
 	}
 	if err := t.indirect.upload(r, t, v); err != nil {

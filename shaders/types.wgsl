@@ -330,6 +330,13 @@ struct FogVolume {
     offset: vec4<f32>,
 };
 
+// The hot air in a view. A volume is the same as one of fog, with its strength
+// in fog.w.
+struct HeatVolumes {
+    count: vec4<u32>, // x
+    volumes: array<FogVolume, 16>,
+};
+
 struct FogVolumes {
     volumes: array<FogVolume, 128>,
 };
@@ -369,5 +376,7 @@ struct CameraLook {
     flare_iris: vec4<f32>,              // blades, roundness, squeeze, cat eye
     flare_color: vec4<f32>,
     local_exposure: vec4<f32>,          // shadows, highlights, detail
+    heat: vec4<f32>,                    // x 1 with hot air
+    heat_size: vec4<f32>,               // as small_size, of its shifts
     flare_sun: vec4<f32>,               // the sun's disc: xy uv, z radius in heights of the picture, w its light over what is drawn
 };

@@ -60,7 +60,7 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 			continue
 		}
 		look := lookOf(p, q)
-		if look.Shader != 0 || look.Blend == gfx.ParticleAdditive {
+		if look.Shader != 0 || look.Blend == gfx.ParticleAdditive || look.Blend == gfx.ParticleUnseen {
 			continue
 		}
 		if h.next == nil {
@@ -86,7 +86,7 @@ func (s *motionStream) addParticles(r *Renderer, p *gfx.FramePacket) {
 			continue
 		}
 		look := lookOf(p, q)
-		if look.Shader != 0 || look.Blend == gfx.ParticleAdditive {
+		if look.Shader != 0 || look.Blend == gfx.ParticleAdditive || look.Blend == gfx.ParticleUnseen {
 			continue
 		}
 		old := h.last[q.MotionID]

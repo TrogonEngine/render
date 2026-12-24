@@ -89,11 +89,13 @@ type lookTargets struct {
 	airFrom gfx.TextureID
 	air     lookTexture
 	light   lightTargets
+	heat    heatTargets
 }
 
 func (l *lookTargets) free(r *Renderer) {
 	r.Defer(l.group.Resource())
 	l.light.free(r)
+	l.heat.free(r)
 	r.Defer(l.air.id.Resource())
 	r.Defer(l.u.Resource())
 	*l = lookTargets{}
@@ -112,18 +114,21 @@ func (r *Renderer) wantsLook() bool {
 }
 
 // prepareLook writes the uniform of the view's look, if it has one.
-func (r *Renderer) prepareLook(t *viewTargets, v *gfx.View) error {
-	l, p := &t.look, &r.look.now
+func (r *Renderer) prepareLook(p *gfx.FramePacket, v *gfx.View, t *viewTargets, i int) error {
+	l := &t.look
 	l.on, l.ready = false, false
 	if !r.builtins || t.role == roleScene {
 		return nil
 	}
 	var g gpuCameraLook
-	r.look.tables.fill(&g, &p.Tables)
+	r.look.tables.fill(&g, &r.look.now.Tables)
 	if err := r.fillLight(&g, t, v); err != nil {
 		return err
 	}
-	l.on = g.Info[0] > 0 || g.Info[2] > 0 || g.Info[3] > 0
+	if err := r.prepareHeat(&g, p, v, t, i); err != nil {
+		return err
+	}
+	l.on = g.Heat[0] > 0 || g.Info[0] > 0 || g.Info[2] > 0 || g.Info[3] > 0
 	if !l.on {
 		return nil
 	}
@@ -183,6 +188,9 @@ func (r *Renderer) drawLook(ctx *gfx.PassContext, t *viewTargets) error {
 		drawLayer(ctx, "camera.air", l.air.id, pipe, t.postGroup, l.air.w, l.air.h)
 	}
 	ok, err := r.drawLight(ctx, t)
+	if err == nil && ok {
+		ok, err = r.drawHeat(ctx, t)
+	}
 	l.on = l.on && ok
 	return err
 }
@@ -196,7 +204,7 @@ func (r *Renderer) lookGroup(t *viewTargets) (gfx.BindGroupID, error) {
 		}
 		return x.id
 	}
-	b := lookPassBindings{Look: l.u, LookTables: r.look.tables.buffer, LookGlow: or(&l.light.glow), LookCells: or(&l.light.cells), LookHeat: white}
+	b := lookPassBindings{Look: l.u, LookTables: r.look.tables.buffer, LookGlow: or(&l.light.glow), LookCells: or(&l.light.cells), LookHeat: or(&l.heat.shift)}
 	if b.LookTables == 0 {
 		b.LookTables = r.shared.ltc
 	}
